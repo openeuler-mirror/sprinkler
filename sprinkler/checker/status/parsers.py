@@ -137,8 +137,9 @@ class DeviceStatusParser(Parser):
         if power:
             controls = power.get("PowerControl") or []
             if controls:
-                info.power_consumed_watts = str(
-                    controls[0].get("PowerConsumedWatts", "") or "")
+                watts = controls[0].get("PowerConsumedWatts")
+                if watts is not None:
+                    info.power_consumed_watts = str(watts)
 
         # 事件日志：近似告警条数（Systems 优先，Chassis 回退）。
         info.event_count = self._event_count(reader)

@@ -128,9 +128,12 @@ CHANNELS: Tuple[ChannelSpec, ...] = (
 # field_map 给出"内部字段名 -> 报告字段名"的映射，用于合并时把窄用字段重命名。
 DEVICES: Tuple[DeviceSpec, ...] = (
     # Redfish BMC（hybrid 中的基准行）。
+    # 识别模式对应机型：950 = A5 Pod、860 = A6 Server（Atlas 860E）、
+    # Atlas 800 = A5 Server（850）、CPU = 通用兜底。新型号在此追加即可，
+    # 无需改动通道层。
     DeviceSpec(
         target_type="cpu_bmc", channel="redfish", merge_into_bmc=True,
-        bmc_type="CPU", bmc_patterns=("950", "CPU", "Atlas 800"),
+        bmc_type="CPU", bmc_patterns=("950", "860", "CPU", "Atlas 800"),
         parser="cpu_bmc",
     ),
     DeviceSpec(

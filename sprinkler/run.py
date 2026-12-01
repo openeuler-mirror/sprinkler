@@ -15,13 +15,16 @@ def main(args=None):
     print('Sprinkler Path is {}'.format(_RUN_PATH))
     args = parse_args(args)
     plog_exec()
-    auto_exec()
+    auto_rc = auto_exec()
     config_exec()
     connect_exec()
     db_exec()
     network_exec()
     hixl_exec()
+    if args.cpu_perf_query:
+        return auto_rc
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    sys.exit(main())

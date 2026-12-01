@@ -239,6 +239,9 @@ def auto_exec():
         stop_firewall(args)
     if args.cpu_hugepage:
         config_hugepage(args)
+    if args.cpu_perf_query:
+        from sprinkler.auto.base.cpu_perf_query import execute
+        rc = execute(args) or rc
     if args.check_eth:
         check_eth()
     if args.cluster_eth:

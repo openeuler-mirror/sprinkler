@@ -63,13 +63,7 @@ class TelnetCOMConnector(TelnetConnector):
 
     async def _telnet_login(self, reader, writer, target: ConnectionTarget):
         try:
-            passwords = []
-            if target.password:
-                passwords.append(target.password)
-            from sprinkler.utils.password_store import get_default_passwords
-            for pwd in get_default_passwords("sfu_com"):
-                passwords.append(pwd)
-            passwords = list(dict.fromkeys(passwords))
+            passwords = [target.password] if target.password else []
 
             writer.write("\r\n")
             await writer.drain()
@@ -94,6 +88,9 @@ class TelnetCOMConnector(TelnetConnector):
                     return False
 
                 if 'Password:' in output or 'password:' in output:
+                    if not passwords:
+                        from sprinkler.utils.password_prompt import prompt_password
+                        passwords = [prompt_password("sfu_com", "串口服务器")]
                     if pw_index < len(passwords):
                         writer.write(passwords[pw_index] + "\r\n")
                         await writer.drain()

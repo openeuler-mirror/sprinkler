@@ -470,7 +470,8 @@ class ArgumentGroups:
         group.add_argument("-user", default="root",
                            help="default xlsx user, or one shared/per-IP user for -ip targets")
         group.add_argument("-pwd", default="",
-                           help="target passwords: one shared value or one comma-separated value per -ip")
+                           help="target passwords: one shared value or one comma-separated value per -ip; "
+                                "prompted interactively when omitted")
         group.add_argument("-no-fix-sftp", "-no_fix_sftp", dest="no_fix_sftp", action="store_true",
                            help="skip auto-fixing remote sshd_config Subsystem sftp "
                                 "when connecting to MeSwitch via SFTP (use when sshd_config is already prepared)")

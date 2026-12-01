@@ -190,18 +190,8 @@ def _switch_password(args) -> str:
     pwd = str(getattr(args, "pwd", "") or "").strip()
     if pwd:
         return pwd
-    return _default_switch_password()
-
-
-def _default_switch_password() -> str:
-    try:
-        from sprinkler.utils.password_store import get_default_passwords
-        passwords = get_default_passwords("huawei")
-        if passwords:
-            return passwords[0]
-    except Exception:
-        pass
-    return ""
+    from sprinkler.utils.password_prompt import prompt_password
+    return prompt_password("huawei", "交换机")
 
 
 def _split_endpoint(token: str):

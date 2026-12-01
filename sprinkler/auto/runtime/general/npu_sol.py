@@ -9,7 +9,7 @@ from sprinkler.connect.base import ResultProcessor
 from sprinkler.connect.connection_runner import normalize_commands
 from sprinkler.connect.smn import SmnRunSession, get_slot, parse_index
 from sprinkler.connect.targets import ConnectionTarget, TargetContext
-from sprinkler.utils.password_store import get_default_passwords
+from sprinkler.utils.password_prompt import prompt_password
 
 CHECK_ID = "npu_sol"
 DEFAULT_SOL_PORTS = "3,5,7,9,11,13,15,17"
@@ -143,9 +143,8 @@ class NpuSolSession:
         import paramiko
 
         last_error = None
-        passwords = [self.target.password] if self.target.password else []
-        passwords.extend(password for password in get_default_passwords("bmc") if password not in passwords)
-        for password in passwords or [""]:
+        passwords = [self.target.password] if self.target.password else [prompt_password("bmc", "BMC")]
+        for password in passwords:
             client = paramiko.SSHClient()
             client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
             try:

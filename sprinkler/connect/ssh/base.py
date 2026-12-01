@@ -63,7 +63,19 @@ class SSHConnector(BaseConnector):
         self.log_info(f'正在尝试连接到 {label}')
 
         try:
-            self._connect_paramiko(client, target, paramiko)
+            try:
+                self._connect_paramiko(client, target, paramiko)
+            except Exception as exc:
+                if target.password or self._classify_paramiko_connect_error(exc, paramiko) != "auth":
+                    raise
+                password = self._collect_passwords(target)[0]
+                if not password:
+                    raise
+                client.close()
+                client = paramiko.SSHClient()
+                client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+                self.log_info(f'{label} 认证失败，使用交互输入的密码重试')
+                self._connect_paramiko(client, target, paramiko, password=password)
         except Exception as exc:
             client.close()
             error_type = self._classify_paramiko_connect_error(exc, paramiko)
@@ -72,15 +84,16 @@ class SSHConnector(BaseConnector):
         self.log_info(f'成功连接到 {label}')
         return client
 
-    def _connect_paramiko(self, client, target: ConnectionTarget, paramiko):
+    def _connect_paramiko(self, client, target: ConnectionTarget, paramiko, password=None):
         config = self._ssh_config(target.host, paramiko)
         identity_files = self._identity_files(config.get("identityfile"))
-        has_password = bool(target.password)
+        password = target.password if password is None else password
+        has_password = bool(password)
         kwargs = {
             "hostname": config.get("hostname") or target.host,
             "port": int(config.get("port") or target.port),
             "username": target.user,
-            "password": target.password or None,
+            "password": password or None,
             "timeout": self.connect_timeout,
             "banner_timeout": self.connect_timeout,
             "auth_timeout": self.connect_timeout,
@@ -204,18 +217,18 @@ class SSHConnector(BaseConnector):
         return self._establish_connection(target)
 
     def _collect_passwords(self, target):
-        passwords_to_try = []
         pwd = getattr(target, 'password', None) if hasattr(target, 'password') else None
         if pwd:
-            passwords_to_try.append(pwd)
-        try:
-            from sprinkler.utils.password_store import get_default_passwords
-            for pwd in get_default_passwords("bmc"):
-                if pwd not in passwords_to_try:
-                    passwords_to_try.append(pwd)
-        except ImportError:
-            pass
-        return passwords_to_try
+            return [pwd]
+        kind = str((getattr(target, "meta", None) or {}).get("kind") or "")
+        if kind.endswith("_os"):
+            category, label = "os", "OS"
+        elif kind in {"switch", "5808_front"}:
+            category, label = "huawei", "交换机"
+        else:
+            category, label = "bmc", "BMC"
+        from sprinkler.utils.password_prompt import prompt_password
+        return [prompt_password(category, label)]
 
     def _connect_with_passwords(self, target: ConnectionTarget, error_classifier=None):
         import paramiko

@@ -109,10 +109,10 @@ def _iter_superpod_sheets(sp_num=None):
 class _UBSOLMixin:
     """Adds 1213-backend scp transfers on top of a SOL1213Connector.
 
-    The base connector already handles: SSH to the BMC (password fallback via
-    _connect_with_passwords), the BMC shell prompt wait, INIT_COMMANDS (SOL
-    switch) and the 1213 SOL login (_login_sol, incl. get_default_passwords
-    ("1213") fallback). This mixin only adds the log-collection-specific tail:
+    The base connector already handles: SSH to the BMC (password via
+    _connect_with_passwords, prompting when absent), the BMC shell prompt wait,
+    INIT_COMMANDS (SOL switch) and the 1213 SOL login (_login_sol, prompting
+    when no password is supplied). This mixin only adds the log-collection-specific tail:
     sys -> diag -> l s into the backend shell, then scp transfers whose
     host-key / password prompts are answered interactively.
 

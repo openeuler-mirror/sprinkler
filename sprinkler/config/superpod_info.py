@@ -26,7 +26,7 @@ def preprocess_column_names(df):
             new_columns.append(col)
     df.columns = new_columns
     if "端口号" not in df.columns:
-        df["端口号"] = '22'
+        df["端口号"] = None
 
     def split_ip_port(row):
         ip_value = row['IP']
@@ -47,6 +47,14 @@ def preprocess_column_names(df):
     com_mask = df['类别'].str.contains(r'COM', case=False, na=False)
     combined_mask = sfu_mask & com_mask
     df.loc[combined_mask, '类别'] = '1260 COM'
+
+    # 端口默认 22 只给 CPU OS IP 行；串口行（BMC COM / 1213COM / 1260 COM）保持空。
+    # 统一转成 object 再赋值，避免 pandas 对 float64 列写入字符串的告警/lossy setitem。
+    ports = df['端口号'].astype(object)
+    os_mask = df['类别'].astype(str).str.replace(r'\s', '', regex=True).str.upper() == 'CPUOSIP'
+    for idx in df.index[os_mask & df['端口号'].isna()]:
+        ports.at[idx] = '22'
+    df['端口号'] = ports
 
     return df
 

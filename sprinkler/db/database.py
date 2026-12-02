@@ -56,30 +56,70 @@ def get_connection(db_path=None):
     return conn
 
 
+#: 记录各连接事务嵌套深度的表。
+#: sqlite3.Connection 不允许设置自定义属性，故用 id(conn) 作键的外部字典；
+#: 连接关闭后条目会失效，深度为 0 时即时清除，不会长期驻留。
+_TX_DEPTH = {}
+
+
 @contextmanager
 def transaction(conn):
-    """显式事务边界。
+    """显式事务边界，**可重入**。
 
-    DAO 层不再自行 commit，所有写操作应由调用方用本上下文包裹：
+    最外层使用 ``BEGIN IMMEDIATE`` 提前拿写锁，避免并发升级锁失败；
+    嵌套层使用 ``SAVEPOINT``，内层失败只回滚到自己的保存点，外层不受影响。
 
-        with transaction(conn):
+        with transaction(conn):            # 外层：BEGIN IMMEDIATE
             dao.create_cluster(conn, "c1")
-            dao.create_cabinet(conn, cid, ...)
+            with transaction(conn):        # 内层：SAVEPOINT
+                dao.import_cluster_tree(conn, ...)
+            # 内层已 RELEASE，但仍在外层事务内
+        # 外层 commit，两者一起生效
 
-    使用 ``BEGIN IMMEDIATE`` 提前拿写锁，避免并发下升级锁失败。
-    块内抛异常则整体回滚，库保持调用前状态。
+    任一层抛异常：
+    - 内层 -> ``ROLLBACK TO`` 自己的 SAVEPOINT 后重抛，外层可选择继续或整体回滚；
+    - 最外层 -> ``rollback()``，整条事务链一起撤销。
+
+    实现要点：不能用 ``if conn.in_transaction: conn.commit()`` 来「清理隐式事务」——
+    外层显式事务同样让 ``in_transaction`` 为 True，那样会把外层已做的写操作
+    提前提交掉，破坏外层原子性。
     """
-    # sqlite3 默认使用隐式事务，先结束可能存在的隐式事务再显式 BEGIN
-    if conn.in_transaction:
-        conn.commit()
-    conn.execute("BEGIN IMMEDIATE")
+    key = id(conn)
+    depth = _TX_DEPTH.get(key, 0)
+    savepoint = f"sp_{depth}" if depth else None
+
+    if savepoint is None:
+        # 深度为 0 说明本层不是嵌套，可能残留前一个裸写语句留下的 sqlite3
+        # 隐式事务（例如直接 conn.execute("INSERT ...") 未 commit）。
+        # 这里可以安全地提交它——它不是本上下文开启的显式事务，
+        # 真正的外层显式事务会让 depth > 0，走下面的 SAVEPOINT 分支。
+        if conn.in_transaction:
+            conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+    else:
+        conn.execute(f"SAVEPOINT {savepoint}")
+    _TX_DEPTH[key] = depth + 1
+
     try:
         yield conn
     except BaseException:
-        conn.rollback()
+        if savepoint is None:
+            conn.rollback()
+        else:
+            # 内层失败：撤销到保存点，让外层可以决定继续还是放弃
+            conn.execute(f"ROLLBACK TO {savepoint}")
+            conn.execute(f"RELEASE {savepoint}")
         raise
     else:
-        conn.commit()
+        if savepoint is None:
+            conn.commit()
+        else:
+            conn.execute(f"RELEASE {savepoint}")
+    finally:
+        if depth:
+            _TX_DEPTH[key] = depth
+        else:
+            _TX_DEPTH.pop(key, None)
 
 
 def ensure_schema(conn, db_path=None, fresh=None):

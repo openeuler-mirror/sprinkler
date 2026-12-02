@@ -25,6 +25,10 @@ class RunLog:
     def info(self, message: str):
         self.log("INFO", message)
 
+    def info_display(self, message: str, display_message: str):
+        """Write plain text to the log while allowing a styled terminal display."""
+        self._write_run_line("INFO", message, show=True, display_message=display_message)
+
     def ok(self, message: str):
         self.log("PASS", message)
     def fail(self, message: str):
@@ -130,12 +134,13 @@ class RunLog:
     def _write(self, level: str, message: str):
         self._write_run_line(level, message, show=False)
 
-    def _write_run_line(self, level: str, message: str, show: bool):
+    def _write_run_line(self, level: str, message: str, show: bool, display_message: str = None):
         with self._write_lock:
             now = self.now_text()
             line = f"{now} | {level} | {self.check_id} | {message}"
             if show:
-                print(f"{now} | {self.formatter.color_level(level)} | {self.check_id} | {message}", flush=True)
+                output = message if display_message is None else display_message
+                print(f"{now} | {self.formatter.color_level(level)} | {self.check_id} | {output}", flush=True)
             if self.path is not None:
                 with (self.path / "run.log").open("a", encoding="utf-8", errors="replace") as fp:
                     fp.write(line + "\n")

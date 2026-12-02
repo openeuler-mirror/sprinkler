@@ -1,4 +1,8 @@
 import unittest
+import io
+import re
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -65,6 +69,25 @@ class CpuPerfQueryTest(unittest.TestCase):
         self.assertIn("cpu49：powersave", table)
         from sprinkler.auto.base.cpu_perf_query import _width
         self.assertEqual(len({_width(line) for line in table.splitlines()}), 1)
+
+    def test_color_only_on_terminal_and_plain_files(self):
+        row = _parse("node", results("cpu0=performance\ncpu1=powersave\n"))
+        plain = _table(row)
+        colored = _table(row, use_color=True)
+        self.assertIn("\033[32m通过\033[0m", colored)
+        self.assertIn("\033[31m异常\033[0m", colored)
+        self.assertEqual(re.sub(r"\x1b\[[0-9;]*m", "", colored), plain)
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict("os.environ", {}, clear=True), \
+             patch("sprinkler.auto.base.cpu_perf_query._local", side_effect=results("cpu0=performance\ncpu1=powersave\n")), \
+             patch("sys.stdout", new_callable=io.StringIO) as output:
+            output.isatty = lambda: True
+            self.assertEqual(execute(SimpleNamespace(log_root=directory)), 1)
+            self.assertIn("\033[31m异常\033[0m", output.getvalue())
+            log = next(Path(directory).rglob("run.log")).read_text()
+            self.assertNotIn("\033[", log)
+            self.assertIn("异常", log)
 
     def test_remote_nodes_and_failure_exit(self):
         args = SimpleNamespace(ip="192.0.2.1,192.0.2.2", log_root=None)

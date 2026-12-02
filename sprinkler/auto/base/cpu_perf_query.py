@@ -178,22 +178,30 @@ def _wrap_cell(value, width):
     return lines
 
 
-def _table(row):
+def _color_status(value, enabled):
+    colors = {"通过": "32", "已开启": "32", "异常": "31", "未开启": "31", "采集失败": "31"}
+    color = colors.get(value) if enabled else None
+    return f"\033[{color}m{value}\033[0m" if color else value
+
+
+def _table(row, use_color=False):
     columns = (("item", "检查维度", 18), ("result", "结果", 8),
                ("current", "当前值", 20), ("expected", "预期值", 20),
                ("detail", "详情", 36))
     widths = [column[2] for column in columns]
 
-    def line(cells):
-        return "| " + " | ".join(cell + " " * (widths[i] - _width(cell))
-                                    for i, cell in enumerate(cells)) + " |"
+    def line(cells, color_result=False):
+        return "| " + " | ".join(
+            (_color_status(cell, use_color) if color_result and i == 1 else cell)
+            + " " * (widths[i] - _width(cell)) for i, cell in enumerate(cells)) + " |"
 
     border = "+-" + "-+-".join("-" * width for width in widths) + "-+"
     lines = [border, line([label for _, label, _ in columns]), border]
     for check in row["checks"]:
         cells = [_wrap_cell(check.get(key, ""), width) for key, _, width in columns]
         for index in range(max(map(len, cells))):
-            lines.append(line([cell[index] if index < len(cell) else "" for cell in cells]))
+            lines.append(line([cell[index] if index < len(cell) else "" for cell in cells],
+                              color_result=True))
         lines.append(border)
     return "\n".join(lines)
 
@@ -218,7 +226,10 @@ def execute(args):
 
     log.info("CPU 高性能调频策略查询（仅检查 governor，不代表完整 BIOS 配置或实际性能）")
     for row in rows:
-        log.info(f"节点：{row['node']}\n高性能调频配置：{row['status']}\n{_table(row)}")
+        plain = f"节点：{row['node']}\n高性能调频配置：{row['status']}\n{_table(row)}"
+        status = _color_status(row["status"], log.formatter.use_color)
+        display = f"节点：{row['node']}\n高性能调频配置：{status}\n{_table(row, log.formatter.use_color)}"
+        log.info_display(plain, display)
     if remote:
         counts = Counter(row["status"] for row in rows)
         log.info("节点汇总：" + "，".join(f"{status} {counts[status]}" for status in

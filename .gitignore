@@ -63,6 +63,8 @@ __pycache__/
 *.seed
 *.pid.lock
 logs/
+sprinkler_logs/
+docs/
 tmp/
 temp/
 
@@ -117,6 +119,3 @@ public/tmp/
 *.bak
 *.backup
 *.old
-
-# 台账模块本地测试（不入库，仅本地验证用）
-sprinkler/test/db/

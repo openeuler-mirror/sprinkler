@@ -192,6 +192,9 @@ class ArgumentGroups:
         group.add_argument("-eid-mode", choices=["ipv6", "ipv4"], default="ipv4", help="H2D/D2H URMA address mode")
         group.add_argument("-all2all", dest="all2all", action="store_true", help="use all client ranks against selected server ranks")
         group.add_argument("-duration", type=argparse_positive_int, default=30, help="URMA measurement duration seconds")
+        group.add_argument("-port-offset", dest="port_offset", type=int, default=0,
+                           help="shift URMA perftest ports by N (default 0); port = 52000 + kind offset + pair index, "
+                                "so d2d pair 0 defaults to 52128; use a different offset for concurrent runs")
         group.add_argument("-server-rank", dest="server_rank", help="server NPU rank range for -cluster-bw")
         group.add_argument("-uboe-env-check", dest="uboe_env_check", action="store_true",
                            help="UBOE pre-check: eth port / eid / mtu on each card's device side")

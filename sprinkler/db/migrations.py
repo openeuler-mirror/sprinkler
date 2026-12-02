@@ -64,10 +64,16 @@ def _columns(conn, table):
     return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
 
 
-def _has_table(conn, table):
-    return conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
-    ).fetchone() is not None
+def has_legacy_blade(conn):
+    """是否 v1 旧结构：``blade`` 表存在且缺 ``ubm_backend_ip`` 列。
+
+    这是判断 v1 的唯一可靠依据——只看 ``user_version`` 或「blade 表是否存在」
+    都会把 v2 结构的库（DDL 已提交但 ``stamp_current`` 未完成的崩溃窗口，
+    或 user_version 被人为清零）误判为 v1，从而重跑迁移、把合法的
+    ``ubm_com_port=22`` 当成脏数据清空。
+    """
+    cols = _columns(conn, "blade")
+    return bool(cols) and "ubm_backend_ip" not in cols
 
 
 def _add_columns(conn, table, columns):
@@ -112,10 +118,11 @@ def _migrate_v1_to_v2(conn):
                 "UPDATE blade SET ubm_backend_ip = COALESCE(ubm_ip, '') "
                 "WHERE COALESCE(ubm_backend_ip, '') = ''"
             )
-        # 旧 ubm_port -> ubm_com_port（先改名，再清洗历史 bug 写入的假 22）
+        # 旧 ubm_port -> ubm_com_port
+        # 清洗历史 bug 写入的假 22 只在"确实发生过重命名"时执行一次，
+        # 不做无条件全表扫描——否则迁移重跑会把合法的 22 端口也清掉。
         if "ubm_port" in cols and "ubm_com_port" not in cols:
             conn.execute("ALTER TABLE blade RENAME COLUMN ubm_port TO ubm_com_port")
-        if "ubm_com_port" in _columns(conn, "blade"):
             conn.execute("UPDATE blade SET ubm_com_port = NULL WHERE ubm_com_port = 22")
         # 删除旧列
         if "ubm_ip" in _columns(conn, "blade"):
@@ -139,14 +146,25 @@ MIGRATIONS = {
 def detect_version(conn):
     """推断当前结构版本。
 
-    ``user_version`` 为 0 时无法区分「全新空库」与「v1 旧库」，用 blade 表是否存在判断：
-    表存在说明是 v1 旧库，否则视为全新库（直接按目标 DDL 建表，无需迁移）。
+    判定顺序：
+
+    1. ``blade`` 表存在但缺 ``ubm_backend_ip`` —— 确定为 v1 旧库，
+       v1->v2 迁移确实需要执行；
+    2. 否则若 ``blade`` 表存在且已含新结构特征 —— 结构已是最新，
+       无论 ``user_version`` 是多少（崩溃窗口留下 0、人为清零、历史遗留）
+       都按当前版本处理，绝不重跑迁移；
+    3. ``user_version`` 非 0 且没有 blade 表 —— 采信该版本号；
+    4. 其余（空库）——按当前版本。
+
+    不能退化成「user_version=0 + blade 表存在即 v1」：v2 结构 + ``user_version=0``
+    也满足该条件，会重跑 v1->v2 迁移并把合法的 ``ubm_com_port=22`` 清成 NULL。
     """
     version = conn.execute("PRAGMA user_version").fetchone()[0]
+    cols = _columns(conn, "blade")
+    if cols:
+        return 1 if "ubm_backend_ip" not in cols else SCHEMA_VERSION
     if version:
         return version
-    if _has_table(conn, "blade"):
-        return 1
     return SCHEMA_VERSION
 
 

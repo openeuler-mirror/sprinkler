@@ -16,7 +16,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from sprinkler.db.models import ALL_DDL
-from sprinkler.db.migrations import apply_migrations, stamp_current, SCHEMA_VERSION
+from sprinkler.db.migrations import (
+    apply_migrations, has_legacy_blade, stamp_current, SCHEMA_VERSION,
+)
 
 DB_DIR = Path(__file__).resolve().parent
 DEFAULT_DB_PATH = DB_DIR / "sprinkler.db"
@@ -85,13 +87,14 @@ def ensure_schema(conn, db_path=None, fresh=None):
 
     幂等：已是最新版本的库不做任何变更（不会产生备份）。
 
-    :param fresh: 是否全新库；None 时按「库内尚无 user_version 标记且
-                  不是 v1 旧结构」判断。注意不能用「文件是否存在」判断——
-                  连接一打开文件就被创建了。
+    :param fresh: 是否全新库（直接用目标 DDL 建表并标记为当前版本）。
+                  None 时按**库内实际内容**判断：只有 v1 旧结构才需要迁移，
+                  其余情况（空库、v2 结构、user_version 被清零的 v2 结构）
+                  都按当前版本补 stamp，绝不重跑迁移。
     """
     path = resolve_db_path(db_path)
     if fresh is None:
-        fresh = not _has_legacy_blade(conn)
+        fresh = not has_legacy_blade(conn)
     conn.execute("PRAGMA journal_mode = WAL")
     for ddl in ALL_DDL:
         conn.execute(ddl)
@@ -103,26 +106,16 @@ def ensure_schema(conn, db_path=None, fresh=None):
     return apply_migrations(conn, db_path=path)
 
 
-def _has_legacy_blade(conn):
-    """旧库判据：blade 表存在且缺 ubm_backend_ip（v1 特征）。"""
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(blade)")}
-    return bool(cols) and "ubm_backend_ip" not in cols
-
-
 def init_db(db_path=None, quiet=False):
     """初始化数据库：建库建表建索引（幂等）+ 结构迁移，返回连接。
 
-    旧库（user_version < SCHEMA_VERSION）会先备份再升级；新建的空库直接按
-    目标 DDL 建成并标记为当前版本。
+    只有 v1 旧库会先备份再升级；空库、已有 v2 结构的库都直接标记为当前版本。
 
     :param quiet: True 时不打印迁移提示（DB 层向 stdout 输出仅为 CLI 便利）
     """
-    path = resolve_db_path(db_path)
-    # 必须在打开连接之前判断，否则 sqlite3.connect 会先创建空文件
-    fresh = not path.exists()
     conn = get_connection(db_path)
     try:
-        result = ensure_schema(conn, db_path, fresh=fresh)
+        result = ensure_schema(conn, db_path)
         if not quiet and result["migrated"]:
             suffix = f"（备份: {result['backup']}）" if result["backup"] else ""
             print(f"[db] schema v{result['from_version']} -> v{SCHEMA_VERSION}{suffix}")

@@ -25,6 +25,8 @@ _RE_CPU = re.compile(r"^CPU\d+$")
 _RE_NPU = re.compile(r"^NPU低速管理板\d+$")
 _RE_SFU_PLATE = re.compile(r"^1D SFU板$|^1D SFU \d+板$")
 _RE_SFU_1825 = re.compile(r"^1825(上板|下板)")
+#: 芯片代号（1213/1260/1231…），仅用于 ubm_chip_gen 溯源
+_RE_CHIP_GEN = re.compile(r"(\d{4,})")
 
 
 # ----------------------------- 基础工具 -----------------------------
@@ -60,25 +62,43 @@ def _warning(code, sheet, row, column, reason, value=None, conflict=None, hint="
 
 
 def normalize_category(category):
-    """Excel 类别归一化为内部 key（见 design.md §4.3）。无法识别的返回 None。"""
+    """Excel 类别归一化。返回 ``(face, chip_gen)``。
+
+    face 取值：
+        - ``bmc``            BMC IP（带外网口）
+        - ``bmc_com``        BMC 串口（与 UBM 串口是两个东西）
+        - ``ubm_backend``    UBM 后台 IP（1213/1260/5981后台IP）
+        - ``ubm_frontend``   UBM 前台 IP（1213/1260/5981前台IP）
+        - ``ubm_com``        UBM 串口（1213COM/1260COM/1260 COM）
+        - ``os``             CPU OS IP
+
+    chip_gen 为类别名中出现的芯片代号（1213/1260/1231…），仅用于 ``ubm_chip_gen``
+    溯源，不参与分支判断，因此代号换代（1213 -> 1231）无需改代码。
+    """
     text = re.sub(r"[\s\u3000]", "", str(category)).upper()
     if not text:
-        return None
-    if text == "BMCIP":
-        return "bmc_ip"
+        return None, ""
     if "BMCBIOS" in text:
-        return None
-    if text == "BMCCOM":
-        return "bmc_com"
-    if "后台IP" in text or text == "后台":
-        return "ubm_ip"
-    if "前台IP" in text or text == "前台":
-        return "frontend_ip"
-    if text == "CPUOSIP":
-        return "os_ip"
-    if text == "1260COM":
-        return "1260_com"
-    return None
+        return None, ""
+    # 先分流 BMC / UBM：BMC 串口绝不能落入任何 ubm_* 字段
+    if text.startswith("BMC"):
+        if text == "BMCIP":
+            return "bmc", ""
+        if "COM" in text:
+            return "bmc_com", ""
+        return None, ""
+    if "COM" in text:
+        face = "ubm_com"
+    elif "后台" in text or text == "后台":
+        face = "ubm_backend"
+    elif "前台" in text or text == "前台":
+        face = "ubm_frontend"
+    elif text == "CPUOSIP":
+        face = "os"
+    else:
+        return None, ""
+    match = _RE_CHIP_GEN.search(text)
+    return face, (match.group(1) if match else "")
 
 
 def _is_valid_slot(text):
@@ -117,6 +137,31 @@ def _classify(subsystem_name):
     return bool(_RE_SFU_PLATE.match(subsystem_name) or _RE_SFU_1825.match(subsystem_name))
 
 
+def _pick_chip_gen(rows):
+    """从 UBM 相关类别的原始标签中取芯片代号（1213/1260/1231…），取多数票。
+
+    BMC 行不参与；无代号时返回空串。
+    """
+    counts = {}
+    for row in rows:
+        if row.get("_cat") not in ("ubm_backend", "ubm_frontend", "ubm_com"):
+            continue
+        gen = row.get("_chip_gen") or ""
+        if gen:
+            counts[gen] = counts.get(gen, 0) + 1
+    if not counts:
+        return ""
+    return max(counts.items(), key=lambda item: item[1])[0]
+
+
+def _pick_port(rows, key, default=None):
+    """取指定类别行的端口号；无值返回 default（串口端口不带 22 兜底）。"""
+    raw = _pick_first(rows, key, "端口号")
+    if not _has_value(raw):
+        return default
+    return parse_port(raw, default) if default is not None else parse_port(raw, None)
+
+
 # ----------------------------- 页签解析 -----------------------------
 
 def _build_single_blade(rows, sub_name, slot, slot_raw=None):
@@ -130,11 +175,28 @@ def _build_single_blade(rows, sub_name, slot, slot_raw=None):
     else:
         device_type = "cpu"
 
-    bmc_ip = _pick_first(rows, "bmc_ip", "IP")
-    bmc_user = _pick_first(rows, "bmc_ip", "账号", "Administrator")
-    bmc_pwd = _pick_first(rows, "bmc_ip", "密码")
-    ubm_ip = _pick_first(rows, "ubm_ip", "IP")
-    com_port = _pick_first(rows, "1260_com", "端口号")
+    bmc_ip = _pick_first(rows, "bmc", "IP")
+    bmc_user = _pick_first(rows, "bmc", "账号", "Administrator")
+    bmc_pwd = _pick_first(rows, "bmc", "密码")
+
+    # BMC 串口：与 UBM 串口是两个东西，账号密码通常为空（不回退）
+    bmc_com_ip = _pick_first(rows, "bmc_com", "IP")
+    bmc_com_user = _pick_first(rows, "bmc_com", "账号")
+    bmc_com_pwd = _pick_first(rows, "bmc_com", "密码")
+
+    # UBM 前台 / 后台：各自完整的 IP + 账号 + 密码
+    ubm_frontend_ip = _pick_first(rows, "ubm_frontend", "IP")
+    ubm_frontend_user = _pick_first(rows, "ubm_frontend", "账号")
+    ubm_frontend_pwd = _pick_first(rows, "ubm_frontend", "密码")
+
+    ubm_backend_ip = _pick_first(rows, "ubm_backend", "IP")
+    ubm_backend_user = _pick_first(rows, "ubm_backend", "账号")
+    ubm_backend_pwd = _pick_first(rows, "ubm_backend", "密码")
+
+    # UBM 串口：Excel 通常不填账号密码，为空时回退到前台凭据（二者同源）
+    ubm_com_ip = _pick_first(rows, "ubm_com", "IP")
+    ubm_com_user = _pick_first(rows, "ubm_com", "账号") or ubm_frontend_user
+    ubm_com_pwd = _pick_first(rows, "ubm_com", "密码") or ubm_frontend_pwd
 
     blade = {
         "slot": slot,
@@ -145,8 +207,21 @@ def _build_single_blade(rows, sub_name, slot, slot_raw=None):
         "bmc_ip": bmc_ip,
         "bmc_user": bmc_user,
         "bmc_password": encrypt_password(bmc_pwd),
-        "ubm_ip": ubm_ip,
-        "ubm_port": parse_port(com_port) if com_port else None,
+        "bmc_com_ip": bmc_com_ip,
+        "bmc_com_user": bmc_com_user,
+        "bmc_com_password": encrypt_password(bmc_com_pwd),
+        "bmc_com_port": _pick_port(rows, "bmc_com"),
+        "ubm_frontend_ip": ubm_frontend_ip,
+        "ubm_frontend_user": ubm_frontend_user,
+        "ubm_frontend_password": encrypt_password(ubm_frontend_pwd),
+        "ubm_backend_ip": ubm_backend_ip,
+        "ubm_backend_user": ubm_backend_user,
+        "ubm_backend_password": encrypt_password(ubm_backend_pwd),
+        "ubm_com_ip": ubm_com_ip,
+        "ubm_com_user": ubm_com_user,
+        "ubm_com_password": encrypt_password(ubm_com_pwd),
+        "ubm_com_port": _pick_port(rows, "ubm_com"),
+        "ubm_chip_gen": _pick_chip_gen(rows),
         "os_ip": "",
         "os_user": "root",
         "os_password": "",
@@ -156,10 +231,10 @@ def _build_single_blade(rows, sub_name, slot, slot_raw=None):
     }
 
     if device_type == "cpu":
-        os_ip = _pick_first(rows, "os_ip", "IP")
-        os_user = _pick_first(rows, "os_ip", "账号", "root")
-        os_pwd = _pick_first(rows, "os_ip", "密码")
-        os_port = _pick_first(rows, "os_ip", "端口号", "22")
+        os_ip = _pick_first(rows, "os", "IP")
+        os_user = _pick_first(rows, "os", "账号", "root")
+        os_pwd = _pick_first(rows, "os", "密码")
+        os_port = _pick_first(rows, "os", "端口号", "22")
         blade["os_ip"] = os_ip
         blade["os_user"] = os_user
         blade["os_password"] = encrypt_password(os_pwd)
@@ -339,7 +414,9 @@ def parse_workbook(file_path, sp, cluster_name=None, allow_partial=False):
             continue
         df = preprocess_column_names(df)
         ctx = df.copy()
-        ctx["_cat"] = ctx["类别"].map(normalize_category)
+        normalized = ctx["类别"].map(normalize_category)
+        ctx["_cat"] = normalized.map(lambda item: item[0])
+        ctx["_chip_gen"] = normalized.map(lambda item: item[1])
         blades = _parse_sheet_inner(ctx, sheet_name, ca, sp, errors, warnings,
                                     allow_partial=allow_partial)
         cabinets.append({"name": sheet_name, "superpod_id": sp, "ca": ca,
@@ -439,15 +516,11 @@ def import_superpod(file_path, sp, overwrite=False, cluster_name=None, db_path=N
 
     conn = init_db(db_path)
     try:
+        # import_cluster_tree 内部已用事务包裹，异常时整体回滚
         result = dao.import_cluster_tree(conn, cluster, cabinets, overwrite=overwrite)
-        conn.commit()
     except dao.ClusterExistsError as e:
-        conn.rollback()
         return {"success": False, "partial": False, "message": str(e),
                 "warnings": warnings}
-    except Exception as e:  # noqa: BLE001
-        conn.rollback()
-        raise
     finally:
         conn.close()
 
@@ -460,13 +533,19 @@ def import_superpod(file_path, sp, overwrite=False, cluster_name=None, db_path=N
 
 
 def format_import_result(result):
-    """导入结果人性化输出。"""
+    """导入结果人性化输出。
+
+    无论 ``success`` 还是 ``partial``，只要存在警告都会打印——此前全成功但带
+    ``BMC_IP_MISSING`` 等警告时会被静默丢弃，用户误以为数据齐全。
+    """
     if not result["success"]:
         lines = [result["message"]]
         if result.get("errors"):
             lines.append("错误清单（<页签, 行, 列, 原因>）：")
             for e in result["errors"]:
                 lines.append(f"  {e['sheet']}, {e['row']}, {e['column']}, {e['reason']}")
+        for w in result.get("warnings", []):
+            lines.append(f"  [警告] {_warning_line(w)}")
         return "\n".join(lines)
     stats = result.get("stats", {})
     prefix = "部分导入成功" if result.get("partial") else "导入成功"
@@ -476,6 +555,30 @@ def format_import_result(result):
     ]
     if stats.get("blades_skipped"):
         lines.append(f"  跳过的刀片：{stats['blades_skipped']} 块")
-    for w in result.get("warnings", []):
-        lines.append(f"  [警告] {w['sheet']}, 行 {w['row']}, 列 {w['column']}: {w['reason']}")
+
+    warnings = result.get("warnings", [])
+    if warnings:
+        # 按 code 聚合，避免几十条同类警告刷屏
+        counts = {}
+        for w in warnings:
+            counts[w.get("code", "?")] = counts.get(w.get("code", "?"), 0) + 1
+        summary = "，".join(f"{code}×{n}" for code, n in sorted(counts.items()))
+        lines.append(f"  警告 {len(warnings)} 条（{summary}）：")
+        for w in warnings[:MAX_WARNINGS_SHOWN]:
+            lines.append(f"    [警告] {_warning_line(w)}")
+        if len(warnings) > MAX_WARNINGS_SHOWN:
+            lines.append(f"    ...（其余 {len(warnings) - MAX_WARNINGS_SHOWN} 条已省略）")
     return "\n".join(lines)
+
+
+#: 明细最多展示的警告条数（总数仍会完整统计）
+MAX_WARNINGS_SHOWN = 20
+
+
+def _warning_line(warning):
+    """格式化单条警告：``[CODE] 页签, 行 N, 列 X: 原因``。"""
+    code = warning.get("code") or "WARN"
+    sheet = warning.get("sheet") or "-"
+    row = warning.get("row") or "-"
+    column = warning.get("column") or "-"
+    return f"[{code}] {sheet}, 行 {row}, 列 {column}: {warning.get('reason', '')}"

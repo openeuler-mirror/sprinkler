@@ -13,9 +13,11 @@
 from sprinkler.db.dao.base import (
     DbError,
     UniqueError,
+    ConstraintError,
     ClusterExistsError,
     NotFoundError,
     rows_to_dicts,
+    translate_errors,
 )
 
 # 台账域
@@ -28,6 +30,8 @@ from sprinkler.db.dao.ledger import (
     delete_cluster,
     list_cabinets,
     get_cabinet,
+    find_cabinets_by_name,
+    get_blade_by_slot,
     create_cabinet,
     update_cabinet,
     delete_cabinet,
@@ -61,12 +65,13 @@ from sprinkler.db.models import DEVICE_TYPES
 
 __all__ = [
     # base
-    "DbError", "UniqueError", "ClusterExistsError", "NotFoundError",
-    "rows_to_dicts",
+    "DbError", "UniqueError", "ConstraintError", "ClusterExistsError", "NotFoundError",
+    "rows_to_dicts", "translate_errors",
     # ledger
     "list_clusters", "get_cluster", "get_cluster_by_name", "create_cluster",
     "update_cluster", "delete_cluster",
-    "list_cabinets", "get_cabinet", "create_cabinet", "update_cabinet",
+    "list_cabinets", "get_cabinet", "find_cabinets_by_name",
+    "get_blade_by_slot", "create_cabinet", "update_cabinet",
     "delete_cabinet",
     "list_blades", "get_blade", "create_blade", "update_blade", "delete_blade",
     "import_cluster_tree", "stats",

@@ -1,7 +1,8 @@
 """升级功能数据访问：firmware_package / upgrade_task / upgrade_record CRUD。
 
 所有函数接收 sqlite3.Connection（由 database.get_connection() 提供），
-不在此模块内管理连接生命周期，便于业务层按事务组合。
+**不在本模块内 commit 或管理连接生命周期**——事务边界统一由调用方用
+``database.transaction(conn)`` 控制。
 """
 
 from sprinkler.db.models import (
@@ -9,8 +10,23 @@ from sprinkler.db.models import (
     COMPONENT_TYPES, UPGRADE_SCENARIOS, UPGRADE_STRATEGIES,
     TASK_STATUSES, RECORD_STATUSES,
     FIRMWARE_PACKAGE_FIELDS, UPGRADE_TASK_FIELDS, UPGRADE_RECORD_FIELDS,
+    FIRMWARE_DEVICE_TYPES,
 )
-from sprinkler.db.dao.base import NotFoundError, rows_to_dicts
+from sprinkler.db.dao.base import NotFoundError, rows_to_dicts, translate_errors
+
+
+def _check_device_type(device_type):
+    """固件包适用设备校验；``all`` 表示不限定。"""
+    if device_type is None:
+        return "all"
+    value = str(device_type).strip()
+    if value.lower() == "all":
+        return "all"
+    for candidate in FIRMWARE_DEVICE_TYPES:
+        if candidate.lower() == value.lower():
+            return candidate
+    raise ValueError(
+        f"非法 device_type: {device_type}，可选: {', '.join(FIRMWARE_DEVICE_TYPES)}, all")
 
 
 # ----------------------------- firmware_package -----------------------------
@@ -41,15 +57,17 @@ def get_firmware_package(conn, package_id):
     return dict(row) if row else None
 
 
+@translate_errors
 def create_firmware_package(conn, name, component, device_type, version,
                             file_path, file_size=0, md5_sum="", description=""):
     """登记固件包；同名同版本已存在时返回已有 id（幂等）。
 
-    :raises ValueError: component 不在 COMPONENT_TYPES 中
+    :raises ValueError: component 不在 COMPONENT_TYPES 中，或 device_type 非法
     :return: package_id
     """
     if component not in COMPONENT_TYPES:
         raise ValueError(f"非法 component: {component}")
+    device_type = _check_device_type(device_type)
     existing = conn.execute(
         "SELECT id FROM firmware_package WHERE name = ? AND version = ?",
         (name, version),
@@ -64,7 +82,6 @@ def create_firmware_package(conn, name, component, device_type, version,
         (name, component, device_type, version, file_path, file_size,
          md5_sum, description, utcnow()),
     )
-    conn.commit()
     return cur.lastrowid
 
 
@@ -78,22 +95,27 @@ def delete_firmware_package(conn, package_id):
     ).fetchone():
         raise NotFoundError("firmware_package", package_id)
     conn.execute("DELETE FROM firmware_package WHERE id = ?", (package_id,))
-    conn.commit()
 
 
 # ----------------------------- upgrade_task -----------------------------
 
+@translate_errors
 def create_upgrade_task(conn, name, scenario, cluster_id=None,
                         strategy="redfish", parallel=8):
     """创建升级任务，返回 task_id。
 
     :raises ValueError: scenario/strategy 不在合法枚举中
+    :raises NotFoundError: cluster_id 指定的集群不存在
     :return: task_id
     """
     if scenario not in UPGRADE_SCENARIOS:
         raise ValueError(f"非法 scenario: {scenario}")
     if strategy not in UPGRADE_STRATEGIES:
         raise ValueError(f"非法 strategy: {strategy}")
+    if cluster_id is not None and not conn.execute(
+        "SELECT 1 FROM cluster WHERE id = ?", (cluster_id,)
+    ).fetchone():
+        raise NotFoundError("cluster", cluster_id)
     now = utcnow()
     cur = conn.execute(
         "INSERT INTO upgrade_task "
@@ -102,10 +124,10 @@ def create_upgrade_task(conn, name, scenario, cluster_id=None,
         "VALUES (?, ?, ?, 'pending', ?, ?, 0, 0, 0, ?, ?)",
         (name, scenario, cluster_id, strategy, parallel, now, now),
     )
-    conn.commit()
     return cur.lastrowid
 
 
+@translate_errors
 def update_upgrade_task(conn, task_id, **fields):
     """更新任务状态/计数；仅允许 UPGRADE_TASK_FIELDS 中除主键和时间戳外的字段。
 
@@ -140,7 +162,6 @@ def update_upgrade_task(conn, task_id, **fields):
         f"UPDATE upgrade_task SET {', '.join(set_cols)} WHERE id = ?",
         set_vals,
     )
-    conn.commit()
     return get_upgrade_task(conn, task_id)
 
 
@@ -172,6 +193,7 @@ def list_upgrade_tasks(conn, cluster_id=None, scenario=None, limit=50):
 
 # ----------------------------- upgrade_record -----------------------------
 
+@translate_errors
 def create_upgrade_record(conn, task_id, blade_id, host, device_type, component,
                           package_id, channel):
     """创建升级记录，返回 record_id。
@@ -197,10 +219,10 @@ def create_upgrade_record(conn, task_id, blade_id, host, device_type, component,
         (task_id, blade_id, host, device_type, component, package_id,
          channel, now, now),
     )
-    conn.commit()
     return cur.lastrowid
 
 
+@translate_errors
 def update_upgrade_record(conn, record_id, **fields):
     """更新升级记录状态/版本/错误信息。
 
@@ -232,7 +254,6 @@ def update_upgrade_record(conn, record_id, **fields):
         f"UPDATE upgrade_record SET {', '.join(set_cols)} WHERE id = ?",
         set_vals,
     )
-    conn.commit()
 
 
 def list_upgrade_records(conn, task_id):

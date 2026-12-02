@@ -11,7 +11,7 @@ from pathlib import Path
 
 from sprinkler.arguments import get_args
 from sprinkler.base.log import RunLog
-from sprinkler.db.database import init_db
+from sprinkler.db.database import init_db, transaction
 from sprinkler.db import dao
 
 
@@ -57,12 +57,13 @@ def _run_upgrade(args, scenario: str) -> int:
             return _print_plan(targets, packages, scenario, args)
 
         # 4. 创建升级任务
-        task_id = dao.create_upgrade_task(
-            conn, name=_task_name(args, scenario), scenario=scenario,
-            cluster_id=getattr(args, "cluster_id", None),
-            strategy="auto",
-            parallel=getattr(args, "parallel", 8),
-        )
+        with transaction(conn):
+            task_id = dao.create_upgrade_task(
+                conn, name=_task_name(args, scenario), scenario=scenario,
+                cluster_id=getattr(args, "cluster_id", None),
+                strategy="auto",
+                parallel=getattr(args, "parallel", 8),
+            )
 
         # 5. 执行升级
         from sprinkler.checker.upgrade.orchestrator import UpgradeOrchestrator

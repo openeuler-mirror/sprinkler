@@ -75,11 +75,13 @@ def register_firmware_package(conn, local_path: str, component: str,
     md5 = compute_md5(src)
     file_size = src.stat().st_size
 
-    return dao.create_firmware_package(
-        conn, name=src.name, component=component, device_type=device_type,
-        version=version, file_path=rel_path, file_size=file_size,
-        md5_sum=md5, description=description,
-    )
+    from sprinkler.db.database import transaction
+    with transaction(conn):
+        return dao.create_firmware_package(
+            conn, name=src.name, component=component, device_type=device_type,
+            version=version, file_path=rel_path, file_size=file_size,
+            md5_sum=md5, description=description,
+        )
 
 
 def resolve_firmware_path(conn, package_id: int) -> str:

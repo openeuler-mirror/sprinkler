@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from sprinkler.arguments import get_args_parser
-from sprinkler.auto.base.cpu_perf_query import _parse, _table, execute
+from sprinkler.auto.base.cpu_perf_query import COMMANDS, _parse, _remote_node, _table, execute
 
 
 LSHW = """  *-cpu:0
@@ -57,10 +57,25 @@ class CpuPerfQueryTest(unittest.TestCase):
     def test_failure_and_missing_data_are_indeterminate(self):
         failed = results()
         failed[0] = {"rc": 1, "stderr": "lshw missing"}
-        self.assertEqual(_parse("node", failed)["status"], "无法判断")
+        row = _parse("node", failed)
+        self.assertEqual(row["status"], "已开启")
+        self.assertEqual(row["checks"][0]["result"], "采集失败")
         self.assertEqual(_parse("node", results("cpu0=performance\ncpu1=unavailable\n"))["status"], "无法判断")
         self.assertEqual(_parse("node", results("cpu0=performance\nbad record\n"))["status"], "无法判断")
         self.assertEqual(_parse("node", results(cpupower=""))["status"], "无法判断")
+
+    def test_reference_data_does_not_block_policy(self):
+        missing_capacity = results()
+        missing_capacity[0] = {"rc": 0, "stdout": LSHW.replace("capacity:", "missing:")}
+        row = _parse("node", missing_capacity)
+        self.assertEqual(row["status"], "已开启")
+        self.assertEqual(row["checks"][0]["result"], "采集失败")
+
+        row = _parse("node", results(cpupower=CPUPOWER.replace(
+            "2.30 GHz (asserted by call to hardware)", "Unable to call hardware")))
+        self.assertEqual(row["status"], "已开启")
+        self.assertEqual(row["checks"][1]["result"], "通过")
+        self.assertEqual(row["current_frequency"], "不可用")
 
     def test_table_wraps_without_losing_long_details(self):
         row = _parse("node", results("".join(f"cpu{i}=powersave\n" for i in range(50))))
@@ -85,7 +100,7 @@ class CpuPerfQueryTest(unittest.TestCase):
             output.isatty = lambda: True
             self.assertEqual(execute(SimpleNamespace(log_root=directory)), 1)
             self.assertIn("\033[31m异常\033[0m", output.getvalue())
-            log = next(Path(directory).rglob("run.log")).read_text()
+            log = next(Path(directory).rglob("run.log")).read_text(encoding="utf-8")
             self.assertNotIn("\033[", log)
             self.assertIn("异常", log)
 
@@ -93,17 +108,39 @@ class CpuPerfQueryTest(unittest.TestCase):
         args = SimpleNamespace(ip="192.0.2.1,192.0.2.2", log_root=None)
         targets = [SimpleNamespace(name="node1"), SimpleNamespace(name="node2")]
         def run(targets, commands):
-            from sprinkler.auto.base.cpu_perf_query import COMMANDS
-            return [results()[COMMANDS.index(commands[0])]]
+            self.assertEqual(commands, list(COMMANDS))
+            return results()
         with patch.dict("os.environ", {"SPRINKLER_STDOUT_LOG_ONLY": "1"}, clear=True), \
              patch("sprinkler.auto.base.cpu_perf_query.TargetContext") as context, \
              patch("sprinkler.auto.base.cpu_perf_query.create_runner") as create:
             context.return_value.get_targets.return_value = targets
             create.return_value.run.side_effect = run
             self.assertEqual(execute(args), 0)
-            self.assertEqual(create.return_value.run.call_count, 6)
+            self.assertEqual(create.return_value.run.call_count, 2)
             create.return_value.run.side_effect = RuntimeError("连接失败")
             self.assertEqual(execute(args), 1)
+
+    def test_remote_missing_results_are_reported(self):
+        from unittest.mock import Mock
+        runner = Mock()
+        runner.run.return_value = results()[:1]
+        row = _remote_node(runner, SimpleNamespace(name="node1"))
+        self.assertEqual(row["status"], "无法判断")
+        self.assertEqual([check["result"] for check in row["checks"]],
+                         ["参考", "采集失败", "采集失败"])
+        self.assertIn("无远程执行结果", row["detail"])
+
+    def test_credentials_without_ip_are_not_treated_as_local(self):
+        for option in ("-pwd", "-user"):
+            value = "secret" if option == "-pwd" else "root,admin"
+            args = get_args_parser().parse_args(["-cpu-perf-query", option, value])
+            with self.subTest(option=option), \
+                 patch.dict("os.environ", {"SPRINKLER_STDOUT_LOG_ONLY": "1"}, clear=True), \
+                 patch("sprinkler.auto.base.cpu_perf_query._local") as local, \
+                 patch("sys.stdout", new_callable=io.StringIO) as output:
+                self.assertEqual(execute(args), 1)
+                local.assert_not_called()
+                self.assertIn("requires -ip" if option == "-pwd" else "require -ip", output.getvalue())
 
 
 if __name__ == "__main__":

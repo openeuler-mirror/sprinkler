@@ -78,8 +78,8 @@ def _parse(node, results):
     if frequency.get("rc") != 0:
         policy = current = limits = None
         policy_errors.append(f"cpupower: {_error(frequency)}")
-    elif not policy or not current:
-        policy_errors.append("cpupower 未完整读取当前策略或频率")
+    elif not policy:
+        policy_errors.append("cpupower 未读取当前策略")
 
     governor_values = {}
     if governors.get("rc") != 0:
@@ -102,7 +102,7 @@ def _parse(node, results):
     current_policy = policy.group(1).lower() if policy else "未知"
     if non_performance or (policy and current_policy != "performance"):
         status = "未开启"
-    elif errors:
+    elif policy_errors or governor_errors:
         status = "无法判断"
     else:
         status = "已开启"
@@ -151,10 +151,9 @@ def _parse(node, results):
 def _remote_node(runner, target):
     node = str(getattr(target, "name", "") or getattr(target, "host", target))
     try:
-        results = []
-        for command in COMMANDS:
-            batch = runner.run(targets=[target], commands=[command])
-            results.append(batch[0] if batch else {"rc": -1, "stderr": "无远程执行结果"})
+        batch = runner.run(targets=[target], commands=list(COMMANDS)) or []
+        results = [batch[i] if i < len(batch) else {"rc": -1, "stderr": "无远程执行结果"}
+                   for i in range(len(COMMANDS))]
         return _parse(node, results)
     except Exception as exc:
         return _parse(node, [{"rc": -1, "stderr": str(exc)}] * 3)
@@ -210,6 +209,7 @@ def execute(args):
     log = RunLog(args, "CPU-perf-query")
     remote = any(str(getattr(args, key, "") or "").strip()
                  for key in ("ip", "xlsx", "node", "sp", "ca", "remote_plan"))
+    remote = remote or bool(getattr(args, "pwd", "")) or "," in str(getattr(args, "user", "") or "")
     remote = remote or bool(os.environ.get("SPRINKLER_REMOTE_PLAN_B64", "").strip())
     if remote:
         try:

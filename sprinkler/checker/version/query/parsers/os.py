@@ -10,6 +10,9 @@
 
 - 命令级错误（``error_type == "command"``，如某命令不存在 / 非零退出）不判
   整体失败，仅该字段缺失；连接 / 认证类错误才判整体失败。
+- 单命令超时（``error_type == "timeout"``）同样只丢该字段（慢命令如
+  ``npu-smi info`` 超时属常态，同会话其它命令能返回即说明连接正常），仅当
+  该目标没有任何命令成功时才判整体失败。
 - 命令成功但无输出：该字段保持空串；命令失败：对应字段保持空串。
 - 一条命令失败不掩盖其它有效命令解析出的字段。
 - 通道返回空结果（undo 无任何命令输出）时判失败，reason='no results'
@@ -50,27 +53,42 @@ class OsParser(Parser):
         """
         fields = {"os_version": "", "npu_firmware": "", "hdk_version": ""}
         ok, reason = True, ""
+        succeeded, timeouts = 0, []
         for result in raw.data or []:
             if not isinstance(result, dict):
                 continue
             cmd = result.get("cmd", "")
             stdout = str(result.get("stdout", "") or "")
             if result.get("ok"):
+                succeeded += 1
                 parser = self._cmd_parsers.get(cmd)
                 if parser:
                     fields.update(parser(stdout))
-            else:
-                error_type = result.get("error_type") or ""
-                # 命令级错误不判整体失败，仅对应字段缺失；连接/认证等
-                # 其它错误才判整体失败并记录原因
-                if error_type != "command":
-                    ok = False
-                    reason = (result.get("reason") or
-                              _stderr_first_line(result.get("stderr", "")) or
-                              error_type or
-                              "ssh failed")
+                continue
+            error_type = result.get("error_type") or ""
+            # 命令级错误不判整体失败，仅对应字段缺失；连接/认证等
+            # 其它错误才判整体失败并记录原因
+            if error_type == "command":
+                continue
+            # 单命令超时同样只丢该字段：同一次会话里其它命令能返回，说明连接
+            # 本身是通的（npu-smi 等慢命令超时属常态），按整行失败处理会出现
+            # "状态失败、版本却已取到"的自相矛盾结果；仅当没有任何命令成功
+            # （整机不响应）时才降级为整行失败
+            if error_type == "timeout":
+                timeouts.append(f"{cmd or 'command'}: timeout")
+                continue
+            ok = False
+            reason = (result.get("reason") or
+                      _stderr_first_line(result.get("stderr", "")) or
+                      error_type or
+                      "ssh failed")
         if not raw.data:
             ok, reason = False, "no results"
+        elif ok and timeouts:
+            if succeeded:
+                reason = "; ".join(timeouts)
+            else:
+                ok, reason = False, timeouts[0]
         return fields, ok, reason
 
     @staticmethod

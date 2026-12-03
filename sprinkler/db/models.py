@@ -46,8 +46,21 @@ TABLES = {
             bmc_ip       TEXT    DEFAULT '',
             bmc_user     TEXT    DEFAULT 'Administrator',
             bmc_password TEXT    DEFAULT '',
-            ubm_ip       TEXT    DEFAULT '',
-            ubm_port     INTEGER,
+            bmc_com_ip       TEXT    DEFAULT '',
+            bmc_com_user     TEXT    DEFAULT '',
+            bmc_com_password TEXT    DEFAULT '',
+            bmc_com_port     INTEGER,
+            ubm_frontend_ip       TEXT DEFAULT '',
+            ubm_frontend_user     TEXT DEFAULT '',
+            ubm_frontend_password TEXT DEFAULT '',
+            ubm_backend_ip        TEXT DEFAULT '',
+            ubm_backend_user      TEXT DEFAULT '',
+            ubm_backend_password  TEXT DEFAULT '',
+            ubm_com_ip            TEXT DEFAULT '',
+            ubm_com_user          TEXT DEFAULT '',
+            ubm_com_password      TEXT DEFAULT '',
+            ubm_com_port          INTEGER,
+            ubm_chip_gen          TEXT DEFAULT '',
             os_ip        TEXT    DEFAULT '',
             os_user      TEXT    DEFAULT 'root',
             os_password  TEXT    DEFAULT '',
@@ -126,12 +139,20 @@ ALL_DDL = list(TABLES.values()) + INDEX_SQL
 #: 合法 device_type
 DEVICE_TYPES = ("cpu", "npu", "sfu", "RoCE", "server")
 
+#: 固件包适用设备（比 DEVICE_TYPES 多一个 all，表示不限定）
+FIRMWARE_DEVICE_TYPES = ("cpu", "npu", "sfu", "RoCE", "server")
+
 CLUSTER_FIELDS = ("id", "name", "description", "created_at", "updated_at")
 CABINET_FIELDS = ("id", "cluster_id", "name", "superpod_id", "ca",
                   "frame_num", "order_index", "created_at")
 BLADE_FIELDS = ("id", "cabinet_id", "slot", "board_type", "serial", "device_type",
                 "is_server", "bmc_ip", "bmc_user", "bmc_password",
-                "ubm_ip", "ubm_port", "os_ip", "os_user", "os_password",
+                "bmc_com_ip", "bmc_com_user", "bmc_com_password", "bmc_com_port",
+                "ubm_frontend_ip", "ubm_frontend_user", "ubm_frontend_password",
+                "ubm_backend_ip", "ubm_backend_user", "ubm_backend_password",
+                "ubm_com_ip", "ubm_com_user", "ubm_com_password", "ubm_com_port",
+                "ubm_chip_gen",
+                "os_ip", "os_user", "os_password",
                 "os_port", "os_type", "created_at", "updated_at")
 
 FIRMWARE_PACKAGE_FIELDS = (

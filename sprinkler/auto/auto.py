@@ -4,26 +4,8 @@ import subprocess
 import datetime
 
 from sprinkler.arguments import get_args
-from sprinkler.utils.utils import _RUN_PATH, find_all_shell, package_path
+from sprinkler.utils.utils import _RUN_PATH, package_path
 from sprinkler.auto.bandwidth.svm_bandwidth import svm_bandwidth
-
-
-def run_from_args(args):
-    roads = {}
-    if args.auto or args.all:
-        command = ['bash', str(package_path() / "auto" / "auto.sh")]
-        if args.auto:
-            command.extend(['--level', args.auto])
-        process = subprocess.Popen(command,
-                           stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT,
-                           text=True,
-                           encoding='utf-8',
-                           errors='replace',
-                           bufsize=1)
-        for line in process.stdout:
-            print(line, end='')
-        process.wait()
 
 
 def stop_urma(args):
@@ -244,7 +226,8 @@ def auto_exec():
         update_code(args)
     if args.cluster_mpi:
         cluster_mpi(args)
-    if getattr(args, 'sfu_check', False) or getattr(args, 'npu_check', False) or getattr(args, 'cpu_check', False):
+    if (args.sfu_check or args.npu_check or args.cpu_check
+            or args.L1_check or args.L2_check):
         from sprinkler.auto.runtime.check.runtime_check import runtime_check
         runtime_check(args)
     if args.enable_env:
@@ -258,12 +241,12 @@ def auto_exec():
     if args.ping_check:
         from sprinkler.auto.bandwidth.planning.ping_check import ping_check_execute
         ping_check_execute(args)
-    if args.check_npu_stream_control:
-        from sprinkler.auto.base import check_npu_stream_control
-        check_npu_stream_control.check_npu_stream_control_execute(args)
     if getattr(args, "pn_check", False):
         from sprinkler.checker.serdes import pn_check_execute
         pn_check_execute(args)
+    if getattr(args, "bios_inspect", False):
+        from sprinkler.checker.bios import bios_inspect_execute
+        rc = bios_inspect_execute(args) or rc
     if args.urma_cmd:
         from sprinkler.auto.bandwidth.core.command_preview import urma_cmd_execute
         urma_cmd_execute(args)
@@ -279,6 +262,9 @@ def auto_exec():
     if args.no_pass:
         from sprinkler.auto.base.no_pass import no_pass_check
         no_pass_check(args)
+    if getattr(args, "prbs", False):
+        from sprinkler.auto.prbs import prbs_exec
+        rc = prbs_exec(args) or rc
     if args.cluster_nopass:
         from sprinkler.auto.base.cluster_nopass import cluster_nopass
         cluster_nopass(args)
@@ -333,7 +319,6 @@ def auto_exec():
     # svm打流
     if args.svm_bandwidth:
         svm_bandwidth(args)
-    run_from_args(args)
 
     # SMN相关检查
 

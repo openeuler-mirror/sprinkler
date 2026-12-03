@@ -16,6 +16,7 @@ from typing import Optional
 
 from sprinkler.base.log import RunLog
 from sprinkler.db import dao
+from sprinkler.db.database import transaction
 from sprinkler.db.models import utcnow
 from sprinkler.checker.upgrade.channels.base import UpgradeResult
 from sprinkler.checker.upgrade.channels.selector import select_channel, supports_fallback
@@ -69,9 +70,8 @@ class UpgradeOrchestrator:
         """
         # 更新任务状态为 running
         total = len(targets) * len(packages)
-        with self._db_lock:
-            dao.update_upgrade_task(self.conn, self.task_id,
-                                    status="running", total=total)
+        self._write(dao.update_upgrade_task, self.task_id,
+                    status="running", total=total)
 
         results = []
 
@@ -86,13 +86,20 @@ class UpgradeOrchestrator:
         succeeded = sum(1 for r in results if r.ok)
         failed = sum(1 for r in results if not r.ok)
         status = "completed" if failed == 0 else ("partial" if succeeded > 0 else "failed")
-        with self._db_lock:
-            dao.update_upgrade_task(
-                self.conn, self.task_id,
-                status=status, succeeded=succeeded, failed=failed,
-                finished_at=utcnow(),
-            )
+        self._write(dao.update_upgrade_task, self.task_id,
+                    status=status, succeeded=succeeded, failed=failed,
+                    finished_at=utcnow())
         return results
+
+    def _write(self, func, *args, **kwargs):
+        """在 DB 锁 + 显式事务内执行一次 DAO 写操作。
+
+        DAO 层不再自行 commit，故此处统一用 transaction() 提交；
+        锁保证同一 sqlite3.Connection 不被多线程同时使用。
+        """
+        with self._db_lock:
+            with transaction(self.conn):
+                return func(self.conn, *args, **kwargs)
 
     def _run_parallel(self, targets, packages, scenario, strategy, timeout):
         """全并行执行（initial/daily 场景）。"""
@@ -170,12 +177,12 @@ class UpgradeOrchestrator:
 
         channel_name = select_channel(component, scenario, strategy)
 
-        # 创建 upgrade_record（DB 操作加锁）
-        with self._db_lock:
-            record_id = dao.create_upgrade_record(
-                self.conn, self.task_id, blade_id, host,
-                device_type, component, package_id=None, channel=channel_name,
-            )
+        # 创建 upgrade_record（DB 操作加锁 + 显式事务）
+        record_id = self._write(
+            dao.create_upgrade_record,
+            self.task_id, blade_id, host,
+            device_type, component, package_id=None, channel=channel_name,
+        )
 
         # 执行升级（网络 I/O，不加锁）
         result = self._execute_channel(
@@ -190,32 +197,32 @@ class UpgradeOrchestrator:
                     f"{host} {component} Redfish failed ({result.error}), "
                     f"falling back to ssh_cli"
                 )
+            # 原 record 标失败 + 新建降级 record，放在同一事务内
             with self._db_lock:
-                dao.update_upgrade_record(
-                    self.conn, record_id,
-                    status="failed", error_msg=f"redfish fallback: {result.error}",
-                )
-                # 创建降级 record
-                record_id = dao.create_upgrade_record(
-                    self.conn, self.task_id, blade_id, host,
-                    device_type, component, package_id=None, channel="ssh_cli",
-                )
+                with transaction(self.conn):
+                    dao.update_upgrade_record(
+                        self.conn, record_id,
+                        status="failed", error_msg=f"redfish fallback: {result.error}",
+                    )
+                    record_id = dao.create_upgrade_record(
+                        self.conn, self.task_id, blade_id, host,
+                        device_type, component, package_id=None, channel="ssh_cli",
+                    )
 
             # 降级执行（网络 I/O，不加锁）
             result = self._execute_channel(
                 "ssh_cli", target, firmware_path, component, timeout,
             )
 
-        # 更新 record（DB 操作加锁）
-        with self._db_lock:
-            dao.update_upgrade_record(
-                self.conn, record_id,
-                status="success" if result.ok else "failed",
-                version_before=result.version_before,
-                version_after=result.version_after,
-                error_msg=result.error,
-                elapsed=result.elapsed,
-            )
+        # 更新 record（DB 操作加锁 + 显式事务）
+        self._write(
+            dao.update_upgrade_record, record_id,
+            status="success" if result.ok else "failed",
+            version_before=result.version_before,
+            version_after=result.version_after,
+            error_msg=result.error,
+            elapsed=result.elapsed,
+        )
         result.host = host
         result.component = component
         return result

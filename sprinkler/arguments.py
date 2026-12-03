@@ -96,8 +96,6 @@ class ArgumentGroups:
         group.add_argument("-PA", "--plog_error-analysis", action='store_true', help="Analysis ERROR In Plog")
         group.add_argument("-log_save", "-log-save", action='store_true', help="Save logs")
         group.add_argument("-log_clean", "-log-clean", action='store_true', help="Clean pod logs")
-        group.add_argument("-log-qemu-save", action='store_true', help="Save qemu logs")
-        group.add_argument("-log-qemu-clean", action='store_true', help="Clean qemu logs")
         group.add_argument("-plevel", "--plog_level", type=int, choices=[1, 2, 3], default=1,
                            help="plog search level: 1-plog, 2-debug, 3-log (default: 1)")
         group.add_argument("-n", "--number", type=int, default=15, help="ERROR numbers (default: 15)")
@@ -133,8 +131,6 @@ class ArgumentGroups:
     @staticmethod
     def add_env_check(parser):
         group = parser.add_argument_group(title='Environment Check')
-        group.add_argument("-auto", "--auto", nargs='?', const="L2", choices=["L1", "L2"], metavar="LEVEL",
-                           help="Open Automatic Environmental Health Check Func")
         group.add_argument("-enable-env", "-enable_env", action='store_true', help="enable env config is ok")
         group.add_argument("-env-check", "-env_check", action='store_true', help="Check env")
         group.add_argument("-cpu-hugepage", "-cpu_hugepage", action='store_true', help="Configure CPU hugepages memory")
@@ -147,8 +143,6 @@ class ArgumentGroups:
     def add_device_ops(parser):
         group = parser.add_argument_group(title='Device Operations')
         group.add_argument("-npu-smi", "-npu_smi", action='store_true', help="quick npu smi memory watch")
-        group.add_argument("-reg-rw", "-reg_rw", action='store_true', help="Register read/write")
-        group.add_argument("-reg-ids", "-reg_ids", type=str, default="0,1,2,3,4,5,6,7", help="Register IDs")
         group.add_argument("-check-eth", "-check_eth", action='store_true', help="Check ethernet")
         group.add_argument("-cluster-eth", "-cluster-eth", action='store_true', help="Cluster ethernet check")
         group.add_argument("-check-cpu-mem", "-check_cpu_mem", action='store_true', help="Check CPU memory")
@@ -168,8 +162,6 @@ class ArgumentGroups:
     def add_urma(parser):
         group = parser.add_argument_group(title='URMA Operations')
         group.add_argument("-urma-show", "-urma_show", action='store_true', help="urma-admin-show and check eid")
-        group.add_argument("-urma-perftest", "-urma_perftest", nargs=2, metavar=("CLIENT_RANGE", "SERVER_RANGE"),
-                           help="Generate uram-perftest commands for CLIENT_RANGE -> SERVER_RANGE")
         group.add_argument("-urma-fix", "-urma_fix", action='store_true', help="Generate register devmem write command")
         group.add_argument("-stop-urma", "-stop_urma", action='store_true', help="Stop NPU urma process")
         group.add_argument("-urma-bandwidth", dest="urma_bandwidth", nargs="*", default=None,
@@ -185,8 +177,6 @@ class ArgumentGroups:
                            help="bandwidth plan mode")
         group.add_argument("-d2d-main", type=int, default=None, help="main NPU rank for D2D")
         group.add_argument("-ping-check", dest="ping_check", action="store_true", help="run ping checks from URMA EID pairs")
-        group.add_argument("-stream-control", dest="check_npu_stream_control", action="store_true",
-                           help="check NPU stream control register via devmem")
         group.add_argument("-urma-cmd", dest="urma_cmd", action="store_true", help="print URMA listener/client commands")
         group.add_argument("-d2d-mode", choices=["many-to-one", "one-to-many", "alltoall"], default="many-to-one",
                            help="D2D pair expansion mode (alltoall: every NPU sends to every other NPU; "
@@ -287,8 +277,13 @@ class ArgumentGroups:
         group.add_argument('-sfu-check', dest='sfu_check', action='store_true', help='check sfu 1260.')
         group.add_argument('-npu-check', dest='npu_check', action='store_true', help='check npu 1213.')
         group.add_argument('-cpu-check', dest='cpu_check', action='store_true', help='check cpu 1213.')
+        group.add_argument('-L1-check', dest='L1_check', action='store_true',
+                           help='check L1 front switch (use with -ip)')
+        group.add_argument('-L2-check', dest='L2_check', action='store_true',
+                           help='check L2 front switch (use with -ip)')
         group.add_argument('-check-item', dest='check_item', type=str, default=None,
-                           help='Select the items to be checked, supported: credit/port/link/config/card/disk/all')
+                           help='Select the items to be checked, supported: credit/port/link/config/card/disk/all '
+                                '(L1/L2: port/credit/lane/all)')
         group.add_argument('-parallel', dest='parallel', type=int, default=8,
                            help='Parallel workers for runtime check')
 
@@ -333,6 +328,27 @@ class ArgumentGroups:
                                 "(x2: 0-19, x4: 0-9; default: all)")
 
     @staticmethod
+    def add_bios(parser):
+        group = parser.add_argument_group(title='BIOS Inspection')
+        group.add_argument("-bios-inspect", "-bios_inspect", dest="bios_inspect", action="store_true",
+                           help="Read-only BIOS high-performance inspection on CPU BMC via Redfish. "
+                                "Items come from sprinkler/config/bios_whitelist.json "
+                                "(filter via -bios-whitelist). "
+                                "Targets: -ip or -node (Redfish port defaults to 443; IP:port for custom) "
+                                "or -sp/-ca/-node (creds from xlsx). "
+                                "Example: sprinkler -bios-inspect -ip 10.0.0.1 -user Administrator -pwd xxx")
+        group.add_argument("-bios-whitelist", "-bios_whitelist", dest="bios_whitelist", default=None,
+                           metavar="KEYS",
+                           help="按名称/别名精确筛选巡检项（不区分大小写，不支持子串与分类名），"
+                                "多个用 | 分隔（如 PowerPolicy|ConfigTDP）；"
+                                "不指定时使用白名单中 enabled 的条目")
+        group.add_argument("-bios-system-id", "-bios_system_id", dest="bios_system_id", default="1",
+                           help="Redfish System ID (default: 1)")
+        group.add_argument("-bios-timeout", "-bios_timeout", dest="bios_timeout",
+                           type=argparse_positive_int, default=20,
+                           help="Single Redfish request timeout in seconds (default: 20)")
+
+    @staticmethod
     def add_path(parser):
         group = parser.add_argument_group(title='Path Check')
         group.add_argument('-query-path', '-query_path', action=QueryPathAction, metavar="PATH_ARGS",
@@ -370,19 +386,46 @@ class ArgumentGroups:
         group.add_argument('-db-import', '-db_import', action='store_true',
                            help="Import superpod_<sp>.xlsx into cluster/cabinet/blade ledger")
         group.add_argument('-db-xlsx', '-db_xlsx', type=str, default=None,
-                           help="Excel ledger path; default sprinkler/data/superpod_<sp>.xlsx")
+                           help="Excel ledger path; default <config>/superpod_<sp>.xlsx")
         group.add_argument('-db-overwrite', '-db_overwrite', action='store_true',
-                           help="Overwrite existing cluster tree in the same transaction")
+                           help="Rebuild the cluster: DELETE all its cabinets and blades, "
+                                "then re-import in one transaction")
         group.add_argument('-db-name', '-db_name', type=str, default=None,
                            help="Cluster name; default superpod_<sp>")
         group.add_argument('-db-stats', '-db_stats', action='store_true',
                            help="Show ledger row counts (cluster/cabinet/blade by type)")
         group.add_argument('-db-list', '-db_list', action='store_true',
-                           help="List clusters with cabinet counts")
-        group.add_argument('-db-keyword', '-db_keyword', type=str, default=None,
-                           help="Keyword filter for -db-list")
+                           help="List all clusters with their cabinet counts")
         group.add_argument('-db-cab', '-db_cab', type=str, default=None,
-                           help="Cabinet name to list blades, e.g. C02-A06 (needs -sp)")
+                           help="Cabinet name to list its blades, e.g. C02-A04 "
+                                "(searched across all clusters; -sp/-db-name narrows it)")
+        group.add_argument('-db-blade', '-db_blade', type=str, default=None,
+                           help="Show every field of one blade by slot, e.g. s31 "
+                                "(used together with -db-cab)")
+
+    @staticmethod
+    def add_prbs(parser):
+        group = parser.add_argument_group(title='PRBS Link Test')
+        group.add_argument("-prbs", dest="prbs", action="store_true",
+                           help="PRBS full link test: npu serdes prbs31 + 5808 front port prbs "
+                                "(use -rank to select NPUs; -ip <ip>[,<ip>...] specifies the "
+                                "5808 front(s) and is required because BER needs the 5808 side "
+                                "to send PRBS)")
+        group.add_argument("-macros", dest="macros", type=str, default="0-7",
+                           help="NPU serdes macros to drive, e.g. 0-7 or 0,2,4 "
+                                "(default: 0-7, valid: 0-16)")
+        group.add_argument("-target", dest="target", type=float, default=1e-9,
+                           help="BER target, e.g. 5E-7 or 1e-6; lanes whose max BER "
+                                "exceeds it are marked FAIL (default: 1e-9)")
+        group.add_argument("-rounds", dest="rounds", type=int, default=5,
+                           help="retained sampling rounds per port; one extra warm-up round "
+                                "is acquired and discarded (default: 5)")
+        group.add_argument("-interval", dest="interval", type=int, default=10,
+                           help="seconds between sampling rounds (default: 10)")
+        group.add_argument("-slot", dest="slot", type=str, default="1",
+                           help="5808 slot used by port mapping and prbs commands; "
+                                "one unique slot per -ip target, comma-separated in "
+                                "-ip order, e.g. -ip A,B -slot 1,2 (default: 1)")
 
     @staticmethod
     def add_connect(parser):
@@ -624,10 +667,12 @@ def get_args_parser() -> ArgumentParser:
     ArgumentGroups.add_podm(parser)
     ArgumentGroups.add_bmc(parser)
     ArgumentGroups.add_serdes(parser)
+    ArgumentGroups.add_bios(parser)
     ArgumentGroups.add_path(parser)
     ArgumentGroups.add_config(parser)
     ArgumentGroups.add_smn(parser)
     ArgumentGroups.add_db(parser)
+    ArgumentGroups.add_prbs(parser)
     ArgumentGroups.add_connect(parser)
     ArgumentGroups.add_svm(parser)
     ArgumentGroups.add_version_query(parser)

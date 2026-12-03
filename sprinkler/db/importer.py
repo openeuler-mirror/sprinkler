@@ -3,7 +3,7 @@
 - 复用 ``config/superpod_info.preprocess_column_names`` 做列名清洗/IP分端口/槽位子系统填充
 - 子系统过滤：仅导入 CPU / NPU 低速管理板 / 1D SFU 板(含 1825 板)，
   跳过 SMN、RM310、承重隔断、网关、子网掩码、账务注记、串口服务器等（见 design.md §4.2）
-- BMC / OS 密码经 ``utils.password_store`` 的 AESCryptor 加密封装后入库；
+- BMC / OS 密码按 Excel 原值写入本地 SQLite（不做加密，依赖数据库文件权限保护）；
   整体校验失败整单拒绝并返回 <页签,行,列,原因> 错误清单
 """
 
@@ -15,7 +15,6 @@ import pandas as pd
 
 from sprinkler.config.superpod_info import preprocess_column_names
 from sprinkler.config.cabinet_info import parse_port
-from sprinkler.utils.password_store import encrypt_password
 from sprinkler.db import dao
 from sprinkler.db.database import init_db
 
@@ -206,20 +205,20 @@ def _build_single_blade(rows, sub_name, slot, slot_raw=None):
         "is_server": False,
         "bmc_ip": bmc_ip,
         "bmc_user": bmc_user,
-        "bmc_password": encrypt_password(bmc_pwd),
+        "bmc_password": bmc_pwd,
         "bmc_com_ip": bmc_com_ip,
         "bmc_com_user": bmc_com_user,
-        "bmc_com_password": encrypt_password(bmc_com_pwd),
+        "bmc_com_password": bmc_com_pwd,
         "bmc_com_port": _pick_port(rows, "bmc_com"),
         "ubm_frontend_ip": ubm_frontend_ip,
         "ubm_frontend_user": ubm_frontend_user,
-        "ubm_frontend_password": encrypt_password(ubm_frontend_pwd),
+        "ubm_frontend_password": ubm_frontend_pwd,
         "ubm_backend_ip": ubm_backend_ip,
         "ubm_backend_user": ubm_backend_user,
-        "ubm_backend_password": encrypt_password(ubm_backend_pwd),
+        "ubm_backend_password": ubm_backend_pwd,
         "ubm_com_ip": ubm_com_ip,
         "ubm_com_user": ubm_com_user,
-        "ubm_com_password": encrypt_password(ubm_com_pwd),
+        "ubm_com_password": ubm_com_pwd,
         "ubm_com_port": _pick_port(rows, "ubm_com"),
         "ubm_chip_gen": _pick_chip_gen(rows),
         "os_ip": "",
@@ -237,7 +236,7 @@ def _build_single_blade(rows, sub_name, slot, slot_raw=None):
         os_port = _pick_first(rows, "os", "端口号", "22")
         blade["os_ip"] = os_ip
         blade["os_user"] = os_user
-        blade["os_password"] = encrypt_password(os_pwd)
+        blade["os_password"] = os_pwd
         blade["os_port"] = parse_port(os_port, 22)
     return blade
 

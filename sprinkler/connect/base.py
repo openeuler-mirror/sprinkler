@@ -13,6 +13,21 @@ def _strip_ansi(text: str) -> str:
 from sprinkler.connect.targets import ConnectionTarget
 
 
+def _candidate_passwords(target_password: str, category: str, label: str):
+    """先返回目标自带密码，失败后再按需提示一次控制台口令。
+
+    1213 目标上的 ``target.password`` 是 BMC 的 SSH 密码，控制台口令可能
+    与之不同；用生成器让提示只在第一个密码尝试失败后才发生。
+    """
+    from sprinkler.utils.password_prompt import prompt_password
+
+    if target_password:
+        yield target_password
+    prompted = prompt_password(category, label)
+    if prompted and prompted != target_password:
+        yield prompted
+
+
 class NoopRunLog:
     def info(self, message):
         pass
@@ -301,17 +316,13 @@ class BaseConnector(ABC):
         )
 
     async def _try_password_login(self, reader, writer, target: ConnectionTarget, expect_prompts: list[str]) -> bool:
-        from sprinkler.utils.password_store import get_default_passwords
-
-        passwords = [target.password] if target.password else []
-        for pwd in get_default_passwords("1213"):
-            if pwd not in passwords:
-                passwords.append(pwd)
-
+        # target.password 是 BMC 的 SSH 密码，1213 控制台口令可能与之不同：
+        # 先尝试已有密码，失败后再提示输入 1213 口令，避免 xlsx 中的 BMC 密码
+        # 被误当作控制台口令且不再提示。
         error_keywords = ["times out", "invalid"]
         pass_prompts = ["Password:"]
 
-        for pwd in passwords:
+        for pwd in _candidate_passwords(target.password, "1213", "1213"):
             writer.write(pwd + "\n")
             await writer.drain()
             output = await self._read_until(reader, expect_prompts + error_keywords + pass_prompts, timeout=self.command_timeout)
@@ -326,15 +337,11 @@ class BaseConnector(ABC):
         return False
 
     async def _try_huawei_login(self, reader, writer, target: ConnectionTarget, expect_prompts: list[str]) -> bool:
-        from sprinkler.utils.password_store import get_default_passwords
-
-        passwords = get_default_passwords("huawei")
-        if not passwords and target.password:
-            passwords = [target.password]
-
+        # 同 _try_password_login：target.password 是 BMC 密码，先尝试，
+        # 失败后再提示输入控制台口令（旧的 huawei 控制台默认口令已移除）。
         error_keywords = ["Username or password error"]
 
-        for pwd in passwords:
+        for pwd in _candidate_passwords(target.password, "huawei", "交换机"):
             writer.write("huawei\n")
             await writer.drain()
 

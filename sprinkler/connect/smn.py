@@ -178,14 +178,11 @@ class SmnRunSession:
         import paramiko
 
         last_error = None
-        passwords = [password] if password else []
-        if password:
-            from sprinkler.utils.password_store import get_default_passwords
-            for pwd in get_default_passwords("bmc"):
-                if pwd not in passwords:
-                    passwords.append(pwd)
+        if not password:
+            from sprinkler.utils.password_prompt import prompt_password
+            password = prompt_password("bmc", "BMC")
 
-        for pwd in passwords or [""]:
+        for pwd in [password]:
             client = paramiko.SSHClient()
             client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
             try:

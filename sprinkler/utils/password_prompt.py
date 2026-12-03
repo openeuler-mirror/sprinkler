@@ -1,0 +1,25 @@
+"""交互式密码输入：用户未提供密码时提示输入。
+
+同一类别（bmc/1213/huawei/sfu_com 等）在一个进程内只提示一次，
+避免批量连接时对每台设备重复询问。非交互终端下返回空串。
+"""
+import getpass
+import sys
+import threading
+
+_prompted = {}
+_lock = threading.Lock()
+
+
+def prompt_password(category: str, label: str = "") -> str:
+    """提示用户输入密码并缓存该类别；非交互终端返回空串。"""
+    category = str(category or "default")
+    with _lock:
+        if category in _prompted:
+            return _prompted[category]
+        if not sys.stdin.isatty():
+            _prompted[category] = ""
+            return ""
+        prompt = f"请输入{label or category}密码: "
+        _prompted[category] = getpass.getpass(prompt)
+        return _prompted[category]

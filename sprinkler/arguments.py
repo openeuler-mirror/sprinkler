@@ -255,7 +255,6 @@ class ArgumentGroups:
     @staticmethod
     def add_network(parser):
         group = parser.add_argument_group(title='Network & Route')
-        group.add_argument("-get-route", "-get_route", action='store_true', help="Restore the routing configuration")
         group.add_argument("-gen-route", "-gen_route", action='store_true', help="Auto gen route.conf")
         group.add_argument("-sync-time", "-sync_time", action='store_true', help="Sync system time from RTC")
         group.add_argument("-npu-ip", "-npu_ip", action='store_true', help="Show all npu ip")
@@ -266,10 +265,8 @@ class ArgumentGroups:
         group.add_argument("-fix-ranktable", "-fix_ranktable", action='store_true',
                            help="Fix ranktable for logic_devid <-> udevid")
         group.add_argument("-full-lane", "-full_lane", action='store_true', help="Enable full lane configuration")
-        group.add_argument("-get-power", "-get_power", action='store_true', help="get rated power")
         group.add_argument("-get-root", "-get_root", action='store_true', help="Get root configuration")
         group.add_argument("-test-rate-file", type=str, help="Power test file path for hp-check")
-        group.add_argument("-single-operator", "-single_operator", action='store_true', help="Check hccl single operator")
         group.add_argument("-mpirun-bw", "-mpirun_bw", action='store_true', help="Check mpirun bandwidth test")
         group.add_argument("-test-gpt", "-test_gpt", action='store_true', help="Auto test gpt")
         group.add_argument("-update-code", "-update_code", action='store_true', help="Update sprinkler code")

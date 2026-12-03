@@ -721,7 +721,6 @@ main() {
             run_script_with_timeout "device_online.sh" 60
             run_retry "health/ping6_check.sh" 60
             run_retry "set_device.sh" 120        # 设置设备
-            run_retry "single_operator.sh" 100 1 # 单算子测试
             run_script_with_timeout "mpirun_bandwidth.sh" 150  # MPI带宽测试
             run_script_with_timeout "n_urma_bandwidth.sh" 640 1  # URMA带宽测试
             run_script_with_timeout "test_snr.sh" 180   # SNR测试

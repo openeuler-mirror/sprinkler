@@ -91,12 +91,6 @@ def enable_env(args):
     """环境使能检查 - 复用 -env-check 的 Python 实现（高性能模式 + 分bin）"""
     return env_check(args)
 
-def single_operator(args):
-    """单算子测试 - 原 single_operator.sh 已不存在，功能待补"""
-    print("ERROR: -single-operator 尚未提供 Python 实现（原 sprinkler/env/auto/single_operator.sh 已不存在）")
-    print("       建议复用 oneclick/pta_common.py 的 TEST_SCRIPT_MAP 机制补写")
-    return 1
-    
 def mpirun_bandwidth(args):
     """MPirun单机带宽测试 - Python实现"""
     from sprinkler.auto.oneclick.mpirun_bandwidth import mpirun_bandwidth_check
@@ -118,25 +112,6 @@ def pta_cluster(args):
     """PTA集群测试 - Python实现, 使用-sp/-ca/-node指定节点"""
     from sprinkler.auto.oneclick.pta_cluster.run import pta_cluster_check
     return pta_cluster_check(args)
-
-
-def get_power(args):
-    """额定功率检查 - Python 实现，需配合 -test-rate-file 指定工作目录"""
-    from sprinkler.auto.base.check_power import check_local as power_check_local
-
-    test_rate_file = getattr(args, "test_rate_file", None)
-    if not test_rate_file:
-        print("ERROR: -get-power 需配合 -test-rate-file 指定 test/lib/host 所在目录")
-        return 1
-    result = power_check_local(test_rate_file, device_count=getattr(args, "device_count", 8))
-    print(f"{'PASS' if result.status else 'FAIL'} | {result.name}: {result.message}")
-    return 0 if result.status else 1
-
-def get_route(args):
-    """EID 路由配置生成 - Python 实现（读 /home/source_dest_ips.txt 写 /lib/route.conf）"""
-    from sprinkler.utils.get_route_eid import main as generate_route_conf
-    return generate_route_conf()
-
 
 
 def sync_time(args):
@@ -249,8 +224,6 @@ def auto_exec():
         npu_check_resource(args)
     if args.npu_kill:
         npu_kill(args)
-    if args.single_operator:
-        single_operator(args)
     if args.mpirun_bw:
         mpirun_bandwidth(args)
     if args.pta_test:
@@ -267,8 +240,6 @@ def auto_exec():
         args.mode = "h2d"
         from sprinkler.auto.bandwidth.planning.eid_pairs import get_eid_pairs
         get_eid_pairs(args)
-    if args.get_power:
-        get_power(args)
     if args.update_code:
         update_code(args)
     if args.cluster_mpi:
@@ -276,8 +247,6 @@ def auto_exec():
     if getattr(args, 'sfu_check', False) or getattr(args, 'npu_check', False) or getattr(args, 'cpu_check', False):
         from sprinkler.auto.runtime.check.runtime_check import runtime_check
         runtime_check(args)
-    if args.get_route:
-        get_route(args)
     if args.enable_env:
         enable_env(args)
     if args.ssh_check:

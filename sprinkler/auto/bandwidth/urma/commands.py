@@ -20,12 +20,13 @@ class UrmaPortPlanner:
     PORT_MAX = 65535
     KIND_OFFSETS = {"h2d": 0, "d2h": 64, "d2d": 128, "xboard": 256}
 
-    def __init__(self, port_base):
+    def __init__(self, port_base, port_offset=0):
         self.port_base = int(port_base)
+        self.port_offset = int(port_offset)
 
     def port(self, pair, index):
         kind = self.kind(pair)
-        return self.port_base + self.KIND_OFFSETS[kind] + int(index)
+        return self.port_base + self.port_offset + self.KIND_OFFSETS[kind] + int(index)
 
     def port_in_range(self, port):
         return self.PORT_MIN <= int(port) <= self.PORT_MAX
@@ -51,8 +52,9 @@ class UrmaCommandBuilder:
         self.opts = str(getattr(args, "urma_opts", "") or "").strip() or default_urma_opts(self.mode, self.link_mode)
         self.single = bool(getattr(args, "single", False))
         self.port_base = positive_int_or_default(getattr(args, "port_base", 52000), 52000, "-port-base")
+        self.port_offset = int(getattr(args, "port_offset", 0) or 0)
         self.duration = positive_int_or_default(getattr(args, "duration", 30), 30, "-duration")
-        self.port_planner = UrmaPortPlanner(self.port_base)
+        self.port_planner = UrmaPortPlanner(self.port_base, self.port_offset)
 
     def listener(self, pair, port):
         cmd = (f"urma_perftest {self.mode} "

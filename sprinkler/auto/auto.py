@@ -96,25 +96,6 @@ def pta_cluster(args):
     return pta_cluster_check(args)
 
 
-def get_power(args):
-    """额定功率检查 - Python 实现，需配合 -test-rate-file 指定工作目录"""
-    from sprinkler.auto.base.check_power import check_local as power_check_local
-
-    test_rate_file = getattr(args, "test_rate_file", None)
-    if not test_rate_file:
-        print("ERROR: -get-power 需配合 -test-rate-file 指定 test/lib/host 所在目录")
-        return 1
-    result = power_check_local(test_rate_file, device_count=getattr(args, "device_count", 8))
-    print(f"{'PASS' if result.status else 'FAIL'} | {result.name}: {result.message}")
-    return 0 if result.status else 1
-
-def get_route(args):
-    """EID 路由配置生成 - Python 实现（读 /home/source_dest_ips.txt 写 /lib/route.conf）"""
-    from sprinkler.utils.get_route_eid import main as generate_route_conf
-    return generate_route_conf()
-
-
-
 def sync_time(args):
     from sprinkler.auto.base.rtc_sync import rtc_sync
     rtc_sync(args)
@@ -241,8 +222,6 @@ def auto_exec():
         args.mode = "h2d"
         from sprinkler.auto.bandwidth.planning.eid_pairs import get_eid_pairs
         get_eid_pairs(args)
-    if args.get_power:
-        get_power(args)
     if args.update_code:
         update_code(args)
     if args.cluster_mpi:
@@ -251,8 +230,6 @@ def auto_exec():
             or args.L1_check or args.L2_check):
         from sprinkler.auto.runtime.check.runtime_check import runtime_check
         runtime_check(args)
-    if args.get_route:
-        get_route(args)
     if args.enable_env:
         enable_env(args)
     if args.ssh_check:

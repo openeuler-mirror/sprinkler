@@ -20,17 +20,12 @@ Sprinkler
 pip install -e sprinkler
 
 sprinkler -env-check
-sprinkler -cpu-perf-query  # 查询本机 CPU 高性能调频策略
-sprinkler -cpu-perf-query -ip 192.168.1.10,192.168.1.11  # 查询远程 CPU OS 节点
-sprinkler -cpu-perf-query -xlsx /path/to/superpod_0.xlsx  # 使用集群配置选择节点
 sprinkler -device-online
 sprinkler -ping-check
 sprinkler -urma-bandwidth
 sprinkler -cluster-bw
 sprinkler -cluster-mpi
 ```
-
-`-cpu-perf-query` 使用 `lshw -c cpu`、`cpupower frequency-info` 和在线 CPU 的 `scaling_governor` 查询 CPU 配置。所有在线 CPU 与 `cpupower` 当前策略均为 `performance` 且数据完整时，表格显示调频策略“已开启”；数据不完整时显示“无法判断”。该结论仅针对调频策略，不能证明 BIOS 配置或实际性能。远程节点还可使用 `-node`、`-sp` 和 `-ca` 选择；结果保存在日志目录的 JSON 和 CSV 文件中。
 
 ## 快速定位命令
 ```shell

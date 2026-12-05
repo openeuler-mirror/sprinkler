@@ -43,6 +43,72 @@ class ProcessResult:
     ssh_success_hosts: List[str] = field(default_factory=list)
     ssh_fail_hosts: List[str] = field(default_factory=list)
 
+def config_file_path() -> Path:
+    """配置路径：root 使用 /root/.sprinkler/config.conf，其他用户使用 ~/.sprinkler/config.conf。"""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return Path("/root/.sprinkler/config.conf")
+    return Path.home() / ".sprinkler" / "config.conf"
+
+
+def probe_ssh(host_alias: str) -> tuple:
+    """仅密钥方式探测一次 ssh <host_alias>，返回 (是否成功, 失败原因)。"""
+    try:
+        done = subprocess.run(
+            ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3',
+             '-o', 'PasswordAuthentication=no', host_alias, 'echo', 'connected'],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=5
+        )
+    except FileNotFoundError:
+        return False, "未找到 ssh 可执行文件"
+    except subprocess.TimeoutExpired:
+        return False, "SSH 探测超时"
+    except OSError as e:
+        return False, f"执行 ssh 失败: {e}"
+    if done.returncode == 0:
+        return True, ""
+    lines = [line.strip() for line in (done.stderr or done.stdout).splitlines() if line.strip()]
+    return False, lines[-1] if lines else f"rc={done.returncode}"
+
+
+def quick_ssh_check(host_alias: str) -> bool:
+    """仅密钥方式探测一次 ssh <host_alias>，不触发密码交互。"""
+    return probe_ssh(host_alias)[0]
+
+
+def npu_aliases() -> List[str]:
+    """从 ~/.ssh/config 读取 no-pass 写入的 npu<N> 别名，缺失时按 8 卡兜底。"""
+    aliases = []
+    try:
+        for line in (Path.home() / ".ssh" / "config").read_text(
+                encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("Host "):
+                aliases.extend(t for t in line.split()[1:]
+                               if t.startswith("npu") and t[3:].isdigit())
+    except OSError:
+        pass
+    return sorted(set(aliases), key=lambda a: int(a[3:])) or [f"npu{i}" for i in range(8)]
+
+
+def probe_npu_aliases() -> List[tuple]:
+    """并行探测所有 npu 别名，按卡号返回 [(alias, ok, reason)]。"""
+    aliases = npu_aliases()
+    results = {}
+    with ThreadPoolExecutor(max_workers=min(8, len(aliases))) as pool:
+        futures = {pool.submit(probe_ssh, alias): alias for alias in aliases}
+        for future, alias in futures.items():
+            try:
+                results[alias] = future.result()
+            except Exception as e:
+                results[alias] = (False, f"{type(e).__name__}: {e}")
+    return [(alias, *results[alias]) for alias in aliases]
+
+
+def all_npu_ready() -> bool:
+    """并行探测所有 npu 别名，全部可免密登录才返回 True。"""
+    return all(ok for _, ok, _ in probe_npu_aliases())
+
+
 def _is_ipv6(s: str) -> bool:
     if not s:
         return False
@@ -213,18 +279,7 @@ Host {host_match}
 
     def _quick_ssh_check(self, host_alias: str) -> bool:
         """快速检查SSH连接"""
-        try:
-            subprocess.run(
-                ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3',
-                 '-o', 'PasswordAuthentication=no', host_alias, 'echo', 'connected'],
-                check=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=5
-            )
-            return True
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            return False
+        return quick_ssh_check(host_alias)
 
     def _setup_ssh(self, host_alias: str, target_ip: str, source_ip: str) -> bool:
         """使用paramiko配置SSH免密，将公钥追加到远端authorized_keys"""
@@ -491,7 +546,7 @@ Host {host_match}
                         print(line)
 
         self._show_summary()
-        self._report(f"完整日志: {self.results_file}", color=Colors.GREEN)
+        self._report(f"完整日志: {self.results_file}")
 
 
 _ENC_PREFIX = "ENC:"
@@ -567,8 +622,7 @@ def no_pass_check(args):
     rtpw = (getattr(args, "rtpw", "") or "") if args is not None else ""
 
     user = SSH_LOGIN_USER
-    config_file = (Path("/root/.sprinkler/config.conf") if hasattr(os, "geteuid") and os.geteuid() == 0
-                   else Path.home() / ".sprinkler" / "config.conf")
+    config_file = config_file_path()
 
     updates = {}
     if hwpw:
@@ -619,4 +673,8 @@ def no_pass_check(args):
     configurator.jobs = getattr(args, "jobs", 8) or 8
     configurator._report(f"密码配置: {config_file}", color=Colors.GREEN)
     configurator.run()
+
+
+# 便于直接 from sprinkler.auto.base.no_pass import no_pass 使用装饰器
+from sprinkler.auto.base.no_pass_hook import no_pass  # noqa: E402,F401
 

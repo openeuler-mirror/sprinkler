@@ -30,7 +30,6 @@ def decode_password(blob: str) -> str:
 
 
 def get_default_passwords():
-    """Return (password, root_password) used to bootstrap the config."""
     return (
         decode_password(_BLOBS["hw_password"]),
         decode_password(_BLOBS["root_password"]),

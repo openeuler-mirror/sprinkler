@@ -14,7 +14,7 @@
 
 检测/探测/配置逻辑全部复用 ``no_pass`` 模块，本文件只负责装饰器调度。
 被装饰函数带 ``args`` 参数时直接复用；否则回退到 ``sprinkler.arguments.get_args()``，
-以便继承 ``-hwpw``/``-rtpw``/``-jobs``/``-log-root``。
+以便继承 ``-hwpw``/``-rtpw``/``-jobs``。
 """
 
 from __future__ import annotations

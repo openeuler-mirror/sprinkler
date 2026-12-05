@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional
 
 from sprinkler.logging import Colors
+from sprinkler.utils.ssh_probe import probe_many, probe_ssh
 from sprinkler.utils.utils import default_log_root
 
 # 免密最终总是配置给 root：非 root 登录只用于 su 到 root 写公钥。
@@ -50,27 +51,6 @@ def config_file_path() -> Path:
     return Path.home() / ".sprinkler" / "config.conf"
 
 
-def probe_ssh(host_alias: str) -> tuple:
-    """仅密钥方式探测一次 ssh <host_alias>，返回 (是否成功, 失败原因)。"""
-    try:
-        done = subprocess.run(
-            ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3',
-             '-o', 'PasswordAuthentication=no', host_alias, 'echo', 'connected'],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=5
-        )
-    except FileNotFoundError:
-        return False, "未找到 ssh 可执行文件"
-    except subprocess.TimeoutExpired:
-        return False, "SSH 探测超时"
-    except OSError as e:
-        return False, f"执行 ssh 失败: {e}"
-    if done.returncode == 0:
-        return True, ""
-    lines = [line.strip() for line in (done.stderr or done.stdout).splitlines() if line.strip()]
-    return False, lines[-1] if lines else f"rc={done.returncode}"
-
-
 def quick_ssh_check(host_alias: str) -> bool:
     """仅密钥方式探测一次 ssh <host_alias>，不触发密码交互。"""
     return probe_ssh(host_alias)[0]
@@ -92,16 +72,7 @@ def npu_aliases() -> List[str]:
 
 def probe_npu_aliases() -> List[tuple]:
     """并行探测所有 npu 别名，按卡号返回 [(alias, ok, reason)]。"""
-    aliases = npu_aliases()
-    results = {}
-    with ThreadPoolExecutor(max_workers=min(8, len(aliases))) as pool:
-        futures = {pool.submit(probe_ssh, alias): alias for alias in aliases}
-        for future, alias in futures.items():
-            try:
-                results[alias] = future.result()
-            except Exception as e:
-                results[alias] = (False, f"{type(e).__name__}: {e}")
-    return [(alias, *results[alias]) for alias in aliases]
+    return probe_many(npu_aliases())
 
 
 def all_npu_ready() -> bool:
@@ -666,9 +637,6 @@ def no_pass_check(args):
             pass
     
     config = SSHConfig(user=user, password=password, root_password=root_password)
-    log_root = (getattr(args, "log_root", "") or "") if args is not None else ""
-    if log_root:
-        config.results_dir = Path(log_root).expanduser() / "no_pass"
     configurator = NoPassConfigurator(config)
     configurator.jobs = getattr(args, "jobs", 8) or 8
     configurator._report(f"密码配置: {config_file}", color=Colors.GREEN)

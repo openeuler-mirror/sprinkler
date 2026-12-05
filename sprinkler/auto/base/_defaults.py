@@ -12,20 +12,18 @@ import base64
 _KEY = bytes.fromhex("8438537635c4ef931bff9db5015b09fd")
 
 _BLOBS = {
-    "password": "zE0yAVCt3aMqzb4=",
+    "hw_password": "zE0yAVCt3aMqzb4=",
     "root_password": "zE0yAVCt3qE42w==",
 }
 
 
 def encode_password(text: str) -> str:
-    """A：把明文加密成 B 可直接解密的密文。"""
     raw = text.encode("utf-8")
     masked = bytes(b ^ _KEY[i % len(_KEY)] for i, b in enumerate(raw))
     return base64.b64encode(masked).decode("ascii")
 
 
 def decode_password(blob: str) -> str:
-    """B：解密 A 生成的密文。"""
     raw = base64.b64decode(blob)
     plain = bytes(b ^ _KEY[i % len(_KEY)] for i, b in enumerate(raw))
     return plain.decode("utf-8")
@@ -34,6 +32,6 @@ def decode_password(blob: str) -> str:
 def get_default_passwords():
     """Return (password, root_password) used to bootstrap the config."""
     return (
-        decode_password(_BLOBS["password"]),
+        decode_password(_BLOBS["hw_password"]),
         decode_password(_BLOBS["root_password"]),
     )

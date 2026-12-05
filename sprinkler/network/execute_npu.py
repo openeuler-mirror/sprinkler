@@ -34,6 +34,7 @@ from typing import List, Optional, Sequence, Tuple
 
 from sprinkler.arguments import get_args
 from sprinkler.logging import Colors
+from sprinkler.utils.ssh_probe import probe_ssh
 from sprinkler.utils.utils import default_log_root, read_text_command_file
 
 # no_pass 模块在 ~/.ssh/config 里为每个设备写 Host npu<dev_id>，这里按默认 8 卡探测。
@@ -177,12 +178,9 @@ def _ssh_run(alias: str, remote_command: str, timeout: int) -> Tuple[int, str, s
 
 def _probe_npu(alias: str) -> Tuple[str, bool, str]:
     """免密探测：能 ssh 上去执行 true 就算可达。"""
-    rc, _, stderr, timed_out = _ssh_run(alias, "true", PROBE_TIMEOUT)
-    if rc == 0 and not timed_out:
+    ok, detail = probe_ssh(alias, PROBE_TIMEOUT)
+    if ok:
         return alias, True, ""
-
-    lines = [line.strip() for line in stderr.strip().splitlines() if line.strip()]
-    detail = lines[-1] if lines else "ssh 返回码 {}".format(rc)
     if "Could not resolve hostname" in detail:
         detail = "{}（~/.ssh/config 中没有该别名，需先执行 -no-pass）".format(detail)
     return alias, False, detail

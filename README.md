@@ -35,3 +35,6 @@ sprinkler -no-pass        # 配置NPU免密
 sprinkler -pairs          # 打印eid对
 sprinkler -urma-cmd h2d 0-7   # urma打流命令快速生成
 ```
+
+## Q&A
+安装新代码但是调用还是旧目录，尝试清除shell旧缓存`hash -r`

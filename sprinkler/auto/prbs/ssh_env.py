@@ -9,28 +9,16 @@
 
 from __future__ import annotations
 
-import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from sprinkler.logging import Colors
+from sprinkler.utils.ssh_probe import probe_many, probe_ssh
 
 NPU_ALIAS_FORMAT = "npu{}"
 DEFAULT_NPU_COUNT = 8
 DEFAULT_PROBE_TIMEOUT = 5
-DEFAULT_WORKERS = 8
-
-# 与 execute_npu.SSH_OPTIONS / npu_access.NPU_SSH_OPTIONS 保持一致：
-# 仅密钥认证，不校验也不会写入 known_hosts。探测与下发共用。
-SSH_OPTIONS = (
-    "-o", "BatchMode=yes",
-    "-o", "PasswordAuthentication=no",
-    "-o", "StrictHostKeyChecking=no",
-    "-o", "UserKnownHostsFile=/dev/null",
-    "-o", "LogLevel=ERROR",
-)
 
 
 @dataclass
@@ -56,25 +44,8 @@ def default_ranks() -> List[int]:
 def probe_npu(rank: int, timeout: int = DEFAULT_PROBE_TIMEOUT) -> ProbeResult:
     """用仅密钥方式探测一次 ``ssh root@npu<rank> true``。"""
     alias = NPU_ALIAS_FORMAT.format(rank)
-    cmd = ["ssh", *SSH_OPTIONS, "-o", f"ConnectTimeout={timeout}",
-           f"root@{alias}", "true"]
-    try:
-        done = subprocess.run(
-            cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=timeout + 2)
-    except FileNotFoundError:
-        return ProbeResult(rank, alias, False, "未找到 ssh 可执行文件")
-    except PermissionError:
-        return ProbeResult(rank, alias, False, "执行 ssh 权限不足")
-    except subprocess.TimeoutExpired:
-        return ProbeResult(rank, alias, False, f"SSH 探测超时（{timeout + 2}s）")
-    except OSError as exc:
-        return ProbeResult(rank, alias, False, f"执行 ssh 失败: {exc}")
-
-    if done.returncode == 0:
-        return ProbeResult(rank, alias, True)
-    reason = _last_line(done.stderr) or _last_line(done.stdout) or f"rc={done.returncode}"
-    return ProbeResult(rank, alias, False, reason)
+    ok, reason = probe_ssh(alias, timeout)
+    return ProbeResult(rank, alias, ok, reason)
 
 
 def check_no_pass(ranks: Optional[List[int]] = None,
@@ -83,19 +54,9 @@ def check_no_pass(ranks: Optional[List[int]] = None,
     ranks = list(ranks if ranks is not None else default_ranks())
     if not ranks:
         return []
-
-    results: Dict[int, ProbeResult] = {}
-    with ThreadPoolExecutor(max_workers=min(DEFAULT_WORKERS, len(ranks))) as pool:
-        futures = {pool.submit(probe_npu, rank, timeout): rank for rank in ranks}
-        for future in as_completed(futures):
-            rank = futures[future]
-            try:
-                results[rank] = future.result()
-            except Exception as exc:  # 防御：单卡探测异常不应中断整轮检查
-                results[rank] = ProbeResult(
-                    rank, NPU_ALIAS_FORMAT.format(rank), False,
-                    f"{type(exc).__name__}: {exc}")
-    return [results[rank] for rank in sorted(results)]
+    aliases = [NPU_ALIAS_FORMAT.format(rank) for rank in ranks]
+    return [ProbeResult(rank, alias, ok, reason)
+            for rank, (alias, ok, reason) in zip(ranks, probe_many(aliases, timeout))]
 
 
 def ensure_no_pass(args=None, ranks: Optional[List[int]] = None,
@@ -145,8 +106,3 @@ def _print_report(results: List[ProbeResult]) -> List[ProbeResult]:
         for item in failed:
             print(f"  {item.alias}: {item.reason}")
     return failed
-
-
-def _last_line(text: str) -> str:
-    lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
-    return lines[-1] if lines else ""

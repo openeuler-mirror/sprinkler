@@ -2,18 +2,24 @@
 SSH免密配置模块 - Python实现
 实现多设备对的SSH免密登录配置
 """
+import os
 import shlex
 import socket
 import subprocess
 import datetime
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import List, Optional
 
 from sprinkler.logging import Colors
+from sprinkler.utils.ssh_probe import probe_many, probe_ssh
+from sprinkler.utils.utils import default_log_root
 
 # 免密最终总是配置给 root：非 root 登录只用于 su 到 root 写公钥。
 SSH_TARGET_USER = "root"
+SSH_LOGIN_USER = "HwHiAiUser"
 
 
 @dataclass
@@ -23,7 +29,7 @@ class SSHConfig:
     password: str
     root_password: str = ""
     ssh_dir: Path = field(default_factory=lambda: Path.home() / ".ssh")
-    results_dir: Path = field(default_factory=lambda: Path.home() / "ssh_batch_results")
+    results_dir: Path = field(default_factory=lambda: default_log_root() / "no_pass")
 
 
 @dataclass
@@ -38,46 +44,63 @@ class ProcessResult:
     ssh_success_hosts: List[str] = field(default_factory=list)
     ssh_fail_hosts: List[str] = field(default_factory=list)
 
-def add_colon_every_four(s: str) -> str:
-    return ':'.join(s[i:i+4] for i in range(0, len(s), 4))
+def config_file_path() -> Path:
+    """配置路径：root 使用 /root/.sprinkler/config.conf，其他用户使用 ~/.sprinkler/config.conf。"""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return Path("/root/.sprinkler/config.conf")
+    return Path.home() / ".sprinkler" / "config.conf"
 
-def _is_ipv4_mapped(s: str) -> bool:
-    return bool(s.count(".") == 3 and s.count(":") == 1)
 
-def _strip_ipv4_mapped_prefix(s: str) -> str:
-    if s.startswith(":") and _is_ipv4_mapped(s):
-        return s[1:]
-    return s
+def quick_ssh_check(host_alias: str) -> bool:
+    """仅密钥方式探测一次 ssh <host_alias>，不触发密码交互。"""
+    return probe_ssh(host_alias)[0]
+
+
+def npu_aliases() -> List[str]:
+    """从 ~/.ssh/config 读取 no-pass 写入的 npu<N> 别名，缺失时按 8 卡兜底。"""
+    aliases = []
+    try:
+        for line in (Path.home() / ".ssh" / "config").read_text(
+                encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("Host "):
+                aliases.extend(t for t in line.split()[1:]
+                               if t.startswith("npu") and t[3:].isdigit())
+    except OSError:
+        pass
+    return sorted(set(aliases), key=lambda a: int(a[3:])) or [f"npu{i}" for i in range(8)]
+
+
+def probe_npu_aliases() -> List[tuple]:
+    """并行探测所有 npu 别名，按卡号返回 [(alias, ok, reason)]。"""
+    return probe_many(npu_aliases())
+
+
+def all_npu_ready() -> bool:
+    """并行探测所有 npu 别名，全部可免密登录才返回 True。"""
+    return all(ok for _, ok, _ in probe_npu_aliases())
+
 
 def _is_ipv6(s: str) -> bool:
     if not s:
         return False
     if "::" in s:
         return True
-    if _is_ipv4_mapped(s):
+    if s.count(".") == 3 and s.count(":") == 1:
         return False
     return ":" in s
+
 
 def _normalize_ipv6(s: str) -> str:
     if not s:
         return s
-    if _is_ipv4_mapped(s):
-        return _strip_ipv4_mapped_prefix(s)
+    if s.count(".") == 3 and s.count(":") == 1:
+        return s[1:] if s.startswith(":") else s
     # 兼容纯hex EID: 无冒号时每4位补冒号成IPv6形式。
     # 16位(如 0000000100000002 -> 0000:0001:0000:0002)与32位EID(如 00000000007f020000100000df2a6b01 -> 0000:0000:007f:0200:0010:0000:df2a:6b01)
     if ":" not in s and len(s) in (16, 32) and all(c in "0123456789abcdefABCDEF" for c in s):
-        return add_colon_every_four(s)
+        return ':'.join(s[i:i+4] for i in range(0, len(s), 4))
     return s
 
-def _is_ipv4(s: str) -> bool:
-    """判断字符串是否为合法IPv4地址(如 192.168.2.199)。"""
-    parts = str(s or "").strip().split(".")
-    if len(parts) != 4:
-        return False
-    for part in parts:
-        if not part.isdigit() or not 0 <= int(part) <= 255:
-            return False
-    return True
 
 class NoPassConfigurator:
     """SSH免密配置器"""
@@ -87,6 +110,12 @@ class NoPassConfigurator:
         self.result = ProcessResult()
         self.results_file = self._init_results_file()
         self.key_file = Path.home() / ".ssh" / "id_ed25519_ipv6"
+        self.verbose = False
+        self.total_pairs = 0
+        self.key_ok = False
+        self.jobs = 8
+        self._lock = threading.RLock()
+        self._tls = threading.local()
 
     def _init_results_file(self) -> Path:
         """初始化结果文件"""
@@ -99,14 +128,45 @@ class NoPassConfigurator:
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         log_line = f"{timestamp} - {message}"
 
-        with open(self.results_file, 'a', encoding='utf-8') as f:
-            f.write(log_line + '\n')
+        with self._lock:
+            with open(self.results_file, 'a', encoding='utf-8') as f:
+                f.write(log_line + '\n')
 
-        if print_console:
-            if color:
+            if print_console and self.verbose:
+                buf = getattr(self._tls, "console", None)
+                if buf is not None:
+                    buf.append((log_line, color))
+                elif color:
+                    print(f"{color}{log_line}{Colors.RESET}")
+                else:
+                    print(log_line)
+
+    def _report(self, message: str, color: str = ""):
+        """控制台精简输出：带时间戳，同时写入结果日志。"""
+        timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        log_line = f"{timestamp} - {message}"
+
+        with self._lock:
+            with open(self.results_file, 'a', encoding='utf-8') as f:
+                f.write(log_line + '\n')
+
+            buf = getattr(self._tls, "console", None)
+            if buf is not None:
+                buf.append((log_line, color))
+            elif color:
                 print(f"{color}{log_line}{Colors.RESET}")
             else:
                 print(log_line)
+
+    def _password_hint(self, host_alias: str, root: bool = False):
+        """密码相关失败时提示手动验证并重新传参。"""
+        who = "root 密码" if root else "密码"
+        self._report(
+            f"提示: {who}可能不正确。请手动执行 "
+            f"ssh {self.config.user}@{host_alias} 验证密码，"
+            f"确认后通过 -hwpw/-rtpw 传入正确密码",
+            color=Colors.YELLOW,
+        )
 
     def _ensure_ssh_key(self) -> bool:
         """确保SSH密钥存在"""
@@ -190,28 +250,13 @@ Host {host_match}
 
     def _quick_ssh_check(self, host_alias: str) -> bool:
         """快速检查SSH连接"""
-        try:
-            subprocess.run(
-                ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3',
-                 '-o', 'PasswordAuthentication=no', host_alias, 'echo', 'connected'],
-                check=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=5
-            )
-            return True
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            return False
+        return quick_ssh_check(host_alias)
 
     def _setup_ssh(self, host_alias: str, target_ip: str, source_ip: str) -> bool:
         """使用paramiko配置SSH免密，将公钥追加到远端authorized_keys"""
         import paramiko
 
         user_host = f"{SSH_TARGET_USER}@{host_alias}"
-        if self._quick_ssh_check(host_alias):
-            self._log("SSH已配置(二次检查确认)", color=Colors.GREEN)
-            return True
-
         if self.config.user != SSH_TARGET_USER:
             self._log(f"登录用户: {self.config.user}")
         self._log(f"配置SSH免密: {user_host}")
@@ -246,6 +291,7 @@ Host {host_match}
             )
         except paramiko.AuthenticationException:
             self._log("认证失败: 密码错误", color=Colors.RED)
+            self._password_hint(host_alias, root=False)
             client.close()
             return False
         except paramiko.SSHException as e:
@@ -261,6 +307,7 @@ Host {host_match}
             need_su = self.config.user != SSH_TARGET_USER
             if need_su and not self.config.root_password:
                 self._log("缺少root密码(root_password)，无法su切root写公钥", color=Colors.RED)
+                self._password_hint(host_alias, root=True)
                 return False
 
             if need_su:
@@ -273,28 +320,19 @@ Host {host_match}
                     rc = so.channel.recv_exit_status()
                     return rc, se.read().decode("utf-8", errors="replace").strip()
 
-                # 1) 把公钥写进 /root/.ssh/authorized_keys
-                write_key = (
+                # 1) 写公钥 + 放开root登录合并为一次 su，减少一次 PAM 认证
+                setup_root = (
                     "mkdir -p /root/.ssh && chmod 700 /root/.ssh && "
-                    f"grep -qF '{pub_key_content}' /root/.ssh/authorized_keys 2>/dev/null || "
-                    f"echo '{pub_key_content}' >> /root/.ssh/authorized_keys && "
-                    "chmod 600 /root/.ssh/authorized_keys"
-                )
-                rc, err = su_run(write_key)
-                if rc != 0:
-                    self._log(f"写入root公钥失败: {err or rc}", color=Colors.RED)
-                    return False
-
-                # 2) 放开root登录: PermitRootLogin yes + PasswordAuthentication yes, 允许root用密码
-                #    或公钥登录。分两步: 先sed改配置(返回码可靠, 据此判断成败), 再pkill -HUP
-                #    让配置生效(HUP会波及当前连接, 故不以其返回值为准)。
-                enable_root = (
-                    "sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config; "
+                    f"(grep -qF '{pub_key_content}' /root/.ssh/authorized_keys 2>/dev/null || "
+                    f"echo '{pub_key_content}' >> /root/.ssh/authorized_keys) && "
+                    "chmod 600 /root/.ssh/authorized_keys && "
+                    "sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config && "
                     "sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config"
                 )
-                rc, err = su_run(enable_root)
+                rc, err = su_run(setup_root)
                 if rc != 0:
-                    self._log(f"放开root SSH登录失败: {err or rc}", color=Colors.RED)
+                    self._log(f"写入root公钥/放开root登录失败: {err or rc}", color=Colors.RED)
+                    self._password_hint(host_alias, root=True)
                     return False
 
                 # 让新配置生效(pkill -HUP sshd)。HUP可能扰动当前连接, 忽略其返回与输出。
@@ -325,98 +363,99 @@ Host {host_match}
         finally:
             client.close()
 
-    def _process_pair(self, dev_id, source_ip, target_ip):
-        """处理单个设备对"""
-        self.result.total_count += 1
-        host_alias = f"npu{dev_id}"
-
-        self._log("=" * 50, print_console=False)
-        print(f"\n{Colors.BOLD}{'=' * 50}{Colors.RESET}")
-        self._log(f"处理第 {self.result.total_count} 对 (Pair{dev_id})")
-        self._log(f"源IP: {source_ip}, 目的IP: {target_ip}")
-
-        if not source_ip or not target_ip:
-            self._log(f"跳过无效对: {source_ip} -> {target_ip}")
-            return
-
-        if not self._ensure_ssh_key():
-            return
-
-        self._add_ssh_config_entry(host_alias, target_ip,
-                                    source_ip)
-
-        if self._quick_ssh_check(host_alias):
-            self._log("SSH已配置，跳过", color=Colors.GREEN)
-            self.result.ssh_success_count += 1
-            self.result.ssh_success_hosts.append(
-                f"{SSH_TARGET_USER}@{host_alias}|Pair{dev_id}"
-            )
-            return
-
-        self._log("快速ping检查...")
-
-        if _is_ipv6(target_ip):
-            ping_cmd = ['ping6', '-c', '3', '-W', '2', '-w', '10', target_ip, '-I', source_ip]
-        else:
-            ping_cmd = ['ping', '-c', '3', '-W', '2', '-w', '10', target_ip]
+    def _process_pair(self, idx, dev_id, source_ip, target_ip):
+        """处理单个设备对，收集输出供主线程按卡号顺序打印。"""
+        messages = []
+        self._tls.console = messages
         try:
-            subprocess.run(
-                ping_cmd,
-                check=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=15
-            )
-            self._log("网络连通", color=Colors.GREEN)
-            self.result.ping_success_count += 1
+            host_alias = f"npu{dev_id}"
+            prefix = (f"[{idx}/{self.total_pairs or '?'}] "
+                      f"{host_alias} {source_ip or '-'} -> {target_ip or '-'}")
 
-            if self._setup_ssh(host_alias, target_ip, source_ip):
-                self.result.ssh_success_count += 1
-                self.result.ssh_success_hosts.append(
-                    f"{SSH_TARGET_USER}@{host_alias}|npu{dev_id}"
-                )
+            self._log("=" * 50, print_console=False)
+            self._log(f"处理第 {idx} 对 (Pair{dev_id})", print_console=False)
+            self._log(f"源IP: {source_ip}, 目的IP: {target_ip}", print_console=False)
+
+            if not source_ip or not target_ip:
+                self._log(f"跳过无效对: {source_ip} -> {target_ip}", print_console=False)
+                self._report(f"{prefix}  跳过(无效IP)", color=Colors.YELLOW)
+                return messages
+
+            if not self.key_ok:
+                self._report(f"{prefix}  失败(密钥)", color=Colors.RED)
+                return messages
+
+            with self._lock:
+                self._add_ssh_config_entry(host_alias, target_ip, source_ip)
+
+            if self._quick_ssh_check(host_alias):
+                self._log("SSH已配置，跳过", print_console=False)
+                with self._lock:
+                    self.result.ssh_success_count += 1
+                    self.result.ssh_success_hosts.append(
+                        f"{SSH_TARGET_USER}@{host_alias}|Pair{dev_id}"
+                    )
+                self._report(f"{prefix}  已配置", color=Colors.GREEN)
+                return messages
+
+            self._log("快速ping检查...", print_console=False)
+
+            if _is_ipv6(target_ip):
+                ping_cmd = ['ping6', '-c', '3', '-W', '2', '-w', '3', target_ip, '-I', source_ip]
             else:
-                self.result.ssh_fail_count += 1
-                self.result.ssh_fail_hosts.append(
-                    f"{SSH_TARGET_USER}@{host_alias}|npu{dev_id}"
+                ping_cmd = ['ping', '-c', '3', '-W', '2', '-w', '3', target_ip]
+            try:
+                subprocess.run(
+                    ping_cmd,
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5
                 )
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            self._log("网络不通", color=Colors.RED)
-            self.result.ping_fail_count += 1
-            self.result.ping_fail_pairs.append(
-                f"{source_ip}->{target_ip}|npu{dev_id}"
-            )
+                self._log("网络连通", print_console=False)
+                with self._lock:
+                    self.result.ping_success_count += 1
+
+                if self._setup_ssh(host_alias, target_ip, source_ip):
+                    with self._lock:
+                        self.result.ssh_success_count += 1
+                        self.result.ssh_success_hosts.append(
+                            f"{SSH_TARGET_USER}@{host_alias}|npu{dev_id}"
+                        )
+                    self._report(f"{prefix}  成功", color=Colors.GREEN)
+                else:
+                    with self._lock:
+                        self.result.ssh_fail_count += 1
+                        self.result.ssh_fail_hosts.append(
+                            f"{SSH_TARGET_USER}@{host_alias}|npu{dev_id}"
+                        )
+                    self._report(f"{prefix}  失败(SSH配置)", color=Colors.RED)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                self._log("网络不通", print_console=False)
+                with self._lock:
+                    self.result.ping_fail_count += 1
+                    self.result.ping_fail_pairs.append(
+                        f"{source_ip}->{target_ip}|npu{dev_id}"
+                    )
+                self._report(f"{prefix}  失败(Ping不通)", color=Colors.RED)
+        except Exception as e:
+            messages.append((f"处理异常: {e}", Colors.RED))
+            return messages
+        finally:
+            self._tls.console = None
+        return messages
 
     def _show_summary(self):
         """显示结果汇总"""
-        print(f"\n{Colors.BOLD}{'=' * 50}{Colors.RESET}")
-        self._log("结果汇总")
-        print(f"{Colors.BOLD}{'=' * 50}{Colors.RESET}")
-        self._log(f"总处理: {self.result.total_count}")
-        self._log(f"Ping成功: {self.result.ping_success_count}", color=Colors.GREEN)
-        self._log(f"Ping失败: {self.result.ping_fail_count}", color=Colors.RED if self.result.ping_fail_count else "")
-        self._log(f"SSH成功: {self.result.ssh_success_count}", color=Colors.GREEN)
-        self._log(f"SSH失败: {self.result.ssh_fail_count}", color=Colors.RED if self.result.ssh_fail_count else "")
-
-        if self.result.ping_fail_pairs:
-            print(f"\n{Colors.BOLD}Ping失败:{Colors.RESET}")
-            for pair in self.result.ping_fail_pairs:
-                ips, info = pair.split('|') if '|' in pair else (pair, '')
-                self._log(f"  {ips}", color=Colors.RED)
-
-        if self.result.ssh_fail_hosts:
-            print(f"\n{Colors.BOLD}SSH失败:{Colors.RESET}")
-            for host in self.result.ssh_fail_hosts:
-                h, info = host.split('|') if '|' in host else (host, '')
-                self._log(f"  {h}", color=Colors.RED)
-
-        if self.result.ssh_success_hosts:
-            print(f"\n{Colors.BOLD}SSH成功:{Colors.RESET}")
-            for host in self.result.ssh_success_hosts:
-                h, info = host.split('|') if '|' in host else (host, '')
-                self._log(f"  {h}", color=Colors.GREEN)
-
-        print(f"{Colors.BOLD}{'=' * 50}{Colors.RESET}")
+        r = self.result
+        self._report(f"汇总: 总{r.total_count} SSH成功{r.ssh_success_count} "
+                  f"SSH失败{r.ssh_fail_count} Ping失败{r.ping_fail_count}")
+        if r.ssh_fail_hosts:
+            hosts = [h.split('|', 1)[0] for h in r.ssh_fail_hosts]
+            self._report(f"SSH失败: {', '.join(hosts)}", color=Colors.RED)
+        if r.ping_fail_pairs:
+            pairs = [p.split('|', 1)[0] for p in r.ping_fail_pairs]
+            self._report(f"Ping失败: {', '.join(pairs)}", color=Colors.RED)
 
     def _cleanup_old_keys(self):
         """清理旧的SSH密钥和配置文件"""
@@ -439,90 +478,154 @@ Host {host_match}
 
         self._cleanup_old_keys()
         host_and_device_pairs = get_host_and_device_pairs()
-        pair_device_num = len(host_and_device_pairs)
-        self._log(f"开始时间: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-        self._log("开始批量配置...")
+        self.total_pairs = len(host_and_device_pairs)
+        self._log(f"开始时间: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+                  print_console=False)
+        self._log("开始批量配置...", print_console=False)
+        if not self._ensure_ssh_key():
+            self._report("失败: SSH密钥准备失败", color=Colors.RED)
+            return
+        self.key_ok = True
+        self._report(f"开始配置: {self.total_pairs} 对")
 
-        for dev_id in host_and_device_pairs.keys():
+        pairs = []
+        for idx, dev_id in enumerate(host_and_device_pairs.keys(), 1):
             pair = host_and_device_pairs[dev_id]
             source_ip, target_ip = pair[0], pair[1]
             if source_ip and not _is_ipv6(source_ip):
                 source_ip = _normalize_ipv6(source_ip)
             if target_ip and not _is_ipv6(target_ip):
                 target_ip = _normalize_ipv6(target_ip)
-            self._process_pair(dev_id, source_ip, target_ip)
+            pairs.append((idx, dev_id, source_ip, target_ip))
+
+        self.result.total_count = len(pairs)
+        workers = max(1, min(self.jobs, len(pairs) or 1))
+        self._report(f"并发数: {workers}")
+
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [executor.submit(self._process_pair, *p) for p in pairs]
+            # 按提交顺序（卡号从小到大）取结果并打印
+            for future in futures:
+                try:
+                    messages = future.result()
+                except Exception as e:
+                    messages = [(f"处理异常: {e}", Colors.RED)]
+                for line, color in messages:
+                    if color:
+                        print(f"{color}{line}{Colors.RESET}")
+                    else:
+                        print(line)
 
         self._show_summary()
+        self._report(f"完整日志: {self.results_file}")
 
 
-def _config_file_path() -> Path:
-    """免密配置使用的 config.conf 路径（与 shell 工具共用）。"""
-    from sprinkler.utils.utils import default_config_dir
-    return default_config_dir() / "config.conf"
+_ENC_PREFIX = "ENC:"
+
+_CONFIG_HEADER = [
+    "# 密码以密文保存，可通过 sprinkler -no-pass -showpw 查看明文\n",
+    "# 可直接改为明文密码，或通过 -hwpw/-rtpw 传参修改\n",
+]
 
 
-def _get_config_value(key: str, prompt: str, default: str = "", secret: bool = False) -> str:
-    """获取配置值"""
-    config_file = _config_file_path()
-    config_dir = config_file.parent
+def _save_config(config_file: Path, updates: dict):
+    """把 updates 中的字段以密文写入配置；保留其他已有字段，缺失则补注释头。"""
+    from sprinkler.auto.base._defaults import encode_password
 
+    lines = []
+    if config_file.exists():
+        try:
+            with open(config_file, 'r', encoding='utf-8') as f:
+                lines = f.readlines()
+        except Exception:
+            lines = []
+
+    pending = dict(updates)
+    for i, line in enumerate(lines):
+        key = line.split('=', 1)[0].strip() if '=' in line else None
+        if key in pending:
+            lines[i] = f"{key}={_ENC_PREFIX}{encode_password(pending.pop(key))}\n"
+    for key, value in pending.items():
+        lines.append(f"{key}={_ENC_PREFIX}{encode_password(value)}\n")
+
+    if not (lines and lines[0].startswith("# 密码以密文保存")):
+        lines = _CONFIG_HEADER + lines
+
+    config_file.parent.mkdir(parents=True, exist_ok=True)
+    with open(config_file, 'w', encoding='utf-8') as f:
+        f.writelines(lines)
+    try:
+        config_file.chmod(0o600)
+    except OSError:
+        pass
+
+
+def _read_config(config_file: Path) -> dict:
+    """一次性读取并解密配置，兼容旧的明文值。"""
+    from sprinkler.auto.base._defaults import decode_password
+
+    values = {}
     if config_file.exists():
         try:
             with open(config_file, 'r', encoding='utf-8') as f:
                 for line in f:
                     line = line.strip()
-                    if line.startswith(f"{key}="):
-                        value = line.split('=', 1)[1].strip()
-                        if value:
-                            return value
+                    if not line or line.startswith('#') or '=' not in line:
+                        continue
+                    key, value = line.split('=', 1)
+                    value = value.strip()
+                    if value.startswith(_ENC_PREFIX):
+                        value = decode_password(value[len(_ENC_PREFIX):])
+                    if value:
+                        values[key.strip()] = value
         except Exception:
             pass
-    
-    print(f"\n配置项: {key}")
-    if default:
-        print(f"{prompt} (默认: {default}): ", end='', flush=True)
-    else:
-        print(f"{prompt}: ", end='', flush=True)
-    
-    if secret:
-        import getpass
-        value = getpass.getpass('')
-    else:
-        value = input().strip()
-    
-    if not value and default:
-        value = default
-    
-    if not value:
-        return ""
-    
-    config_dir.mkdir(parents=True, exist_ok=True)
-    with open(config_file, 'a', encoding='utf-8') as f:
-        f.write(f"{key}={value}\n")
-    print(f"已写入配置: {config_file} ({key})")
-
-    return value
+    return values
 
 
 def no_pass_check(args):
     """免密配置入口函数"""
-    config_file = _config_file_path()
-    status = "已存在" if config_file.exists() else "不存在，将交互输入并自动创建"
-    print(f"{Colors.GREEN}配置文件: {config_file} ({status}){Colors.RESET}")
-    user = _get_config_value("POD_NPU_USER", "请输入连接NPU用户名", default="root")
-    password = _get_config_value("POD_NPU_PASSWORD", "请输入登录NPU密码(输入不回显)", secret=True)
-    
+    from sprinkler.auto.base._defaults import get_default_passwords
+
+    default_password, default_root_password = get_default_passwords()
+
+    hwpw = (getattr(args, "hwpw", "") or "") if args is not None else ""
+    rtpw = (getattr(args, "rtpw", "") or "") if args is not None else ""
+
+    user = SSH_LOGIN_USER
+    config_file = config_file_path()
+
+    updates = {}
+    if hwpw:
+        updates["HwPassword"] = hwpw
+    if rtpw:
+        updates["RootPassword"] = rtpw
+    if not config_file.exists():
+        updates.setdefault("HwPassword", default_password)
+        updates.setdefault("RootPassword", default_root_password)
+    if updates:
+        _save_config(config_file, updates)
+
+    values = _read_config(config_file)
+    password = values.get("HwPassword", default_password)
+    root_password = values.get("RootPassword", default_root_password)
+
     if not user or not password:
-        print("错误: 用户名和密码不能为空")
+        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        print(f"{ts} - 错误: 用户名和密码不能为空")
         return
 
     # 非root登录时需要root密码, 用于su切到root把公钥写入 /root/.ssh/authorized_keys
-    root_password = ""
-    if user != SSH_TARGET_USER:
-        root_password = _get_config_value("POD_NPU_ROOT_PASSWORD",
-                                          "请输入root密码(用于su切root写公钥, 输入不回显)",
-                                          secret=True)
-    
+    if user == SSH_TARGET_USER:
+        root_password = ""
+
+    if getattr(args, "showpw", False):
+        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        print(f"{ts} - 密码配置: {config_file}")
+        print(f"{ts} - HwPassword: {password}")
+        print(f"{ts} - RootPassword: {root_password}")
+        return
+
     known_hosts = Path.home() / ".ssh" / "known_hosts"
     if known_hosts.exists():
         try:
@@ -535,5 +638,11 @@ def no_pass_check(args):
     
     config = SSHConfig(user=user, password=password, root_password=root_password)
     configurator = NoPassConfigurator(config)
+    configurator.jobs = getattr(args, "jobs", 8) or 8
+    configurator._report(f"密码配置: {config_file}", color=Colors.GREEN)
     configurator.run()
+
+
+# 便于直接 from sprinkler.auto.base.no_pass import no_pass 使用装饰器
+from sprinkler.auto.base.no_pass_hook import no_pass  # noqa: E402,F401
 

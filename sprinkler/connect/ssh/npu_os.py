@@ -12,6 +12,7 @@ import time
 from sprinkler.connect.npu_access import npu_os_command
 from sprinkler.connect.ssh.base import SSHConnector
 from sprinkler.connect.targets import ConnectionTarget
+from sprinkler.utils.ssh_probe import last_line
 
 
 class NPUOSConnector(SSHConnector):
@@ -57,7 +58,7 @@ class NPUOSConnector(SSHConnector):
             return "dependency", f"执行 ssh 失败: {exc}"
         if done.returncode == 0:
             return "", ""
-        return "auth", self._last_line(done.stderr) or f"rc={done.returncode}"
+        return "auth", last_line(done.stderr) or f"rc={done.returncode}"
 
     def _run_system_ssh(self, target, alias, cmd):
         start = time.time()
@@ -115,7 +116,7 @@ class NPUOSConnector(SSHConnector):
             return "network", str(exc)
         if rc == 0:
             return "", ""
-        return "auth", self._last_line(err) or self._last_line(out) or f"rc={rc}"
+        return "auth", last_line(err) or last_line(out) or f"rc={rc}"
 
     def _run_jump_command(self, client, target, alias, cmd):
         start = time.time()
@@ -146,8 +147,3 @@ class NPUOSConnector(SSHConnector):
             if on_result is not None:
                 on_result(results[-1])
         return results
-
-    @staticmethod
-    def _last_line(text):
-        lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
-        return lines[-1] if lines else ""

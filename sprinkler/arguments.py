@@ -217,6 +217,17 @@ class ArgumentGroups:
         group.add_argument("-cluster-nopass", "-cluster_nopass", action="store_true",
                            help="Cluster SSH nopass config. Use with -sp, -ca, -node")
         group.add_argument("-no-pass", "-no_pass", action='store_true', help="SSH key automation for multiple device pairs")
+        group.add_argument("-hwpw", default='',
+                           help="HwHiAiUser password; when provided, update ~/.sprinkler/config.conf")
+        group.add_argument("-rtpw", default='',
+                           help="root password; when provided, update ~/.sprinkler/config.conf")
+        group.add_argument("-showpw", action='store_true',
+                           help="show the effective HwPassword/RootPassword and exit")
+        group.add_argument("-jobs", type=argparse_positive_int, default=8,
+                           help="concurrent workers for -no-pass (default: 8)")
+        group.add_argument("-force", action="store_true",
+                           help="continue with the NPUs that are already passwordless "
+                                "when @no_pass detects partial failures")
         group.add_argument("-sfu-no-pass", "-sfu_no_pass", action='store_true', help="SSH key automation for SFU device pairs")
         group.add_argument("-cluster-mpi", "-cluster_mpi", action="store_true",
                            help="Cluster MPI bandwidth test. Use with -sp, -cl, -node, -test-type, -hccl-test")

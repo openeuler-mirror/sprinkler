@@ -1,8 +1,8 @@
 # CPU高性能配置检查
 
-> **sprinkler -cpu-perf-query**
+> **<span style="font-size:20px;">sprinkler -cpu-perf-query**
 > 
-> **sprinkler -cpu-perf-query -node 'IP1,IP2;root,root;pwd1,pwd2'**（查询远程 CPU OS 节点）
+> **<span style="font-size:20px;">sprinkler -cpu-perf-query -node 'IP1,IP2;root,root;pwd1,pwd2'**（查询远程 CPU OS 节点）
 
 **只读查询本机或远程 CPU OS 节点的 CPU 高性能调频配置**：
 

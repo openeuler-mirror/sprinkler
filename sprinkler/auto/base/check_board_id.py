@@ -2,7 +2,10 @@
 
 import os
 import re
+import unicodedata
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
 from sprinkler.auto.base.check_result import CheckResult
 from sprinkler.auto.base.env_check_utils import run_local, run_remote
@@ -12,6 +15,12 @@ from sprinkler.connect.connection_runner import create_runner
 from sprinkler.connect.targets import TargetContext
 
 BOARD_CMD_PREFIX = "npu-smi info -t board -i"
+
+
+@dataclass
+class BinCheckResult(CheckResult):
+    current: str
+    detail: str
 
 
 def extract_board_id(line: str) -> str:
@@ -56,7 +65,7 @@ def _build_check(ranks, stdout_getter, *, require_consistent: bool = False) -> C
     checked_count = 0
     details = []
     has_na = False
-    board_ids = set()
+    board_ids = Counter()
     valid_count = 0
     device_count = len(ranks)
     for i in ranks:
@@ -77,7 +86,7 @@ def _build_check(ranks, stdout_getter, *, require_consistent: bool = False) -> C
         if bid.upper() == "NA":
             has_na = True
         elif bid:
-            board_ids.add(bid)
+            board_ids[bid] += 1
             valid_count += 1
 
     all_valid = checked_count == device_count and not has_na
@@ -87,7 +96,47 @@ def _build_check(ranks, stdout_getter, *, require_consistent: bool = False) -> C
         msg = f"有效 Board ID {valid_count}/{device_count} ({'; '.join(details)})"
         if len(board_ids) > 1:
             msg += "，Board ID 不一致"
+        current = "\n".join(f"{bid} ({count}/{device_count}卡)" for bid, count in board_ids.items())
+        detail = "仅比较卡间一致性" if all_valid else "\n".join(
+            [f"有效 Board ID {valid_count}/{device_count}"] +
+            (["Board ID 不一致"] if len(board_ids) > 1 else []) + details
+        )
+        return BinCheckResult("分bin一致性检查", all_valid, msg, current or "--", detail)
     return CheckResult("分bin检查", all_valid, msg)
+
+
+def _table(row):
+    columns = (("check", "检查维度", 18), ("status", "结果", 8),
+               ("current", "当前值", 30), ("expected", "预期值", 18),
+               ("detail", "说明", 36))
+
+    def width(value):
+        return sum(0 if unicodedata.combining(char) else
+                   2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in value)
+
+    def wrap(value, limit):
+        lines = []
+        for paragraph in value.splitlines():
+            line = ""
+            for char in paragraph:
+                if width(line) + width(char) > limit:
+                    lines.append(line)
+                    line = ""
+                line += char
+            lines.append(line)
+        return lines
+
+    def line(values):
+        return "| " + " | ".join(
+            value + " " * (limit - width(value))
+            for value, (_, _, limit) in zip(values, columns)
+        ) + " |"
+
+    border = "+-" + "-+-".join("-" * limit for _, _, limit in columns) + "-+"
+    cells = [wrap(row[key], limit) for key, _, limit in columns]
+    body = [line([cell[i] if i < len(cell) else "" for cell in cells])
+            for i in range(max(map(len, cells)))]
+    return "\n".join([border, line([label for _, label, _ in columns]), border, *body, border])
 
 
 def execute(args):
@@ -121,9 +170,10 @@ def execute(args):
     rows = []
     for node, result in zip(nodes, results):
         report = log.ok if result.status else log.fail
-        report(f"{node}: {result.message}")
-        rows.append({"node": node, "check": result.name,
-                     "status": "通过" if result.status else "异常", "detail": result.message})
+        row = {"node": node, "check": result.name, "status": "通过" if result.status else "异常",
+               "current": result.current, "expected": "各卡一致", "detail": result.detail}
+        report(f"节点：{node}\n{_table(row)}")
+        rows.append(row)
     passed = sum(result.status for result in results)
     log.write_results(rows)
     log.auto_details("NPU-bin-check", passed, len(rows))

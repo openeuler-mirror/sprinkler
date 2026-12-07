@@ -69,10 +69,6 @@ def npu_kill(args):
     from sprinkler.auto.health.npu_resource_kill import npu_resource_kill
     return npu_resource_kill(args)
 
-def enable_env(args):
-    """环境使能检查 - 复用 -env-check 的 Python 实现（高性能模式 + 分bin）"""
-    return env_check(args)
-
 def mpirun_bandwidth(args):
     """MPirun单机带宽测试 - Python实现"""
     from sprinkler.auto.oneclick.mpirun_bandwidth import mpirun_bandwidth_check
@@ -233,8 +229,6 @@ def auto_exec():
             or args.L1_check or args.L2_check):
         from sprinkler.auto.runtime.check.runtime_check import runtime_check
         runtime_check(args)
-    if args.enable_env:
-        enable_env(args)
     if args.ssh_check:
         from sprinkler.auto.runtime.general import ssh_check
         ssh_check.execute(args)

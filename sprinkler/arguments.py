@@ -131,7 +131,6 @@ class ArgumentGroups:
     @staticmethod
     def add_env_check(parser):
         group = parser.add_argument_group(title='Environment Check')
-        group.add_argument("-enable-env", "-enable_env", action='store_true', help="enable env config is ok")
         group.add_argument("-env-check", "-env_check", action='store_true', help="Check env")
         group.add_argument("-cpu-perf-query", "-cpu_perf_query", action='store_true',
                            help="Check CPU performance governor locally or on selected CPU OS nodes")

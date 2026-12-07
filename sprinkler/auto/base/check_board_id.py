@@ -66,6 +66,7 @@ def _build_check(ranks, stdout_getter, *, require_consistent: bool = False) -> C
     details = []
     has_na = False
     board_ids = Counter()
+    device_details = []
     valid_count = 0
     device_count = len(ranks)
     for i in ranks:
@@ -79,10 +80,12 @@ def _build_check(ranks, stdout_getter, *, require_consistent: bool = False) -> C
             details.append(f"设备{i}: 失败")
             if require_consistent and stderr:
                 details[-1] += f" ({stderr.strip()})"
+            device_details.append((None, details[-1]))
             continue
         bid, detail = parse_device(stdout, i)
         checked_count += 1
         details.append(detail)
+        device_details.append((bid, detail))
         if bid.upper() == "NA":
             has_na = True
         elif bid:
@@ -97,10 +100,17 @@ def _build_check(ranks, stdout_getter, *, require_consistent: bool = False) -> C
         if len(board_ids) > 1:
             msg += "，Board ID 不一致"
         current = "\n".join(f"{bid} ({count}/{device_count}卡)" for bid, count in board_ids.items())
-        detail = "仅比较卡间一致性" if all_valid else "\n".join(
-            [f"有效 Board ID {valid_count}/{device_count}"] +
-            (["Board ID 不一致"] if len(board_ids) > 1 else []) + details
-        )
+        summary = []
+        if valid_count < device_count:
+            summary.append(f"有效 Board ID {valid_count}/{device_count}")
+        if len(board_ids) > 1:
+            summary.append("Board ID 不一致")
+        most_common = board_ids.most_common(2)
+        baseline = None
+        if most_common and (len(most_common) == 1 or most_common[0][1] > most_common[1][1]):
+            baseline = most_common[0][0]
+        exceptions = [text for bid, text in device_details if baseline is None or bid != baseline]
+        detail = "仅比较卡间一致性" if all_valid else "\n".join(summary + exceptions)
         return BinCheckResult("分bin一致性检查", all_valid, msg, current or "--", detail)
     return CheckResult("分bin检查", all_valid, msg)
 

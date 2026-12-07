@@ -51,6 +51,20 @@ def check_local(device_count: int = 8, *, ranks: list[int] | None = None) -> Che
 
 def check_remote(runner, target, device_count: int = 8, *, ranks: list[int] | None = None) -> CheckResult:
     """远程分bin检查"""
+    if ranks:
+        commands = [f"{BOARD_CMD_PREFIX} {rank}" for rank in ranks]
+        try:
+            responses = runner.run(targets=[target], commands=commands)
+        except Exception as exc:
+            responses = [{"rc": -1, "stderr": str(exc)}] * len(ranks)
+        by_rank = dict(zip(ranks, responses))
+
+        def read_response(rank):
+            response = by_rank.get(rank, {"rc": -1, "stderr": "无执行结果"})
+            return response.get("rc", -1), response.get("stdout", ""), response.get("stderr", "")
+
+        return _build_check(ranks, read_response, require_consistent=True)
+
     return _build_check(
         range(device_count) if ranks is None else ranks,
         lambda i: (

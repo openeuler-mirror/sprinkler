@@ -96,6 +96,8 @@ class PtaClusterExecutor:
             f"--nproc_per_node={nproc}",
             str(script_path),
         ]
+        if self.config.rank_list:
+            cmd.extend(["--rank", self.config.rank_list])
 
         self.log.info(f"执行命令: {' '.join(cmd)}")
         os.environ["ASCEND_LAUNCH_BLOCKING"] = "1"
@@ -184,8 +186,9 @@ class PtaClusterExecutor:
             self.log.info(f"    ENV: {env_path}")
         else:
             self.log.info(f"    ENV: (无)")
-        self.log.info(f"    CMD: torchrun --master_addr {master_addr} --master_port {self.config.master_port} "
-                      f"--nnodes {nnodes} --node_rank 0 --nproc_per_node {nproc} {script_path}")
+        rank_part = f" --rank {self.config.rank_list}" if self.config.rank_list else ""
+        self.log.info(f"    CMD: {sys.executable} -m torch.distributed.run --master_addr={master_addr} --master_port={self.config.master_port} "
+                      f"--nnodes={nnodes} --node_rank=0 --nproc_per_node={nproc} {script_path}{rank_part}")
         self.log.info("=" * 38)
 
     def _start_remote_workers(self, script_path: Path, master_addr: str, nnodes: int, env_path: Optional[str]) -> None:
@@ -353,6 +356,8 @@ class PtaClusterExecutor:
             return 124
 
         if exit_code == 0 and not is_cluster:
+            if self.config.test_type == "gpt":
+                self._display_gpt_results({"local": log_file})
             expected = nproc
             reason = validate_results(self.config.test_type, log_file, expected)
             if reason:
@@ -419,6 +424,7 @@ class PtaClusterExecutor:
             self.log.info(f"  {node_name}: {correct}/{len(tensor_lines)} 个tensor正确 {status}")
 
     def _display_gpt_results(self, node_logs: dict[str, Path]) -> None:
+        results = []
         for node_name, log_path in node_logs.items():
             if not log_path.exists():
                 self.log.info(f"  {node_name}: 无日志")
@@ -426,8 +432,61 @@ class PtaClusterExecutor:
 
             content = log_path.read_text(encoding="utf-8", errors="replace")
             for line in content.splitlines():
-                if re.search(r"Device:\s*\d+,", line):
-                    self.log.info(f"  {node_name}: {line.strip()}")
+                m = re.search(
+                    r"Device:\s*(\d+),\s*(?:总耗时|StepTime):\s*([\d.]+),\s*"
+                    r"(?:传输耗时|H2DTime):\s*([\d.]+),\s*"
+                    r"(?:计算耗时|ComputingTime):\s*([\d.]+)"
+                    r"(?:,\s*(?:核心频率|AicoreFreq):\s*(\S+),\s*"
+                    r"(?:当前频率|AicoreCurFreq):\s*(\S+),\s*"
+                    r"(?:温度|Temp):\s*(\S+),\s*"
+                    r"(?:功率|Power):\s*(\S+))?",
+                    line
+                )
+                if m:
+                    results.append({
+                        "node": node_name,
+                        "device": int(m.group(1)),
+                        "step_time": m.group(2),
+                        "h2d_time": m.group(3),
+                        "computing_time": m.group(4),
+                        "aicore_freq": m.group(5) or "N/A",
+                        "aicore_curfreq": m.group(6) or "N/A",
+                        "temperature": m.group(7) or "N/A",
+                        "power": m.group(8) or "N/A",
+                    })
+
+        if not results:
+            self.log.info("  未检测到GPT测试结果")
+            return
+
+        multi_node = len(node_logs) > 1
+        results.sort(key=lambda x: (x["node"], x["device"]))
+
+        self.log.info("=" * 38)
+        self.log.info("GPT测试结果 (按设备ID排序)")
+        if multi_node:
+            sep = "+" + "+".join(["-" * 12, "-" * 8, "-" * 12, "-" * 12, "-" * 12,
+                                  "-" * 12, "-" * 12, "-" * 10, "-" * 10]) + "+" 
+            self.log.info(sep)
+            self.log.info("| {:<10} | {:<4} | {:<6} | {:<6} | {:<6} | {:<6} | {:<6} | {:<6} | {:<6} |".format(
+                "节点", "设备ID", "总耗时(s)", "传输耗时", "计算耗时", "核心频率", "当前频率", "温度(℃)", "功率(W)"))
+            self.log.info(sep)
+            for r in results:
+                self.log.info("| {:<10} | {:>6} | {:>9} | {:>10} | {:>10} | {:>10} | {:>10} | {:>8} | {:>8} |".format(
+                    r["node"], r["device"], r["step_time"], r["h2d_time"], r["computing_time"],
+                    r["aicore_freq"], r["aicore_curfreq"], r["temperature"], r["power"]))
+        else:
+            sep = "+" + "+".join(["-" * 8, "-" * 12, "-" * 12, "-" * 12,
+                                  "-" * 12, "-" * 12, "-" * 10, "-" * 10]) + "+" 
+            self.log.info(sep)
+            self.log.info("| {:<4} | {:<6} | {:<6} | {:<6} | {:<6} | {:<6} | {:<6} | {:<6} |".format(
+                "设备ID", "总耗时(s)", "传输耗时", "计算耗时", "核心频率", "当前频率", "温度(℃)", "功率(W)"))
+            self.log.info(sep)
+            for r in results:
+                self.log.info("| {:>6} | {:>9} | {:>10} | {:>10} | {:>10} | {:>10} | {:>8} | {:>8} |".format(
+                    r["device"], r["step_time"], r["h2d_time"], r["computing_time"],
+                    r["aicore_freq"], r["aicore_curfreq"], r["temperature"], r["power"]))
+        self.log.info(sep)
 
     def _detect_local_nproc(self, node: PtaNodeInfo) -> int:
         if self.config.nproc_per_node and self.config.nproc_per_node > 0:

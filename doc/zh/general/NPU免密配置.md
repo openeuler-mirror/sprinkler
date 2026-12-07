@@ -1,3 +1,5 @@
+# NPU免密配置
+
 > **<span style="font-size:20px;">sprinkler -no-pass**
 
 ## 功能：

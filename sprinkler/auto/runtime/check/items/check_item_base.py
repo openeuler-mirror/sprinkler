@@ -15,9 +15,10 @@ class CheckItemBase(ABC):
     _CMD_LINE_RE = re.compile(r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \$\s*(.+)")
     _NEXT_CMD_RE = re.compile(r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \$")
 
-    def __init__(self, log_path: str = "", run_log: RunLog = None):
+    def __init__(self, log_path: str = "", run_log: RunLog = None, args=None):
         self.log_path = log_path
         self.run_log = run_log
+        self.args = args
         self.log_content = ""
         self.anomalies: list[str] = []
         self._read_log()

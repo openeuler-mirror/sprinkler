@@ -52,6 +52,7 @@ EXIT_USAGE = 1
 EXIT_NO_PASS = 2
 EXIT_TOOL = 3
 EXIT_RUN = 4
+DEFAULT_BER_TARGET = 1e-9
 
 
 def selected_ranks(args) -> List[int]:
@@ -73,11 +74,9 @@ def _parse_macros(args) -> List[int]:
 
 
 def _parse_limit(args) -> float | None:
-    """误码率目标值（-target）；未指定时不做 PASS/FAIL 判定。"""
-    value = getattr(args, "target", None)
-    if value is None:
+    if not hasattr(args, "target"):
         return None
-    limit = float(value)
+    limit = DEFAULT_BER_TARGET if args.target is None else float(args.target)
     if not math.isfinite(limit) or limit <= 0:
         raise ValueError("-target 必须是大于 0 的有限数")
     return limit

@@ -54,19 +54,26 @@ class UrmaProcessBuffer:
 
     def add_stdout(self, data):
         text = text_value(data)
-        self.stdout.append(text)
+        self.stdout.append((time.time(), text))
         if self.stream_log is not None:
             self.stream_log.append(text)
-        tail = "".join(self.stdout[-4:])
+        tail = "".join(chunk for _, chunk in self.stdout[-4:])
         pid = self.PID_RE.search(tail)
         rc = self.RC_RE.search(tail)
         return pid.group(1) if pid else "", int(rc.group(1)) if rc else None
 
     def add_stderr(self, data):
         text = text_value(data)
-        self.stderr.append(text)
+        self.stderr.append((time.time(), text))
         if self.stream_log is not None:
             self.stream_log.append(f"\n[stderr] {text}\n")
+
+    def text(self, stream="stdout", before=None):
+        """拼接某一路输出；``before`` 给定时只返回该时刻之前到达的数据。"""
+        chunks = self.stdout if stream == "stdout" else self.stderr
+        if before is None:
+            return "".join(chunk for _, chunk in chunks)
+        return "".join(chunk for arrived_at, chunk in chunks if arrived_at < before)
 
     @classmethod
     def clean_output(cls, text):
@@ -239,6 +246,7 @@ class UrmaProcessSession:
         self.rc = None
         self.started = False
         self.stopped = False
+        self.stop_at = None
         self.start_time = 0.0
         handle_cls = UrmaLocalProcessHandle if self.side.get("kind") == "local" else UrmaRemoteProcessHandle
         self.handle = handle_cls(self)
@@ -260,9 +268,15 @@ class UrmaProcessSession:
             self.close()
             return self.result(ok=False, rc=255, error_type="start", stderr=str(exc))
 
+    def mark_stop(self, at=None):
+        """记录停止命令发出的时间；先记录者生效，保证同一条流两端使用同一时刻。"""
+        if self.stop_at is None:
+            self.stop_at = time.time() if at is None else at
+
     def stop(self):
         if not self.started or self.stopped:
             return
+        self.mark_stop()
         self.stopped = True
         self.handle.stop()
 
@@ -273,8 +287,8 @@ class UrmaProcessSession:
         if self.started and not self.stopped and self.rc is None:
             self.stop()
         self.handle.wait()
-        out = self.buffer.clean_output("".join(self.buffer.stdout))
-        err = self.buffer.clean_output("".join(self.buffer.stderr))
+        out = self.buffer.clean_output(self.buffer.text("stdout"))
+        err = self.buffer.clean_output(self.buffer.text("stderr"))
         rc_value = self.rc if self.rc is not None else (getattr(self.handle, "return_code", None) or (lambda: None))()
         exited = rc_value is not None
         rc = int(rc_value) if exited else 255
@@ -285,6 +299,12 @@ class UrmaProcessSession:
         result = self.result(ok=ok, rc=rc,
                              error_type="" if ok else "stop" if not exited else "command",
                              stdout=out, stderr=err)
+        if self.stop_at is not None:
+            # 统计/判定只使用停止命令发出前到达的输出，停止后的收尾报错不参与
+            result["stdout_before_stop"] = self.buffer.clean_output(
+                self.buffer.text("stdout", before=self.stop_at))
+            result["stderr_before_stop"] = self.buffer.clean_output(
+                self.buffer.text("stderr", before=self.stop_at))
         self.finish_stream_log(rc)
         self.close()
         return result

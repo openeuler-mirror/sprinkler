@@ -124,7 +124,7 @@ def _build_check(ranks, stdout_getter, *, require_consistent: bool = False) -> C
         if most_common and (len(most_common) == 1 or most_common[0][1] > most_common[1][1]):
             baseline = most_common[0][0]
         exceptions = [text for bid, text in device_details if baseline is None or bid != baseline]
-        detail = "仅比较卡间一致性" if all_valid else "\n".join(summary + exceptions)
+        detail = "比较卡间一致性" if all_valid else "\n".join(summary + exceptions)
         return BinCheckResult("分bin一致性检查", all_valid, msg, current or "--", detail)
     return CheckResult("分bin检查", all_valid, msg)
 

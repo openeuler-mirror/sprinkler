@@ -91,15 +91,14 @@ def _build_check(ranks, stdout_getter, *, require_consistent: bool = False) -> C
                 raise
             rc, stdout, stderr = -1, "", str(exc)
         if rc != 0:
-            details.append(f"设备{i}: 失败")
-            if require_consistent and stderr:
-                details[-1] += f" ({stderr.strip()})"
-            device_details.append((None, details[-1]))
+            details.append(f"npu {i}: NA" if require_consistent else f"设备{i}: 失败")
+            device_details.append((None, f"npu {i}: NA"))
             continue
         bid, detail = parse_device(stdout, i)
         checked_count += 1
         details.append(detail)
-        device_details.append((bid, detail))
+        display_id = bid if bid and bid.upper() != "NA" else "NA"
+        device_details.append((bid, f"npu {i}: {display_id}"))
         if bid.upper() == "NA":
             has_na = True
         elif bid:
@@ -123,7 +122,11 @@ def _build_check(ranks, stdout_getter, *, require_consistent: bool = False) -> C
         baseline = None
         if most_common and (len(most_common) == 1 or most_common[0][1] > most_common[1][1]):
             baseline = most_common[0][0]
-        exceptions = [text for bid, text in device_details if baseline is None or bid != baseline]
+        exceptions = [
+            text
+            for bid, text in device_details
+            if baseline is None or bid != baseline
+        ]
         detail = "比较卡间一致性" if all_valid else "\n".join(summary + exceptions)
         return BinCheckResult("分bin一致性检查", all_valid, msg, current or "--", detail)
     return CheckResult("分bin检查", all_valid, msg)
@@ -152,11 +155,14 @@ def _table(row, *, use_color=False):
 
     def line(values):
         colors = {"通过": "32", "异常": "31"} if use_color else {}
-        return "| " + " | ".join(
-            (f"\033[{colors[value]}m{value}\033[0m" if key == "status" and value in colors else value)
-            + " " * (limit - width(value))
-            for value, (key, _, limit) in zip(values, columns)
-        ) + " |"
+        cells = []
+        for value, (key, _, limit) in zip(values, columns):
+            color = colors.get(value) if key == "status" else None
+            if use_color and key == "detail" and value.startswith("npu "):
+                color = "31"
+            rendered = f"\033[{color}m{value}\033[0m" if color else value
+            cells.append(rendered + " " * (limit - width(value)))
+        return "| " + " | ".join(cells) + " |"
 
     border = "+-" + "-+-".join("-" * limit for _, _, limit in columns) + "-+"
     cells = [wrap(row[key], limit) for key, _, limit in columns]

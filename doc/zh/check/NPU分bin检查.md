@@ -1,6 +1,8 @@
 # NPU 分 bin 检查
 
-> **`sprinkler -npu-bin-check`**
+> **<span style="font-size:20px;">sprinkler -npu-bin-check</span>**
+>
+> **<span style="font-size:20px;">sprinkler -npu-bin-check -node 'IP1,IP2;root,root;pwd1,pwd2'</span>**（查询远程 CPU OS 节点）
 
 查询本机或远程 CPU OS 节点上指定 NPU 的 Board ID，并检查同一节点内各卡是否一致。
 
@@ -45,7 +47,7 @@ sprinkler -npu-bin-check -node "{s0:[c0:0-7,c1:0-6]}"
 
 | 检查维度 | 结果 | 当前值 | 预期值 | 说明 |
 | --- | --- | --- | --- | --- |
-| 分bin一致性检查 | 异常 | 0x31 (7/8卡) | 各卡一致 | 有效 Board ID 7/8<br>设备0: 失败 |
+| 分bin一致性检查 | 异常 | 0x31 (7/8卡) | 各卡一致 | 有效 Board ID 7/8<br>npu 0: NA |
 
 ## 采集与判定
 
@@ -57,5 +59,5 @@ npu-smi info -t board -i <rank>
 
 - 从命令输出读取 `Board ID`，排除 `Main Board ID`。
 - 每个节点独立判定。选中的所有卡都返回有效且相同的 Board ID 时通过。任一卡返回 `NA`、缺少字段、查询失败，或读到多个不同的 Board ID 时，该节点判为异常。
-- 出现异常时，说明列列出采集失败、读数无效或偏离最常见 Board ID 的设备。若最高出现次数并列，则列出涉及设备的读数。
+- 采集失败或读数缺失时，说明列显示 `npu x: NA`。说明列也会列出偏离最常见 Board ID 的 NPU。若最高出现次数并列，则列出涉及 NPU 的读数。终端启用彩色输出时，这些 NPU 明细会标红。
 - 所有节点通过时退出码为 `0`，存在异常节点时为 `1`。参数无效或无法准备远程目标时为 `2`。

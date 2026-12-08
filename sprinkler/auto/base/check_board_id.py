@@ -91,14 +91,14 @@ def _build_check(ranks, stdout_getter, *, require_consistent: bool = False) -> C
                 raise
             rc, stdout, stderr = -1, "", str(exc)
         if rc != 0:
-            details.append(f"npu {i}: NA" if require_consistent else f"设备{i}: 失败")
-            device_details.append((None, f"npu {i}: NA"))
+            details.append(f"NPU {i}: NA" if require_consistent else f"设备{i}: 失败")
+            device_details.append((None, f"NPU {i}: NA"))
             continue
         bid, detail = parse_device(stdout, i)
         checked_count += 1
         details.append(detail)
         display_id = bid if bid and bid.upper() != "NA" else "NA"
-        device_details.append((bid, f"npu {i}: {display_id}"))
+        device_details.append((bid, f"NPU {i}: {display_id}"))
         if bid.upper() == "NA":
             has_na = True
         elif bid:
@@ -158,7 +158,7 @@ def _table(row, *, use_color=False):
         cells = []
         for value, (key, _, limit) in zip(values, columns):
             color = colors.get(value) if key == "status" else None
-            if use_color and key == "detail" and value.startswith("npu "):
+            if use_color and key == "detail" and value.startswith("NPU "):
                 color = "31"
             rendered = f"\033[{color}m{value}\033[0m" if color else value
             cells.append(rendered + " " * (limit - width(value)))

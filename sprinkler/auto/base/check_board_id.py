@@ -129,7 +129,7 @@ def _build_check(ranks, stdout_getter, *, require_consistent: bool = False) -> C
     return CheckResult("分bin检查", all_valid, msg)
 
 
-def _table(row):
+def _table(row, *, use_color=False):
     columns = (("check", "检查维度", 18), ("status", "结果", 8),
                ("current", "当前值", 30), ("expected", "预期值", 18),
                ("detail", "说明", 36))
@@ -151,9 +151,11 @@ def _table(row):
         return lines
 
     def line(values):
+        colors = {"通过": "32", "异常": "31"} if use_color else {}
         return "| " + " | ".join(
-            value + " " * (limit - width(value))
-            for value, (_, _, limit) in zip(values, columns)
+            (f"\033[{colors[value]}m{value}\033[0m" if key == "status" and value in colors else value)
+            + " " * (limit - width(value))
+            for value, (key, _, limit) in zip(values, columns)
         ) + " |"
 
     border = "+-" + "-+-".join("-" * limit for _, _, limit in columns) + "-+"
@@ -193,10 +195,12 @@ def execute(args):
 
     rows = []
     for node, result in zip(nodes, results):
-        report = log.ok if result.status else log.fail
+        level = "PASS" if result.status else "FAIL"
         row = {"node": node, "check": result.name, "status": "通过" if result.status else "异常",
                "current": result.current, "expected": "各卡一致", "detail": result.detail}
-        report(f"节点：{node}\n{_table(row)}")
+        heading = f"节点：{node}\n"
+        log.log(level, heading + _table(row), console_prefix=False,
+                display_message=heading + _table(row, use_color=log.formatter.use_color))
         rows.append(row)
     passed = sum(result.status for result in results)
     log.write_results(rows)

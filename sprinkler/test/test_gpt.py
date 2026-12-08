@@ -1,5 +1,6 @@
 import os
 import time
+import subprocess
 
 import torch
 import torch_npu
@@ -66,10 +67,29 @@ class GPT3StyleModel(nn.Module):
         x = self.fc(x)
         return x
 
+def collect_npu_smi(device_id):
+    """采集NPU设备运行时信息"""
+    info = {}
+    try:
+        result = subprocess.run(
+            ["npu-smi", "info", "-t", "common", "-i", str(device_id)],
+            capture_output=True, text=True, timeout=10
+        )
+        for line in result.stdout.splitlines():
+            if ":" in line:
+                key, _, val = line.partition(":")
+                info[key.strip()] = val.strip()
+    except Exception:
+        pass
+    return info
+
 def train(args):
     # 初始化进程组
     device = int(os.getenv('LOCAL_RANK'))
     world_size = int(os.getenv('WORLD_SIZE'))
+    if args.rank:
+        rank_list = [int(r) for r in args.rank.split(',')]
+        device = rank_list[device]
     torch.npu.set_device(device)
     torch.distributed.init_process_group(backend='hccl', init_method='env://')
  
@@ -103,8 +123,13 @@ def train(args):
     computing_time = 0
     attn_mask = torch.triu(torch.ones(16, 16), diagonal=1).bool()
     attn_mask = attn_mask.npu()
+    total_steps = args.epochs * len(train_loader)
+    half_step = max(1, total_steps // 2)
+    current_step = 0
+    npu_smi_future = None
     for epoch in range(args.epochs):
         for batch in train_loader:
+            current_step += 1
             torch.npu.synchronize()
             h2d_start = time.time()
             batch = batch.npu()
@@ -116,7 +141,12 @@ def train(args):
             torch.npu.synchronize()
             computing_start = time.time()
             outputs = model(batch, attn_mask=attn_mask)
-                
+            if current_step == half_step:
+                from concurrent.futures import ThreadPoolExecutor
+                _pool = ThreadPoolExecutor(max_workers=1)
+                npu_smi_future = _pool.submit(collect_npu_smi, device)
+                _pool.shutdown(wait=False)
+
             # 生成随机目标（移一位）
             targets = torch.roll(batch, shifts=-1, dims=1)
             targets[:, -1] = 0  # 最后一位无目标
@@ -132,7 +162,13 @@ def train(args):
             computing_time += (time.time() - computing_start)
 
     step_time = time.time() - step_start_time
-    print(f"Device: {device}, StepTime: {step_time:.4f}, H2DTime: {h2d_time:.4f}, ComputingTime: {computing_time:.4f}")
+    npu_smi_info = npu_smi_future.result() if npu_smi_future else {}
+    freq = npu_smi_info.get("Aicore Freq(MHZ)", "N/A")
+    curfreq = npu_smi_info.get("Aicore curFreq(MHZ)", "N/A")
+    temp = npu_smi_info.get("Temperature(C)", "N/A")
+    power = npu_smi_info.get("NPU Real-time Power(W)", "N/A")
+    print(f"Device: {device}, 总耗时: {step_time:.4f}, 传输耗时: {h2d_time:.4f}, 计算耗时: {computing_time:.4f}, "
+          f"核心频率: {freq}, 当前频率: {curfreq}, 温度: {temp}, 功率: {power}")
     
     # 清理进程组
     dist.destroy_process_group()
@@ -148,6 +184,7 @@ def main():
     parser.add_argument('--num_layers', type=int, default=16)
     parser.add_argument('--lr', type=float, default=0.0001)
     parser.add_argument('--epochs', type=int, default=10)
+    parser.add_argument('--rank', type=str, default=None, help='指定NPU设备ID列表,如0,2,4,5')
     args = parser.parse_args()
     
     # 启动训练

@@ -20,7 +20,15 @@ def pta_test_check(args) -> int:
         log.fail(f"不支持的测试类型: {test_type} (支持: {', '.join(VALID_TEST_TYPES)})")
         output_auto_details("FAIL", "pta_test", "无效测试类型")
         return 1
+    rank_list_str = None
     nproc = int(getattr(args, "nproc_per_node", 0)) or None
+    if test_type == "gpt":
+        rank_str = getattr(args, "rank", "")
+        if rank_str:
+            from sprinkler.base.ranges import parse_range
+            rank_list = parse_range(rank_str)
+            nproc = len(rank_list)
+            rank_list_str = ",".join(str(r) for r in rank_list)
     if nproc is None:
         nproc = detect_npu_device_count()
         if nproc == 0:
@@ -42,6 +50,8 @@ def pta_test_check(args) -> int:
     node = PtaNodeInfo(target=local_target, node_rank=0, nproc=nproc, is_local=True)
     config = build_pta_config(args)
     config.nproc_per_node = nproc
+    if rank_list_str:
+        config.rank_list = rank_list_str
     executor = PtaClusterExecutor(config, [node], log, args)
     return executor.execute()
 

@@ -135,9 +135,14 @@ class UrmaFlowSession:
                                                    link_mode=self.runner.link_mode)
 
     def stop(self):
-        for process in (self.client_process, self.server_process):
-            if process is not None:
-                process.stop()
+        # 同一时刻给两端打停止标记，之后到达的输出（含对端先退导致的收尾报错）不计入统计
+        stop_at = time.time()
+        processes = [process for process in (self.client_process, self.server_process)
+                     if process is not None]
+        for process in processes:
+            process.mark_stop(stop_at)
+        for process in processes:
+            process.stop()
 
     def collect(self):
         if self.result_item is not None:

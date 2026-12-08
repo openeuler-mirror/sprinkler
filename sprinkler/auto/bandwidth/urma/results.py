@@ -117,6 +117,15 @@ def latency_sample(line):
     except ValueError:
         return None
 
+def pre_stop_output(result, name="stdout"):
+    """结果统计只使用停止命令发出前的输出；无停止标记时退回全量输出。"""
+    if not isinstance(result, dict):
+        return ""
+    key = f"{name}_before_stop"
+    if key in result:
+        return text_value(result.get(key))
+    return text_value(result.get(name))
+
 def fatal_output_reason(*texts, has_bandwidth=False):
     for line in "\n".join(text_value(text) for text in texts).replace("\r", "").splitlines():
         if URMA_BENIGN_WARNING_RE.search(line):
@@ -145,12 +154,15 @@ def empty_process_result(reason="process was not started", rc=255):
 
 def traffic_pair_result(pair, command, ok, client_result, reason, listener_result=None, link_mode="all",
                         sample_tail=DEFAULT_SAMPLE_TAIL):
-    client_stdout = text_value(client_result.get("stdout"))
-    server_stdout = text_value(listener_result.get("stdout") if listener_result else "")
-    client_stderr = text_value(client_result.get("stderr"))
-    server_stderr = text_value(listener_result.get("stderr") if listener_result else "")
-    stdout = side_outputs(("client", client_stdout), ("server", server_stdout))
-    stderr = side_outputs(("client", client_stderr), ("server", server_stderr))
+    client_stdout = pre_stop_output(client_result, "stdout")
+    server_stdout = pre_stop_output(listener_result, "stdout")
+    client_stderr = pre_stop_output(client_result, "stderr")
+    server_stderr = pre_stop_output(listener_result, "stderr")
+    # 展示仍保留完整输出（含停止后的收尾信息），统计/判定只用停止前的部分
+    stdout = side_outputs(("client", text_value(client_result.get("stdout"))),
+                          ("server", text_value(listener_result.get("stdout") if listener_result else "")))
+    stderr = side_outputs(("client", text_value(client_result.get("stderr"))),
+                          ("server", text_value(listener_result.get("stderr") if listener_result else "")))
     client_bw = bandwidth_summary(client_stdout, sample_tail)
     server_bw = bandwidth_summary(server_stdout, sample_tail)
     bw = merge_bw(client_bw, server_bw)

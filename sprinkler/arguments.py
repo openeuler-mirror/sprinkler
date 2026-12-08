@@ -132,6 +132,8 @@ class ArgumentGroups:
     def add_env_check(parser):
         group = parser.add_argument_group(title='Environment Check')
         group.add_argument("-env-check", "-env_check", action='store_true', help="Check env")
+        group.add_argument("-npu-bin-check", "-npu_bin_check", action="store_true",
+                           help="Check NPU Board ID consistency locally or on selected nodes")
         group.add_argument("-cpu-perf-query", "-cpu_perf_query", action='store_true',
                            help="Check CPU performance governor locally or on selected CPU OS nodes")
         group.add_argument("-cpu-hugepage", "-cpu_hugepage", action='store_true', help="Configure CPU hugepages memory")

@@ -19,8 +19,10 @@ class RunLog:
         self.path = self._make_log_dir(args)
         self._write_lock = RLock()
 
-    def log(self, level: str, message: str):
-        self._write_run_line(level, message, show=True)
+    def log(self, level: str, message: str, *, console_prefix: bool = True,
+            display_message: str = None):
+        self._write_run_line(level, message, show=True, console_prefix=console_prefix,
+                             display_message=display_message)
 
     def info(self, message: str):
         self.log("INFO", message)
@@ -138,13 +140,16 @@ class RunLog:
     def _write(self, level: str, message: str):
         self._write_run_line(level, message, show=False)
 
-    def _write_run_line(self, level: str, message: str, show: bool, display_message: str = None):
+    def _write_run_line(self, level: str, message: str, show: bool, display_message: str = None,
+                        *, console_prefix: bool = True):
         with self._write_lock:
             now = self.now_text()
             line = f"{now} | {level} | {self.check_id} | {message}"
             if show:
                 output = message if display_message is None else display_message
-                print(f"{now} | {self.formatter.color_level(level)} | {self.check_id} | {output}", flush=True)
+                if console_prefix:
+                    output = f"{now} | {self.formatter.color_level(level)} | {self.check_id} | {output}"
+                print(output, flush=True)
             if self.path is not None:
                 with (self.path / "run.log").open("a", encoding="utf-8", errors="replace") as fp:
                     fp.write(line + "\n")

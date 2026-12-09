@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from sprinkler.auto.bandwidth.topology.inventory import ClusterInventoryBuilder, ClusterPairBuilder, ClusterInventoryCollector, remote_inventory_parts, local_xboard_pairs, local_xboard_pairs_from_inventory
-from sprinkler.auto.bandwidth.common import unique_ints, int_value, pair_result, xboard_pair_result, is_xboard_pair, display_reason, display_link, pair_flow_text, has_link_distinction, has_target_selector, args_mode_list, args_link_mode, selected_xboard_pairs, parse_pair_spec, DEFAULT_ROOTINFO, _is_ipv4
+from sprinkler.auto.bandwidth.common import unique_ints, int_value, pair_result, xboard_pair_result, is_xboard_pair, display_reason, display_link, pair_flow_text, has_link_distinction, has_target_selector, args_mode_list, args_link_mode, selected_xboard_pairs, parse_pair_spec, DEFAULT_ROOTINFO, _is_ipv4, alltoall_enabled
 from sprinkler.auto.bandwidth.topology.rootinfo import RootInfoTopology
 from sprinkler.auto.bandwidth.common.route_conf import RouteConf
 from sprinkler.base.log import RunLog
@@ -202,7 +202,7 @@ class EidPairPlanContext:
         self.rank_spec = str(getattr(args, "rank", "") or "").strip()
         self.link_mode = args_link_mode(args)
         self.same_plane = bool(getattr(args, "same_plane", False))
-        self.all2all = bool(getattr(args, "all2all", False))
+        self.all2all = alltoall_enabled(args)
         self.server_rank_spec = str(getattr(args, "server_rank", "") or "").strip()
 
     def plan(self):

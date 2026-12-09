@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from sprinkler.base.log import RunLog
 from sprinkler.base.ranges import parse_range
 from sprinkler.auto.bandwidth.topology.inventory import ClusterPairBuilder, remote_inventory_parts
-from sprinkler.auto.bandwidth.common import mode_list, xboard_link_mode, DEFAULT_MODE_TEXT, int_value, pair_result, xboard_pair_result, is_xboard_pair, has_link_distinction, has_target_selector, xboard_mapping_mode, selected_xboard_pairs, validate_xboard_pairs, tag_results
+from sprinkler.auto.bandwidth.common import mode_list, xboard_link_mode, DEFAULT_MODE_TEXT, int_value, pair_result, xboard_pair_result, is_xboard_pair, has_link_distinction, has_target_selector, xboard_mapping_mode, selected_xboard_pairs, validate_xboard_pairs, tag_results, alltoall_enabled
 from sprinkler.auto.bandwidth.report import BandwidthReport
 from sprinkler.auto.bandwidth.planning.eid_pairs import plan_eid_pairs
 from sprinkler.auto.bandwidth.planning.ping_check import PingCheckRunner, PingPrecheck
@@ -77,7 +77,7 @@ class ClusterBandwidthPlanner:
         self.client_ranks = parse_range(str(getattr(self.args, "rank", "") or "0-7"))
         self.client_rank_set = set(self.client_ranks)
         self.same_plane = bool(getattr(self.args, "same_plane", False))
-        self.all2all = bool(getattr(self.args, "all2all", False))
+        self.all2all = alltoall_enabled(self.args)
         self.mode = cluster_mode(self.args)
         self.args.mode = self.mode
         self.mapping_mode = xboard_mapping_mode(same_plane=self.same_plane, all2all=self.all2all)

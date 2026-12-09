@@ -19,7 +19,6 @@ Sprinkler
 # 安装
 pip install -e sprinkler
 
-sprinkler -env-check
 sprinkler -device-online
 sprinkler -ping-check
 sprinkler -urma-bandwidth

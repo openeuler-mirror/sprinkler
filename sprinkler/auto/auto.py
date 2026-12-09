@@ -144,36 +144,6 @@ def cluster_eth(args):
     from sprinkler.auto.base.cluster_eth import cluster_eth
     cluster_eth(args)
 
-def env_check(args):
-    """高性能模式检查 - Python实现（单机）"""
-    from sprinkler.auto.base.enable_env_correct import check_local_env, check_local_power
-    from sprinkler.base.log import RunLog
-
-    run_log = RunLog(args, "ENV-check")
-    run_log.info("开始单机环境检查")
-
-    results = check_local_env(device_count=getattr(args, 'device_count', 8))
-    for chk in results:
-        if chk.status:
-            run_log.ok(f"  {chk.name}: {chk.message}")
-        else:
-            run_log.fail(f"  {chk.name}: {chk.message}")
-
-    if hasattr(args, 'test_rate_file') and args.test_rate_file:
-        power_result = check_local_power(args.test_rate_file, getattr(args, 'device_count', 8))
-        if power_result.status:
-            run_log.log("OK", f"  {power_result.name}: {power_result.message}")
-        else:
-            run_log.fail(f"  {power_result.name}: {power_result.message}")
-    else:
-        run_log.info("  未提供 -test-rate-file，跳过功率检查")
-
-
-def cluster_env_check(args):
-    """集群范围环境检查"""
-    from sprinkler.auto.base.enable_env_correct import cluster_env_check as _cluster_env_check
-    _cluster_env_check(args, check_power=getattr(args, 'check_power', False))
-    
 
 def auto_exec():
     """Run all auto checks selected by CLI flags. Returns aggregated exit code (0 = all passed).
@@ -268,10 +238,6 @@ def auto_exec():
     if args.cluster_nopass:
         from sprinkler.auto.base.cluster_nopass import cluster_nopass
         cluster_nopass(args)
-    if args.env_check:
-        env_check(args)
-    if args.cluster_env_check:
-        cluster_env_check(args)
 
     # bmc相关检查
     if args.check_version:

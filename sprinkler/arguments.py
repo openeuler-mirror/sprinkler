@@ -131,14 +131,11 @@ class ArgumentGroups:
     @staticmethod
     def add_env_check(parser):
         group = parser.add_argument_group(title='Environment Check')
-        group.add_argument("-env-check", "-env_check", action='store_true', help="Check env")
         group.add_argument("-npu-bin-check", "-npu_bin_check", action="store_true",
                            help="Check NPU Board ID consistency locally or on selected nodes")
         group.add_argument("-cpu-perf-query", "-cpu_perf_query", action='store_true',
                            help="Check CPU performance governor locally or on selected CPU OS nodes")
         group.add_argument("-cpu-hugepage", "-cpu_hugepage", action='store_true', help="Configure CPU hugepages memory")
-        group.add_argument("-cluster-env-check", "-cluster_env_check", action='store_true',
-                           help="Cluster-wide env check (CPU performance mode, board ID, power)")
         group.add_argument("-set-device", "-set_device", dest='npu_set_device', action='store_true',
                            help="Check npu set_device")
 
@@ -272,7 +269,6 @@ class ArgumentGroups:
                            help="Fix ranktable for logic_devid <-> udevid")
         group.add_argument("-full-lane", "-full_lane", action='store_true', help="Enable full lane configuration")
         group.add_argument("-get-root", "-get_root", action='store_true', help="Get root configuration")
-        group.add_argument("-test-rate-file", type=str, help="Power test file path for hp-check")
         group.add_argument("-mpirun-bw", "-mpirun_bw", action='store_true', help="Check mpirun bandwidth test")
         group.add_argument("-test-gpt", "-test_gpt", action='store_true', help="Auto test gpt")
         group.add_argument("-update-code", "-update_code", action='store_true', help="Update sprinkler code")

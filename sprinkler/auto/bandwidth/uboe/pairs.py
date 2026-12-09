@@ -12,7 +12,7 @@ Both come from `uboe.discovery.collect_uboe_targets` unless `-bond-ip` overrides
 ip. Cards without a bond/uboe ip cannot run UBOE traffic and are skipped.
 """
 
-from sprinkler.auto.bandwidth.common import uboe_pair_result, parse_pair_spec, unique_ints, xboard_rank_pairs
+from sprinkler.auto.bandwidth.common import uboe_pair_result, parse_pair_spec, unique_ints, xboard_rank_pairs, alltoall_enabled
 from sprinkler.auto.bandwidth.topology.rootinfo import RootInfoTopology
 from sprinkler.auto.bandwidth.uboe.discovery import collect_uboe_targets
 from sprinkler.base.ranges import parse_range
@@ -107,7 +107,7 @@ def plan_uboe_xboard_pairs(args):
     targets are auto-discovered on the peer cpu (its /proc/asdrv_ub + per-device bond ip);
     a peer card that fails that discovery is skipped. Pairing mirrors xd2d: many-to-one
     by default (every peer rank hits local server0), adjustable via -xboard-pair,
-    -server-rank, -all2all, -same-plane.
+    -server-rank, -d2d-mode alltoall, -same-plane.
     """
     targets = collect_uboe_targets(args)
     if not targets:
@@ -154,7 +154,7 @@ def plan_uboe_xboard_pairs(args):
                          f"available (discovered: {sorted(targets)})")
 
     same_plane = bool(getattr(args, "same_plane", False))
-    all2all = bool(getattr(args, "all2all", False))
+    all2all = alltoall_enabled(args)
     ranks, pairs = [], []
     for machine_index, (client_cpu_host, client_machine, remote_targets) in enumerate(peers):
         clients = sorted(remote_targets)

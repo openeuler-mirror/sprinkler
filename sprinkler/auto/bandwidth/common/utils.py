@@ -73,6 +73,10 @@ def has_target_selector(args, include_remote_plan=False):
     fields = TARGET_SELECTOR_WITH_PLAN_FIELDS if include_remote_plan else TARGET_SELECTOR_FIELDS
     return any(str(getattr(args, name, "") or "").strip() for name in fields)
 
+def alltoall_enabled(args):
+    """全互联开关：``-d2d-mode alltoall``。"""
+    return str(getattr(args, "d2d_mode", "") or "").strip().lower() == "alltoall"
+
 def mode_list(value):
     text = str(value or DEFAULT_MODE_TEXT).strip().lower()
     parts = [part.strip() for part in text.split(",") if part.strip()] or list(DEFAULT_MODE_TEXT.split(","))

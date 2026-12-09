@@ -168,7 +168,7 @@ class ArgumentGroups:
         group.add_argument("-urma-fix", "-urma_fix", action='store_true', help="Generate register devmem write command")
         group.add_argument("-stop-urma", "-stop_urma", action='store_true', help="Stop NPU urma process")
         group.add_argument("-urma-bandwidth", dest="urma_bandwidth", nargs="*", default=None,
-                           help="run intra-board URMA bandwidth traffic")
+                           help="run URMA bandwidth traffic (h2d/d2h/d2d/xd2d/ubg/uboe)")
         group.add_argument("-cluster-bw", dest="cluster_bw", nargs="*", default=None,
                            help="run xboard traffic: server-rank [client-node-selector]")
         group.add_argument("-pairs", dest="pairs", action="store_true", help="print URMA EID pairs")
@@ -180,10 +180,10 @@ class ArgumentGroups:
                            help="bandwidth plan mode")
         group.add_argument("-d2d-main", type=int, default=None, help="main NPU rank for D2D")
         group.add_argument("-ping-check", dest="ping_check", action="store_true", help="run ping checks from URMA EID pairs")
-        group.add_argument("-urma-cmd", dest="urma_cmd", action="store_true", help="print URMA listener/client commands")
+        group.add_argument("-urma-cmd", dest="urma_cmd", action="store_true", help="print URMA server/client commands")
         group.add_argument("-d2d-mode", choices=["many-to-one", "one-to-many", "alltoall"], default="many-to-one",
-                           help="D2D pair expansion mode (alltoall: every NPU sends to every other NPU; "
-                                "add -single to drop -B)")
+                           help="pair expansion mode; alltoall = full mesh for local cards, cross-machine clients "
+                                "and cluster server pairs (add -single to drop -B)")
         group.add_argument("-same-plane", dest="same_plane", action="store_true", help="use same-plane rank mapping")
         group.add_argument("-link-mode", default="all", help="xboard link selector: all, both, l0, or l1")
         group.add_argument("-urma-mode", default="write_bw", help="urma_perftest mode")
@@ -193,7 +193,6 @@ class ArgumentGroups:
                                 "--tp_aware --ctp -B --hugepage_size 2MB --enable_ipv6\", "
                                 "*_lat uses \"-n 10 -s 8 -I 128 --tp_aware --priority 0 --enable_ipv6\"")
         group.add_argument("-eid-mode", choices=["ipv6", "ipv4"], default="ipv4", help="H2D/D2H URMA address mode")
-        group.add_argument("-all2all", dest="all2all", action="store_true", help="use all client ranks against selected server ranks")
         group.add_argument("-duration", type=argparse_positive_int, default=30, help="URMA measurement duration seconds")
         group.add_argument("-port-offset", dest="port_offset", type=int, default=0,
                            help="shift URMA perftest ports by N (default 0); port = 52000 + kind offset + pair index, "
@@ -233,7 +232,7 @@ class ArgumentGroups:
         group.add_argument("-cluster-mpi", "-cluster_mpi", action="store_true",
                            help="Cluster MPI bandwidth test. Use with -sp, -cl, -node, -test-type, -hccl-test")
         group.add_argument("-single", action="store_true",
-                           help="Single mode: execute mpirun on each host separately")
+                           help="single direction for URMA bandwidth (drop -B); cluster-mpi: execute mpirun on each host separately")
         group.add_argument("-parallel-cabinet", "-pc", action="store_true", dest="parallel_cabinet",
                            help="Parallel cabinet mode: execute mpirun on each cabinet in parallel")
         group.add_argument("-test-type", type=str, default="alltoall_test", dest="test_type",

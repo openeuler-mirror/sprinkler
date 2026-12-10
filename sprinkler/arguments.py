@@ -212,7 +212,15 @@ class ArgumentGroups:
     def add_cluster(parser):
         group = parser.add_argument_group(title='Cluster Management')
         group.add_argument("-cluster-nopass", "-cluster_nopass", action="store_true",
-                           help="Cluster SSH nopass config. Use with -sp, -ca, -node")
+                           help="Cluster SSH nopass config (current host <-> targets) with "
+                                "login verification. Use with -sp, -ca, -node")
+        group.add_argument("-all-p2p", "-all_p2p", action="store_true",
+                           dest="all_p2p",
+                           help="Also configure all target-to-target (peer-to-peer) SSH "
+                                "nopass during -cluster-nopass (default: off)")
+        group.add_argument("-fix-pub", "-fix_pub", action="store_true", dest="fix_pub",
+                           help="Repair ~/.ssh/id_rsa.pub when it is stale or polluted "
+                                "(backup created first)")
         group.add_argument("-no-pass", "-no_pass", action='store_true', help="SSH key automation for multiple device pairs")
         group.add_argument("-hwpw", default='',
                            help="HwHiAiUser password; when provided, update ~/.sprinkler/config.conf")

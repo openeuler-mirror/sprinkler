@@ -28,7 +28,7 @@ MACHINE_CONFIGS = {
     "a6_server": {
         "udma_suffix": "d0e2",
         "pg_values": {0x3F},
-        "allowed_modes": {"xd2d", "d2d"},
+        "allowed_modes": {"xd2d"},
     },
 }
 

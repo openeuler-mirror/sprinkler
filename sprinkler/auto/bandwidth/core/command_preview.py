@@ -66,9 +66,13 @@ class UrmaCommandAction:
     def run_physical_port(self):
         from sprinkler.auto.bandwidth.urma.physical_port import (
             validate_phy_port_args, resolve_physical_port_pairs)
+        from sprinkler.auto.bandwidth.common import XBOARD_MODES
 
         validate_phy_port_args(self.args)
-        _, ranks, base_pairs = self._planned()
+        mode = str(getattr(self.args, "mode", "") or "").strip().lower()
+        plan_mode = mode if mode in XBOARD_MODES else "xd2d"
+        plan_args = SimpleNamespace(**{**vars(self.args), "mode": plan_mode})
+        _, ranks, base_pairs = plan_eid_pairs(plan_args, self.run_log)
         resolver = UrmaShowResolver(UrmaCommandExecutor(self.args))
         expanded = resolve_physical_port_pairs(base_pairs, resolver, self.args)
         pairs = resolver.fill(expanded)

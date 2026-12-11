@@ -261,7 +261,8 @@ def run_physical_port_bandwidth(args, run_log):
     validate_phy_port_args(args)
 
     mode = getattr(args, "bandwidth_modes", ["xd2d"])[0]
-    phase_args = SimpleNamespace(**{**vars(args), "mode": mode})
+    plan_mode = mode if mode in XBOARD_MODES else "xd2d"
+    phase_args = SimpleNamespace(**{**vars(args), "mode": plan_mode})
 
     _, ranks, base_pairs = plan_eid_pairs(phase_args, run_log)
     base_pairs, skipped = partition_executable_pairs(base_pairs)

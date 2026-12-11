@@ -127,6 +127,7 @@ sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -phy-port 1,5 -machine-type a5_se
 
 # 命令预览（不执行）：查看每个物理端口会生成的 server/client 命令
 sprinkler -urma-cmd -mode xd2d -pair 1-2 -phy-port -machine-type a5_server
+sprinkler -urma-cmd -mode xd2d -pair 1-2 -phy-port -machine-type a6_server
 ```
 
 `-phy-port` 不带值表示全部端口；带值支持范围（`1-4`）或枚举（`1,3,5`）。需同时指定 `-machine-type` 以确定端口筛选规则。

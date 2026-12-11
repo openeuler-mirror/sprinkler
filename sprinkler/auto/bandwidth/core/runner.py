@@ -116,6 +116,8 @@ def run_urma_bandwidth(args, run_log):
         return run_mixed_bandwidth(args, run_log)
     mode_values = getattr(args, "bandwidth_modes", [None])
     if mode_values[0] in XBOARD_MODES or (mode_values == ["d2d"] and has_xboard_pair):
+        if getattr(args, "phy_port", None) is not None:
+            return run_physical_port_bandwidth(args, run_log)
         return run_local_xboard_bandwidth(args, run_log)
     ping_args = SimpleNamespace(**{**vars(args), "mode": "h2d"})
     ping_args.rank = ping_rank_spec(args)
@@ -241,6 +243,45 @@ def run_local_xboard_bandwidth(args, run_log):
     traffic_results = UrmaTrafficRunner(args=phase_args, run_log=run_log).run(traffic_pairs) if traffic_pairs else []
     results += tag_results(traffic_results, bandwidth_phase=mode, ping=True)
     return results
+
+def run_physical_port_bandwidth(args, run_log):
+    """Per-physical-port bandwidth testing entry point.
+
+    Reuses the standard xboard planning to get base pairs (with PG EIDs and
+    execution context), then expands them into N per-port pairs via
+    :func:`physical_port.resolve_physical_port_pairs`.  The expanded pairs
+    carry per-port EIDs that the shared :class:`UrmaShowResolver` can resolve
+    from its already-cached ``urma_admin show`` output.
+    """
+    from sprinkler.auto.bandwidth.urma.physical_port import (
+        validate_phy_port_args, resolve_physical_port_pairs)
+    from sprinkler.auto.bandwidth.urma.executor import UrmaCommandExecutor
+    from sprinkler.auto.bandwidth.urma.show_resolver import UrmaShowResolver
+
+    validate_phy_port_args(args)
+
+    mode = getattr(args, "bandwidth_modes", ["xd2d"])[0]
+    phase_args = SimpleNamespace(**{**vars(args), "mode": mode})
+
+    _, ranks, base_pairs = plan_eid_pairs(phase_args, run_log)
+    base_pairs, skipped = partition_executable_pairs(base_pairs)
+    run_log.info(f"phy_port phase={mode} base_pairs={len(base_pairs)} skipped={skipped}")
+
+    if not base_pairs:
+        run_log.info("phy_port: no executable base pairs")
+        return []
+
+    executor = UrmaCommandExecutor(args=phase_args)
+    resolver = UrmaShowResolver(executor)
+    expanded = resolve_physical_port_pairs(base_pairs, resolver, args)
+    run_log.info(f"phy_port expanded_pairs={len(expanded)} "
+                 f"phy_port_spec={getattr(args, 'phy_port', 'all')}")
+
+    runner = UrmaTrafficRunner(args=phase_args, run_log=run_log, show_resolver=resolver)
+    traffic_results = runner.run(expanded) if expanded else []
+    tag_results(traffic_results, bandwidth_phase=mode, pair_source="physical_port")
+    return traffic_results
+
 
 def check_cpu_hugepages(run_log):
     if hugepages_configured():

@@ -193,6 +193,8 @@ def traffic_pair_result(pair, command, ok, client_result, reason, listener_resul
                           **bw_fields("server", server_bw)}
     if is_xboard_pair(pair):
         traffic_fields.update(machine_pair=machine_pair(pair), link_mode=link_mode)
+    if pair.get("physical_port") is not None:
+        traffic_fields["physical_port"] = pair["physical_port"]
     return command_result(target=pair_target(pair), host=execution_host(pair), cmd=command, ok=traffic_ok,
                           rc=0 if traffic_ok else int(client_result.get("rc") or 1),
                           error_type="" if traffic_ok else ("latency" if latency_mode else "bandwidth"
@@ -265,6 +267,14 @@ class UrmaBandwidthResultView:
         phase = str(result.get("bandwidth_phase") or "").lower()
         label = traffic_label(kind, link_text, link_mode, phase)
         parts = [f"[{label} {target}]"]
+        if result.get("physical_port") is not None:
+            parts.append(f"phy_port={result['physical_port']}")
+            client_eid = str(result.get("client_eid32") or "")
+            server_eid = str(result.get("server_eid32") or "")
+            if client_eid:
+                parts.append(f"client_eid={client_eid}")
+            if server_eid:
+                parts.append(f"server_eid={server_eid}")
         link = link_suffix(link_text)
         link = link or (link_mode if link_mode in {"l0", "l1", "ubg", "all"} else "")
         if link:

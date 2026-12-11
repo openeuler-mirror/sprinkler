@@ -21,12 +21,12 @@ from sprinkler.base.ranges import parse_range
 MACHINE_CONFIGS = {
     "a5_server": {
         "udma_suffix": "d0e3",
-        "pg_values": {0x3F},
+        "exclude_ports": {0, 0x3F},
         "allowed_modes": {"xd2d"},
     },
     "a6_server": {
         "udma_suffix": "d0e2",
-        "pg_values": {0x3F},
+        "exclude_ports": {0x3F},
         "allowed_modes": {"d2d"},
     },
 }
@@ -47,7 +47,7 @@ class PhysicalPortMap:
             raise ValueError(f"unsupported machine_type: {machine_type!r}, "
                              f"expected one of {sorted(MACHINE_CONFIGS)}")
         self.udma_suffix = cfg["udma_suffix"]
-        self.pg_values = cfg["pg_values"]
+        self.exclude_ports = cfg["exclude_ports"]
 
     def extract(self, show_map_raw):
         """Return ``{port_number: info}`` from a :class:`UrmaShowParser` result dict.
@@ -72,7 +72,7 @@ class PhysicalPortMap:
                 continue
 
             port_num = self._eid_port_number(eid32)
-            if port_num is None or port_num == 0 or port_num in self.pg_values:
+            if port_num is None or port_num in self.exclude_ports:
                 continue
 
             ports[port_num] = info

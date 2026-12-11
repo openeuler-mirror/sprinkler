@@ -256,7 +256,7 @@ def run_physical_port_bandwidth(args, run_log):
     from its already-cached ``urma_admin show`` output.
     """
     from sprinkler.auto.bandwidth.urma.physical_port import (
-        validate_phy_port_args, build_base_pairs, resolve_physical_port_pairs)
+        validate_phy_port_args, resolve_physical_port_pairs)
     from sprinkler.auto.bandwidth.urma.executor import UrmaCommandExecutor
     from sprinkler.auto.bandwidth.urma.show_resolver import UrmaShowResolver
 
@@ -265,8 +265,10 @@ def run_physical_port_bandwidth(args, run_log):
     mode = getattr(args, "bandwidth_modes", ["xd2d"])[0]
     phase_args = SimpleNamespace(**{**vars(args), "mode": mode})
 
-    ranks, base_pairs = build_base_pairs(args)
-    run_log.info(f"phy_port phase={mode} base_pairs={len(base_pairs)} ranks={ranks}")
+    _, ranks, base_pairs = plan_eid_pairs(phase_args, run_log)
+    base_pairs, skipped = partition_executable_pairs(base_pairs)
+    run_log.info(f"phy_port phase={mode} base_pairs={len(base_pairs)} "
+                 f"ranks={ranks} skipped={skipped}")
 
     if not base_pairs:
         run_log.info("phy_port: no executable base pairs")

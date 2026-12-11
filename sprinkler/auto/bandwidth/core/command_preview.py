@@ -65,10 +65,10 @@ class UrmaCommandAction:
 
     def run_physical_port(self):
         from sprinkler.auto.bandwidth.urma.physical_port import (
-            validate_phy_port_args, build_base_pairs, resolve_physical_port_pairs)
+            validate_phy_port_args, resolve_physical_port_pairs)
 
         validate_phy_port_args(self.args)
-        ranks, base_pairs = build_base_pairs(self.args)
+        _, ranks, base_pairs = plan_eid_pairs(self.args, self.run_log)
         resolver = UrmaShowResolver(UrmaCommandExecutor(self.args))
         expanded = resolve_physical_port_pairs(base_pairs, resolver, self.args)
         pairs = resolver.fill(expanded)

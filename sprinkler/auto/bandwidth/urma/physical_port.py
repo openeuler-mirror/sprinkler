@@ -9,7 +9,6 @@ It does NOT own execution logic; callers in runner.py / command_preview.py
 drive the actual traffic or command preview.
 """
 
-from sprinkler.auto.bandwidth.common import is_xboard_pair
 from sprinkler.base.ranges import parse_range
 
 # ── machine-type configuration ──────────────────────────────────────────────

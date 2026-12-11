@@ -115,8 +115,10 @@ def run_urma_bandwidth(args, run_log):
     if has_intra_pair and has_xboard_pair:
         return run_mixed_bandwidth(args, run_log)
     mode_values = getattr(args, "bandwidth_modes", [None])
-    if mode_values[0] in XBOARD_MODES or (mode_values == ["d2d"] and has_xboard_pair):
-        if getattr(args, "phy_port", None) is not None:
+    has_phy_port = getattr(args, "phy_port", None) is not None
+    if (mode_values[0] in XBOARD_MODES
+            or (mode_values == ["d2d"] and (has_xboard_pair or has_phy_port))):
+        if has_phy_port:
             return run_physical_port_bandwidth(args, run_log)
         return run_local_xboard_bandwidth(args, run_log)
     ping_args = SimpleNamespace(**{**vars(args), "mode": "h2d"})
@@ -247,26 +249,24 @@ def run_local_xboard_bandwidth(args, run_log):
 def run_physical_port_bandwidth(args, run_log):
     """Per-physical-port bandwidth testing entry point.
 
-    Reuses the standard xboard planning to get base pairs (with PG EIDs and
-    execution context), then expands them into N per-port pairs via
+    Builds base pairs directly from ``/proc/asdrv_ub/pair_info`` (no rootinfo),
+    then expands them into N per-port pairs via
     :func:`physical_port.resolve_physical_port_pairs`.  The expanded pairs
     carry per-port EIDs that the shared :class:`UrmaShowResolver` can resolve
     from its already-cached ``urma_admin show`` output.
     """
     from sprinkler.auto.bandwidth.urma.physical_port import (
-        validate_phy_port_args, resolve_physical_port_pairs)
+        validate_phy_port_args, build_base_pairs, resolve_physical_port_pairs)
     from sprinkler.auto.bandwidth.urma.executor import UrmaCommandExecutor
     from sprinkler.auto.bandwidth.urma.show_resolver import UrmaShowResolver
 
     validate_phy_port_args(args)
 
     mode = getattr(args, "bandwidth_modes", ["xd2d"])[0]
-    plan_mode = mode if mode in XBOARD_MODES else "xd2d"
-    phase_args = SimpleNamespace(**{**vars(args), "mode": plan_mode})
+    phase_args = SimpleNamespace(**{**vars(args), "mode": mode})
 
-    _, ranks, base_pairs = plan_eid_pairs(phase_args, run_log)
-    base_pairs, skipped = partition_executable_pairs(base_pairs)
-    run_log.info(f"phy_port phase={mode} base_pairs={len(base_pairs)} skipped={skipped}")
+    ranks, base_pairs = build_base_pairs(args)
+    run_log.info(f"phy_port phase={mode} base_pairs={len(base_pairs)} ranks={ranks}")
 
     if not base_pairs:
         run_log.info("phy_port: no executable base pairs")

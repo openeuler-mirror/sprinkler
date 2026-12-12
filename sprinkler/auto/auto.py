@@ -237,7 +237,7 @@ def auto_exec():
         rc = prbs_exec(args) or rc
     if args.cluster_nopass:
         from sprinkler.auto.base.cluster_nopass import cluster_nopass
-        cluster_nopass(args)
+        rc = cluster_nopass(args) or rc
 
     # bmc相关检查
     if args.check_version:

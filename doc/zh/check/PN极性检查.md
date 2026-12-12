@@ -1,9 +1,5 @@
 # PN 极性检查
 
-> **<span style="font-size:20px;">sprinkler -pn-check</span>**
->
-> **<span style="font-size:20px;">sprinkler -pn-check -port-mode x4 -ports 0-3 -rank 0-2</span>**
-
 在本机每台 NPU 的 OS 上执行 `serdestool.bin pn`，按“NPU × 端口 × tx/rx”汇总 SerDes PN 极性的 `ctl_en` 值，输出终端矩阵，便于人工对比各卡同端口的极性配置。
 
 本命令只做采集与展示，不判断 PN 极性应该是什么值，也不做跨 NPU 的自动比较；矩阵中同一列各卡是否一致，由现场看表判断。

@@ -8,22 +8,6 @@ from sprinkler.utils.utils import _RUN_PATH, package_path
 from sprinkler.auto.bandwidth.svm_bandwidth import svm_bandwidth
 
 
-def stop_urma(args):
-    roads = str(package_path() / "network" / "stop_npu_urma.sh")
-
-    command = ['bash', roads]
-    process = subprocess.Popen(command,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                        encoding='utf-8',
-                        errors='replace',
-                        bufsize=1)
-    for line in process.stdout:
-        print(line, end='')
-    process.wait()
-    
-
 def device_online(args):
     """设备上线状态检查 - Python实现"""
     from sprinkler.auto.health.device_online import device_online_check
@@ -154,8 +138,6 @@ def auto_exec():
     """
     args = get_args()
     rc = 0
-    if args.stop_urma:
-        stop_urma(args)
     if args.device_online:
         device_online(args)
     if args.check_firewall:
@@ -187,9 +169,6 @@ def auto_exec():
 
     if args.sync_time:
         sync_time(args)
-    if args.gen_route:
-        print('[warning]不再需要执行-gen-route，直接执行-no-pass配置免密，或-npu-ip查看;260630后将删除此命令')
-        print('[warning]260630后将删除此命令')
     if args.npu_ip:
         args.mode = "h2d"
         from sprinkler.auto.bandwidth.planning.eid_pairs import get_eid_pairs

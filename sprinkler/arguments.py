@@ -4,18 +4,8 @@
 Uasge
 --------
 
-1. Verify CPU configuration
-++++++++++++++++++++++++++
-
-To start verification
-::
-
-    sprinkler --cpu
-    or
-    sprinkler -C
-
-2. Verify Network configuration
-+++++++++++++++++++++++++++++++
+Verify Network configuration
+++++++++++++++++++++++++++++++
 
 To start verification
 ::
@@ -76,16 +66,7 @@ class ArgumentGroups:
     @staticmethod
     def add_verify(parser):
         group = parser.add_argument_group(title='System Verification')
-        group.add_argument("-C", "--cpu", action='store_true', help="Verify CPU Configuration")
         group.add_argument("-N", "--network", action='store_true', help="Verify Network Configuration")
-        group.add_argument("-D", "--device", action='store_true', help="Verify NPU Configuration")
-        group.add_argument("-S", "--storage", action='store_true', help="Verify Storage Configuration")
-        group.add_argument("-G", "--group", action='store_true', help="Verify Group Configuration")
-        group.add_argument("-PM", "--podmanager", action='store_true', help="Verify PodManager Configuration")
-        group.add_argument("-T", "--thirdparty", action='store_true', help="Verify Thirdparty Configuration")
-        group.add_argument("-W", "--mindcluster", action='store_true', help="Verify MindCluster Configuration")
-        group.add_argument("-L", "--log", action='store_true', help="Verify Log Configuration")
-        group.add_argument("-MDIE", "--MindIE", action="store_true", help="Check the MindIE Configuration")
         group.add_argument("-A", "--all", action='store_true', help="Verify All Configuration")
 
     @staticmethod
@@ -100,10 +81,6 @@ class ArgumentGroups:
                            help="plog search level: 1-plog, 2-debug, 3-log (default: 1)")
         group.add_argument("-n", "--number", type=int, default=15, help="ERROR numbers (default: 15)")
         group.add_argument("-check_log", "-check-log", action='store_true', help="Check logs")
-        group.add_argument("--log-path", "--log_path", type=str, default=None, help="Get Log Path")
-        group.add_argument('--log-collect', '--log_collect', action='store_true', help='Collect plog of all nodes')
-        group.add_argument('--log-analysis', '--log_analysis', action='store_true', help='Analyze plog of all nodes')
-        group.add_argument('--start-time', '--start_time', type=str, default="", help="Log Start time")
         group.add_argument("-collect-logs", "-collect_logs", action='store_true',
                            help="Collect all logs via connect module with superpod-table credentials")
         group.add_argument("--collect-root", "--collect_root", dest="collect_root", type=str, default=None,
@@ -145,7 +122,6 @@ class ArgumentGroups:
         group.add_argument("-npu-smi", "-npu_smi", action='store_true', help="quick npu smi memory watch")
         group.add_argument("-check-eth", "-check_eth", action='store_true', help="Check ethernet")
         group.add_argument("-cluster-eth", "-cluster-eth", action='store_true', help="Cluster ethernet check")
-        group.add_argument("-check-cpu-mem", "-check_cpu_mem", action='store_true', help="Check CPU memory")
         group.add_argument("-execute-npu", "-execute_npu", type=str, nargs="?", const="", default=None,
                            help="Execute command set on Npu (no path: ask interactively)")
         group.add_argument("-check-chip-delay", "-check_chip_delay", action='store_true', help="Query chip latency on each device")
@@ -161,9 +137,7 @@ class ArgumentGroups:
     @staticmethod
     def add_urma(parser):
         group = parser.add_argument_group(title='URMA Operations')
-        group.add_argument("-urma-show", "-urma_show", action='store_true', help="urma-admin-show and check eid")
         group.add_argument("-urma-fix", "-urma_fix", action='store_true', help="Generate register devmem write command")
-        group.add_argument("-stop-urma", "-stop_urma", action='store_true', help="Stop NPU urma process")
         group.add_argument("-urma-bandwidth", dest="urma_bandwidth", nargs="*", default=None,
                            help="run URMA bandwidth traffic (h2d/d2h/d2d/xd2d/ubg/uboe)")
         group.add_argument("-cluster-bw", dest="cluster_bw", nargs="*", default=None,
@@ -189,7 +163,6 @@ class ArgumentGroups:
                                 "*_bw uses \"-R 4096 -T 4096 -C 16384 -p 0 -y -s 16777216 -L -l 256 -Q 256 "
                                 "--tp_aware --ctp -B --hugepage_size 2MB --enable_ipv6\", "
                                 "*_lat uses \"-n 10 -s 8 -I 128 --tp_aware --priority 0 --enable_ipv6\"")
-        group.add_argument("-eid-mode", choices=["ipv6", "ipv4"], default="ipv4", help="H2D/D2H URMA address mode")
         group.add_argument("-duration", type=argparse_positive_int, default=30, help="URMA measurement duration seconds")
         group.add_argument("-port-offset", dest="port_offset", type=int, default=0,
                            help="shift URMA perftest ports by N (default 0); port = 52000 + kind offset + pair index, "
@@ -233,7 +206,6 @@ class ArgumentGroups:
         group.add_argument("-force", action="store_true",
                            help="continue with the NPUs that are already passwordless "
                                 "when @no_pass detects partial failures")
-        group.add_argument("-sfu-no-pass", "-sfu_no_pass", action='store_true', help="SSH key automation for SFU device pairs")
         group.add_argument("-cluster-mpi", "-cluster_mpi", action="store_true",
                            help="Cluster MPI bandwidth test. Use with -sp, -cl, -node, -test-type, -hccl-test")
         group.add_argument("-single", action="store_true",
@@ -266,7 +238,6 @@ class ArgumentGroups:
     @staticmethod
     def add_network(parser):
         group = parser.add_argument_group(title='Network & Route')
-        group.add_argument("-gen-route", "-gen_route", action='store_true', help="Auto gen route.conf")
         group.add_argument("-sync-time", "-sync_time", action='store_true', help="Sync system time from RTC")
         group.add_argument("-npu-ip", "-npu_ip", action='store_true', help="Show all npu ip")
 
@@ -275,25 +246,16 @@ class ArgumentGroups:
         group = parser.add_argument_group(title='Utilities')
         group.add_argument("-fix-ranktable", "-fix_ranktable", action='store_true',
                            help="Fix ranktable for logic_devid <-> udevid")
-        group.add_argument("-full-lane", "-full_lane", action='store_true', help="Enable full lane configuration")
-        group.add_argument("-get-root", "-get_root", action='store_true', help="Get root configuration")
         group.add_argument("-mpirun-bw", "-mpirun_bw", action='store_true', help="Check mpirun bandwidth test")
-        group.add_argument("-test-gpt", "-test_gpt", action='store_true', help="Auto test gpt")
         group.add_argument("-update-code", "-update_code", action='store_true', help="Update sprinkler code")
         group.add_argument("-host-ip", "-host_ip", type=str, help="Host IP for update code")
         group.add_argument("-proxy-ip", "-proxy_ip", type=str, help="Proxy IP for update code")
-
-    @staticmethod
-    def add_cpu(parser):
-        parser.add_argument_group(title='CPU Operations')
 
     @staticmethod
     def add_runtime(parser):
         group = parser.add_argument_group(title='Runtime Check')
         group.add_argument('-check-version', dest='check_version', action='store_true',
                            help='Batch check BMC version for cpu-bmc, npu-bmc, and sfu-bmc targets')
-        group.add_argument('-check-basic-service', dest='check_basic_service', action='store_true',
-                           help='Batch check basic service status for SMN OS')
         group.add_argument('-sfu-check', dest='sfu_check', action='store_true', help='check sfu 1260.')
         group.add_argument('-npu-check', dest='npu_check', action='store_true', help='check npu 1213.')
         group.add_argument('-cpu-check', dest='cpu_check', action='store_true', help='check cpu 1213.')
@@ -312,12 +274,6 @@ class ArgumentGroups:
         group = parser.add_argument_group(title='PoDM Check')
         group.add_argument("-podmanager-check", dest='podmanager_check', action='store_true',
                            help=" PodManager check for BMC MeSwitch UBM")
-        group.add_argument('-check-superpod', dest='check_superpod', action='store_true',
-                           help='Batch check superpod info for SMN OS')
-        group.add_argument('-check-port-50080', dest='check_port_50080', action='store_true',
-                           help='Batch check port 50080 on CPU/NPU/SFU BMC')
-        group.add_argument('-check-cert', dest='check_cert', action='store_true',
-                           help='Batch check cert for SMN OS')
 
     @staticmethod
     def add_bmc(parser):
@@ -683,7 +639,6 @@ def get_args_parser() -> ArgumentParser:
     ArgumentGroups.add_pta(parser)
     ArgumentGroups.add_network(parser)
     ArgumentGroups.add_utils(parser)
-    ArgumentGroups.add_cpu(parser)
     ArgumentGroups.add_runtime(parser)
     ArgumentGroups.add_podm(parser)
     ArgumentGroups.add_bmc(parser)

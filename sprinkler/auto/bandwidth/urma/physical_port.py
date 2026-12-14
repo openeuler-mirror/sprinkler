@@ -1,44 +1,113 @@
 """Physical-port EID discovery and pair expansion for per-port bandwidth testing.
 
 This module is the single source of truth for:
-  - machine-type → endpoint / PG-exclusion config
+  - machine-type → die / port whitelist / mode config
+  - parsing ``-phy-port`` value (dXpY / dXpMN / dXp0xHHHH / default)
   - extracting physical port entries from urma_admin show output
-  - expanding a base xboard pair into N per-physical-port pairs
+  - expanding a base pair into N per-physical-port pairs
 
 It does NOT own execution logic; callers in runner.py / command_preview.py
 drive the actual traffic or command preview.
 """
 
-from sprinkler.base.ranges import parse_range
+import re
 
 # ── machine-type configuration ──────────────────────────────────────────────
-#   udma_suffix : the UDMA device-name substring that identifies physical-port
-#                 rows in the urma_admin show table (e.g. "d0e3" for A5).
-#   pg_values   : set of EID 3rd-group hex values that represent PG (Port Group)
-#                 aggregated addresses — these are excluded from physical ports.
-#   allowed_modes: bandwidth modes that support physical-port testing on this type.
+#   die_offset    : hex offset per die; d1 port = d0 port + die_offset.
+#   d0_ports      : ordered list of valid EID 3rd-group hex values for die 0.
+#                   Index N corresponds to machine port MN (0-indexed).
+#   allowed_modes : bandwidth modes that support physical-port testing.
 
 MACHINE_CONFIGS = {
     "a5_server": {
-        "udma_suffix": "d0e3",
-        "exclude_ports": {0, 0x3F},
+        "die_offset": 0x40,
+        "d0_ports": [0x0001, 0x0002, 0x0003, 0x0004,
+                     0x0005, 0x0006, 0x0007, 0x0008],
         "allowed_modes": {"xd2d"},
     },
     "a6_server": {
-        "udma_suffix": "d0e2",
-        "exclude_ports": {0x3F},
+        "die_offset": 0x40,
+        "d0_ports": [0x0000, 0x0002, 0x0004, 0x0006,
+                     0x0008, 0x000A, 0x000C, 0x000E],
         "allowed_modes": {"d2d"},
     },
 }
 
+# ── UDMA die extraction ─────────────────────────────────────────────────────
+#   UDMA names follow ``u{bm,dm}ac{chip}d{die}e{endpoint}``
+#   e.g. ``ubmac0d0e3`` → die 0, ``udmac0d1e5`` → die 1.
+
+_UDMA_DIE_RE = re.compile(r"d(\d+)e", re.IGNORECASE)
+
+
+def _extract_die(udma):
+    """Return die number from a UDMA device name, or ``None``."""
+    m = _UDMA_DIE_RE.search(str(udma or ""))
+    return int(m.group(1)) if m else None
+
+
+# ── port-spec parsing ───────────────────────────────────────────────────────
+#   Spec format (comma-separated):
+#     d0pM2        machine port index (0-indexed), resolved per machine_type
+#     d1p0x003F    exact hex with 0x prefix
+#     d0p3f        exact hex without prefix
+#   Special value "all" → default d0 whitelist.
+
+_PORT_SPEC_RE = re.compile(
+    r"d(\d+)p(0x[0-9a-fA-F]+|[mM]\d+|[0-9a-fA-F]+)", re.IGNORECASE)
+
+
+def parse_phy_port_value(spec_text, machine_type):
+    """Parse ``-phy-port`` value into a list of ``(die, eid_3rd_group_int)`` tuples.
+
+    *spec_text* = ``"all"`` or ``None`` → default d0 whitelist.
+    Otherwise comma-separated ``dXpY`` tokens.
+    """
+    cfg = MACHINE_CONFIGS.get(machine_type)
+    if cfg is None:
+        raise ValueError(f"unsupported machine_type: {machine_type!r}")
+
+    if not spec_text or spec_text.lower() == "all":
+        return [(0, port) for port in cfg["d0_ports"]]
+
+    results = []
+    for token in spec_text.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        m = _PORT_SPEC_RE.fullmatch(token)
+        if not m:
+            raise ValueError(
+                f"invalid port spec: {token!r}; "
+                f"expected dXpMN / dXp0xHHHH / dXpHH  (e.g. d0pM0, d1p0x0044, d0p3f)")
+        die = int(m.group(1))
+        port_text = m.group(2)
+
+        if port_text[0].lower() == "m":
+            idx = int(port_text[1:])
+            if idx < 0 or idx >= len(cfg["d0_ports"]):
+                raise ValueError(
+                    f"machine port M{idx} out of range "
+                    f"(M0-M{len(cfg['d0_ports']) - 1}) for {machine_type}")
+            eid_3rd = cfg["d0_ports"][idx] + die * cfg["die_offset"]
+        elif port_text.lower().startswith("0x"):
+            eid_3rd = int(port_text, 16)
+        else:
+            eid_3rd = int(port_text, 16)
+
+        results.append((die, eid_3rd))
+
+    if not results:
+        raise ValueError("empty -phy-port spec")
+    return results
+
+
+# ── show-table extraction ───────────────────────────────────────────────────
 
 class PhysicalPortMap:
-    """Extract a {port_number: info} mapping from a raw ``urma_admin show`` parse result.
+    """Extract a ``{eid_3rd_group: info}`` mapping from ``urma_admin show`` output.
 
-    Parameters
-    ----------
-    machine_type : str
-        One of the keys in ``MACHINE_CONFIGS``.
+    Filters by die number in the UDMA device name (endpoint is ignored).
     """
 
     def __init__(self, machine_type):
@@ -46,18 +115,13 @@ class PhysicalPortMap:
         if cfg is None:
             raise ValueError(f"unsupported machine_type: {machine_type!r}, "
                              f"expected one of {sorted(MACHINE_CONFIGS)}")
-        self.udma_suffix = cfg["udma_suffix"]
-        self.exclude_ports = cfg["exclude_ports"]
+        self.machine_type = machine_type
 
     def extract(self, show_map_raw):
-        """Return ``{port_number: info}`` from a :class:`UrmaShowParser` result dict.
+        """Return ``{eid_3rd_group_int: info_dict}`` for all die-matching rows.
 
-        ``show_map_raw`` is the dict produced by ``UrmaShowParser.parse()`` and
-        cached by ``UrmaShowResolver``; it is keyed by eid32 / clean_hex / suffix4,
-        with multiple keys pointing to the same ``info`` dict.
-
-        Only rows whose UDMA name contains ``self.udma_suffix`` are considered.
-        PG and base-address rows (port 0 or in ``self.pg_values``) are excluded.
+        Each *info_dict* is a copy of the original parser entry with an added
+        ``"die"`` key (int) and ``"die_str"`` key (e.g. ``"d0"``).
         """
         seen_eid32 = set()
         ports = {}
@@ -67,30 +131,30 @@ class PhysicalPortMap:
                 continue
             seen_eid32.add(eid32)
 
-            udma = info.get("udma", "")
-            if self.udma_suffix not in udma:
+            die = _extract_die(info.get("udma", ""))
+            if die is None:
                 continue
 
-            port_num = self._eid_port_number(eid32)
-            if port_num is None or port_num in self.exclude_ports:
+            port_num = _eid_port_number(eid32)
+            if port_num is None:
                 continue
 
-            ports[port_num] = info
+            ports[port_num] = {**info, "die": die, "die_str": f"d{die}"}
         return ports
 
-    @staticmethod
-    def _eid_port_number(eid32):
-        """Extract the physical-port number from the 3rd colon-group of an EID.
 
-        ``"0000:0000:0004:0300:0010:0000:df03:2503"`` → 4
-        """
-        parts = eid32.split(":")
-        if len(parts) < 3:
-            return None
-        try:
-            return int(parts[2], 16)
-        except ValueError:
-            return None
+def _eid_port_number(eid32):
+    """Extract the EID 3rd colon-group as int.
+
+    ``"0000:0000:0004:0300:0010:0000:df03:2503"`` → 4
+    """
+    parts = str(eid32).split(":")
+    if len(parts) < 3:
+        return None
+    try:
+        return int(parts[2], 16)
+    except ValueError:
+        return None
 
 
 # ── argument validation ─────────────────────────────────────────────────────
@@ -121,21 +185,18 @@ def validate_phy_port_args(args):
 # ── pair expansion ──────────────────────────────────────────────────────────
 
 def resolve_physical_port_pairs(base_pairs, resolver, args):
-    """Expand base xboard pairs into per-physical-port pairs.
+    """Expand base pairs into per-physical-port pairs.
 
-    1. For each base pair, fetch (or reuse cached) ``urma_admin show`` output
-       via *resolver* for both client and server NPUs.
-    2. Use :class:`PhysicalPortMap` to extract physical-port entries.
-    3. Clone the base pair once per matching port, replacing ``client_eid32``
-       / ``server_eid32`` with the per-port EID.
-
-    The returned pairs can be passed directly to
-    ``UrmaShowResolver.fill()`` → ``UrmaCommandBuilder`` →
-    ``UrmaTrafficRunner`` without any further transformation, because
-    the per-port EIDs are already present in the cached show table.
+    1. Parse ``-phy-port`` value into target ``(die, eid_3rd)`` specs.
+    2. For each base pair, fetch (or reuse cached) ``urma_admin show`` via
+       *resolver* and extract all die-matching rows.
+    3. For each target spec, match against the extracted port map on both
+       client and server.  Matched → create pair; unmatched → warn-and-skip
+       (appears as a FAIL result).
     """
     machine_type = getattr(args, "machine_type", None)
     phy_port_spec = str(getattr(args, "phy_port", "all") or "all").strip()
+    target_specs = parse_phy_port_value(phy_port_spec, machine_type)
     port_map = PhysicalPortMap(machine_type)
 
     expanded = []
@@ -151,36 +212,37 @@ def resolve_physical_port_pairs(base_pairs, resolver, args):
         client_ports = port_map.extract(client_show)
         server_ports = port_map.extract(server_show)
 
-        expanded.extend(_expand_one_pair(
-            base_pair, phy_port_spec, client_ports, server_ports))
+        expanded.extend(
+            _expand_one_pair(base_pair, target_specs, client_ports, server_ports))
     return expanded
 
 
-def _expand_one_pair(base_pair, phy_port_spec, client_ports, server_ports):
-    """Generate one pair dict per physical port for a single base pair."""
-    available = sorted(set(client_ports) & set(server_ports))
-    if not available:
-        pair = dict(base_pair, ok=False, rc=2, error_type="physical_port",
-                    reason="no common physical ports between client and server")
-        return [pair]
+def _expand_one_pair(base_pair, target_specs, client_ports, server_ports):
+    """Generate one pair dict per matched physical port for a single base pair.
 
-    if phy_port_spec.lower() == "all":
-        requested = available
-    else:
-        requested = parse_range(phy_port_spec)
-        invalid = sorted(set(requested) - set(available))
-        if invalid:
-            raise ValueError(
-                f"physical port(s) {invalid} not available on both NPUs; "
-                f"available: {available}")
-
+    Ports that exist in ``target_specs`` but not in both client/server show
+    tables produce a not-ok pair (warn-and-skip in results).
+    """
     pairs = []
-    for port in sorted(requested):
-        c_info = client_ports[port]
-        s_info = server_ports[port]
+    for die, eid_3rd in target_specs:
+        c_info = client_ports.get(eid_3rd)
+        s_info = server_ports.get(eid_3rd)
+        if not c_info or not s_info:
+            missing_sides = []
+            if not c_info:
+                missing_sides.append("client")
+            if not s_info:
+                missing_sides.append("server")
+            pair = dict(base_pair, ok=False, rc=2, error_type="physical_port",
+                        reason=f"port 0x{eid_3rd:04x} (d{die}) not in "
+                               f"urma_admin show on {','.join(missing_sides)}",
+                        physical_port=eid_3rd, udie=f"d{die}")
+            pairs.append(pair)
+            continue
         pair = dict(base_pair)
         pair["client_eid32"] = c_info["eid32"]
         pair["server_eid32"] = s_info["eid32"]
-        pair["physical_port"] = port
+        pair["physical_port"] = eid_3rd
+        pair["udie"] = c_info.get("die_str", f"d{die}")
         pairs.append(pair)
     return pairs

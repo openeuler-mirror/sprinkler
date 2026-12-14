@@ -256,7 +256,7 @@ def run_physical_port_bandwidth(args, run_log):
     from its already-cached ``urma_admin show`` output.
     """
     from sprinkler.auto.bandwidth.urma.physical_port import (
-        validate_phy_port_args, resolve_physical_port_pairs)
+        validate_phy_port_args, resolve_physical_port_pairs, auto_discover_pairs)
     from sprinkler.auto.bandwidth.urma.executor import UrmaCommandExecutor
     from sprinkler.auto.bandwidth.urma.show_resolver import UrmaShowResolver
 
@@ -265,10 +265,17 @@ def run_physical_port_bandwidth(args, run_log):
     mode = getattr(args, "bandwidth_modes", ["xd2d"])[0]
     phase_args = SimpleNamespace(**{**vars(args), "mode": mode})
 
-    _, ranks, base_pairs = plan_eid_pairs(phase_args, run_log)
-    base_pairs, skipped = partition_executable_pairs(base_pairs)
+    pair_spec = str(getattr(args, "pair_spec", "") or "").strip()
+    if pair_spec:
+        _, ranks, base_pairs = plan_eid_pairs(phase_args, run_log)
+        base_pairs, skipped = partition_executable_pairs(base_pairs)
+    else:
+        base_pairs = auto_discover_pairs()
+        ranks = sorted({p.get("client_rank") for p in base_pairs}
+                       | {p.get("server_rank") for p in base_pairs})
+        skipped = 0
     run_log.info(f"phy_port phase={mode} base_pairs={len(base_pairs)} "
-                 f"ranks={ranks} skipped={skipped}")
+                 f"ranks={ranks} skipped={skipped} auto_pair={not bool(pair_spec)}")
 
     if not base_pairs:
         run_log.info("phy_port: no executable base pairs")

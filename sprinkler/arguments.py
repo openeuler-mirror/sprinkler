@@ -182,7 +182,8 @@ class ArgumentGroups:
         group.add_argument("-machine-type", "-machine_type", dest="machine_type",
                            choices=["a5_server", "a6_server"], default=None,
                            help="machine type for per-physical-port bandwidth; "
-                                "requires -macros (a5_server: 1-8, a6_server: 0-7) and -pair")
+                                "requires -macros (a5_server: 1-8, a6_server: 0-7); "
+                                "-pair optional (omit to auto-pair all NPUs sequentially)")
 
     @staticmethod
     def add_cluster(parser):

@@ -12,6 +12,7 @@ drive the actual traffic or command preview.
 
 import re
 
+from sprinkler.auto.bandwidth.common.pairs import pair_result
 from sprinkler.base.ranges import parse_range
 
 # ── machine-type configuration ──────────────────────────────────────────────
@@ -171,7 +172,44 @@ def validate_phy_port_args(args):
 
     pair_spec = str(getattr(args, "pair_spec", "") or "").strip()
     if not pair_spec:
-        raise ValueError("-machine-type requires -pair (e.g. -pair 1-2)")
+        return  # no -pair → auto-discover all NPUs later
+
+
+# ── auto NPU discovery and sequential pairing ───────────────────────────────
+
+def auto_discover_pairs():
+    """Discover all local NPUs and pair them sequentially: (0,1), (2,3), …
+
+    Uses ``get_host_and_device_pairs()`` to enumerate available NPU ranks.
+    If the total count is odd, the last unpaired rank is silently ignored.
+
+    Returns
+    -------
+    list[dict]
+        Base pairs suitable for :func:`resolve_physical_port_pairs`.
+        Each pair carries the same fields as ``plan_eid_pairs`` output
+        (kind, scope, runner, client/server rank/target/eid32/execute_eid).
+    """
+    from sprinkler.config.host_device_pairs import get_host_and_device_pairs
+
+    host_pairs = get_host_and_device_pairs()
+    ranks = sorted(host_pairs.keys())
+    if len(ranks) % 2 != 0:
+        ranks = ranks[:-1]
+
+    pairs = []
+    for i in range(0, len(ranks), 2):
+        c_rank, s_rank = ranks[i], ranks[i + 1]
+        c_eid = host_pairs[c_rank]  # [local_eid, remote_eid]
+        s_eid = host_pairs[s_rank]
+        pairs.append(pair_result(
+            "intra_d2d", "intra", "npu",
+            client={"rank": c_rank, "target": f"NPU{c_rank}",
+                    "eid32": c_eid[1], "execute_eid": c_eid[1]},
+            server={"rank": s_rank, "target": f"NPU{s_rank}",
+                    "eid32": s_eid[1], "execute_eid": s_eid[1]},
+            link="auto", ok=True, reason="ready"))
+    return pairs
 
 
 # ── pair expansion ──────────────────────────────────────────────────────────

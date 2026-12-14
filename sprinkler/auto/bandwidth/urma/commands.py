@@ -54,10 +54,11 @@ class UrmaCommandBuilder:
         self.port_base = positive_int_or_default(getattr(args, "port_base", 52000), 52000, "-port-base")
         self.port_offset = int(getattr(args, "port_offset", 0) or 0)
         self.duration = positive_int_or_default(getattr(args, "duration", 30), 30, "-duration")
+        self.numactl_m = str(getattr(args, "numactl_m", "") or "").strip()
         self.port_planner = UrmaPortPlanner(self.port_base, self.port_offset)
 
     def listener(self, pair, port):
-        cmd = (f"urma_perftest {self.mode} "
+        cmd = (f"{self.numactl_prefix(pair, 'listener')}urma_perftest {self.mode} "
                f"-d {pair.get('server_udma')} "
                f"--port {int(port)} "
                f"--eid_idx {pair.get('server_eid_idx')} "
@@ -65,7 +66,7 @@ class UrmaCommandBuilder:
         return self.command_item("listener", pair.get("server_target", ""), pair, port, cmd)
 
     def client(self, pair, port):
-        cmd = (f"urma_perftest {self.mode} "
+        cmd = (f"{self.numactl_prefix(pair, 'client')}urma_perftest {self.mode} "
                f"-d {pair.get('client_udma')} "
                f"-S {role_eid(pair, 'server')} "
                f"--port {int(port)} "
@@ -73,6 +74,20 @@ class UrmaCommandBuilder:
                f"--bind_ip {role_eid(pair, 'client')} "
                f"{self.opts_for_pair(pair)}").strip()
         return self.command_item("client", pair.get("client_target", ""), pair, port, cmd)
+
+    def numactl_prefix(self, pair, role):
+        """device 侧进程的内存绑定前缀；host 侧保持默认。"""
+        if not self.numactl_m:
+            return ""
+        kind = str(pair.get("kind") or "").lower()
+        device_roles = {
+            "intra_h2d": ("listener",),
+            "intra_d2d": ("listener", "client"),
+            "xboard_d2d": ("listener", "client"),
+        }
+        if role in device_roles.get(kind, ()):
+            return f"numactl -m {shlex.quote(self.numactl_m)} "
+        return ""
 
     def plan_commands(self, pairs):
         return [item for index, pair in enumerate(pairs) for item in self.command_items(pair, index)]

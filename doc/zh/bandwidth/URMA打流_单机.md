@@ -148,6 +148,7 @@ sprinkler -urma-cmd -mode d2d -rank 0-7
 | `-urma-opts` | 见下 | 自定义 perftest 参数。**指定后整体替换默认值**（不是追加），请用引号包住 |
 | `-duration` | `30` | 每个阶段的测量时长（秒） |
 | `-port-offset` | `0` | 端口偏移；实际端口 = `52000 + kind 偏移 + pair 序号 + 偏移`。kind 偏移：h2d `0`、d2h `64`、d2d `128`、xboard `256` |
+| `-numactl-m` | 空 | 给 **device 侧**打流进程加 `numactl -m` 绑核，如 `32-39`，host 侧不绑 |
 
 默认带宽参数：
 
@@ -207,5 +208,6 @@ sprinkler -urma-cmd -mode d2d -rank 0-7
 - 默认 `-B` 为双向，全互联时流量和进程数为 O(N²)，卡数较多时可先缩小 `-rank` 或用 `-single`。
 - `-urma-opts` / `-uboe-opts` 是**替换**默认参数，不是追加；自定义时需自行保留 `--hugepage_size`、`--enable_ipv6` 等关键选项。
 - 端口从 52000 起（UBOE 默认 62600），多任务并行时用 `-port-offset`（UBOE 用 `-uboe-port`）错开。
+- `-numactl-m` 只对 device 侧进程绑核（`numactl -m`），host 侧不绑定。
 - 测量窗口结束后工具主动停止进程；停止命令之后产生的收尾日志仍保留在完整输出与 `streams/` 中用于排查，但不参与带宽统计与 PASS/FAIL 判定。
 - UBOE 打流在 device 侧执行，依赖卡上 `ethc0d1e[34]` 网卡与 bond ip；自动发现失败时用 `-bond-ip` 覆盖，或先执行 `-uboe-env-check` 定位。

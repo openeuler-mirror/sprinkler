@@ -113,37 +113,26 @@ sprinkler -uboe-env-check -rank 0-7
 
 ### 8. 物理端口打流
 
-按 NPU 的物理出框口逐端口测试带宽，而非使用 PG（Port Group）聚合端口。每个物理端口独立一条流，并发执行。
+按 NPU 的物理出框口逐端口测试带宽，而非使用 PG（Port Group）聚合端口。每个物理端口（macro）独立一条流，并发执行。需要 `-machine-type`、`-macros` 和 `-pair` 三个参数。
 
 ```bash
-# 测 NPU1 与 NPU2 之间所有物理端口（A5 机型为端口 1-8）
-sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -phy-port -machine-type a5_server
+# A5 机型：测 NPU1 与 NPU2 之间全部出框口（macro 1-8）
+sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -macros 1-8 -machine-type a5_server
 
-# 只测物理端口 1-4
-sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -phy-port 1-4 -machine-type a5_server
+# A5：只测 macro 1-4
+sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -macros 1-4 -machine-type a5_server
 
-# 只测物理端口 1 和 5
-sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -phy-port 1,5 -machine-type a5_server
+# A5：测 die 1 上的 macro 4
+sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -udie 1 -macros 4 -machine-type a5_server
 
-# 命令预览（不执行）：查看每个物理端口会生成的 server/client 命令
-sprinkler -urma-cmd -mode xd2d -pair 1-2 -phy-port -machine-type a5_server
+# A6 机型：测全部出框口（macro 0-7）
+sprinkler -urma-bandwidth -mode d2d -pair 1-2 -macros 0-7 -machine-type a6_server
 
-sprinkler -urma-cmd -mode d2d -pair 1-2 -phy-port -machine-type a6_server
-
-# 默认：所有 d0 端口
-sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -phy-port -machine-type a5_server
-
-# 机器端口索引（0-indexed）：M0=第一个端口，M7=最后一个
-sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -phy-port d0pM0,d0pM3 -machine-type a5_server
-
-# 精确 hex 值
-sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -phy-port d0p0x0004,d1p0x0044 -machine-type a5_server
-
-# 简写 hex（无 0x 前缀）
-sprinkler -urma-bandwidth -mode d2d -pair 1-2 -phy-port d0p04,d0p08 -machine-type a6_server
+# 命令预览（不执行）
+sprinkler -urma-cmd -mode xd2d -pair 1-2 -macros 1-8 -machine-type a5_server
 ```
 
-`-phy-port` 不带值表示全部端口；带值支持范围（`1-4`）或枚举（`1,3,5`）。需同时指定 `-machine-type` 以确定端口筛选规则。
+`-macros` 支持范围（`1-8`）和枚举（`1,3,5`）。转换公式：`eid_3rd = udie × 0x40 + macro × stride`（A5 stride=1，A6 stride=2）。
 
 ### 9. 预检与命令预览
 
@@ -173,8 +162,7 @@ sprinkler -urma-cmd -mode d2d -rank 0-7
 | `-same-plane` | 关 | 同平面位置配对（按 rootinfo 分组的相同 local_id） |
 | `-xboard-pair` | 空 | 显式跨板 client-server rank 对，如 `0-1,2-3` |
 | `-single` | 关 | 去掉默认的 `-B`，改为单向打流 |
-| `-phy-port` | 关 | 物理端口打流：不带值=全部端口，或范围如 `1-4`、`1,3,5`；需配合 `-machine-type` |
-| `-machine-type` | 空 | 机型：`a5_server`（xd2d）、`a6_server`（xd2d/d2d）；`-phy-port` 时必须指定 |
+| `-machine-type` | 空 | 机型：`a5_server`（xd2d）、`a6_server`（d2d）；启用物理端口打流，需配合 `-macros` 和 `-pair` |
 
 ### urma_perftest 参数
 

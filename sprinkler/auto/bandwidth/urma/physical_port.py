@@ -1,8 +1,8 @@
 """Physical-port EID discovery and pair expansion for per-port bandwidth testing.
 
 This module is the single source of truth for:
-  - machine-type → die / port whitelist / mode config
-  - parsing ``-phy-port`` value (dXpY / dXpMN / dXp0xHHHH / default)
+  - machine-type → die / port stride / mode config
+  - converting ``-udie`` + ``-macros`` to EID 3rd-group hex values
   - extracting physical port entries from urma_admin show output
   - expanding a base pair into N per-physical-port pairs
 
@@ -12,96 +12,74 @@ drive the actual traffic or command preview.
 
 import re
 
+from sprinkler.base.ranges import parse_range
+
 # ── machine-type configuration ──────────────────────────────────────────────
 #   die_offset    : hex offset per die (0x40); d1 base = 0x40, d2 base = 0x80.
-#   port_stride   : multiplier per machine port number; A5=1, A6=2.
-#   d0_ports      : default whitelist of EID 3rd-group values for die 0.
+#   port_stride   : multiplier per macro number; A5=1, A6=2.
+#   default_macros: suggested macro range for this machine type (shown in error).
 #   allowed_modes : bandwidth modes that support physical-port testing.
 #
-#   Formula: eid_3rd = die * die_offset + M * port_stride
-#     A5 d0pM1 = 0*0x40 + 1*1 = 0x0001    A5 d1pM4 = 1*0x40 + 4*1 = 0x0044
-#     A6 d0pM1 = 0*0x40 + 1*2 = 0x0002    A6 d1pM4 = 1*0x40 + 4*2 = 0x0048
+#   Formula: eid_3rd = udie * die_offset + macro * port_stride
+#     A5 udie=0 macro=1 → 0*0x40 + 1*1 = 0x0001
+#     A5 udie=1 macro=4 → 1*0x40 + 4*1 = 0x0044
+#     A6 udie=0 macro=1 → 0*0x40 + 1*2 = 0x0002
+#     A6 udie=1 macro=4 → 1*0x40 + 4*2 = 0x0048
 
 MACHINE_CONFIGS = {
     "a5_server": {
         "die_offset": 0x40,
         "port_stride": 1,
-        "d0_ports": [0x0001, 0x0002, 0x0003, 0x0004,
-                     0x0005, 0x0006, 0x0007, 0x0008],
+        "default_macros": "1-8",
         "allowed_modes": {"xd2d"},
     },
     "a6_server": {
         "die_offset": 0x40,
         "port_stride": 2,
-        "d0_ports": [0x0000, 0x0002, 0x0004, 0x0006,
-                     0x0008, 0x000A, 0x000C, 0x000E],
+        "default_macros": "0-7",
         "allowed_modes": {"d2d"},
     },
 }
 
+#: Default value of ``-macros`` from the prbs argument group.
+_PRBS_MACROS_DEFAULT = "0-7"
+
 # ── UDMA die extraction ─────────────────────────────────────────────────────
-#   UDMA names follow ``u{bm,dm}ac{chip}d{die}e{endpoint}``
-#   e.g. ``ubmac0d0e3`` → die 0, ``udmac0d1e5`` → die 1.
 
 _UDMA_DIE_RE = re.compile(r"d(\d+)e", re.IGNORECASE)
 
 
 def _extract_die(udma):
-    """Return die number from a UDMA device name, or ``None``."""
+    """Return die number from a UDMA device name, or ``None``.
+
+    ``"ubmac0d0e3"`` → 0, ``"udmac0d1e5"`` → 1.
+    """
     m = _UDMA_DIE_RE.search(str(udma or ""))
     return int(m.group(1)) if m else None
 
 
-# ── port-spec parsing ───────────────────────────────────────────────────────
-#   Spec format (comma-separated):
-#     d0pM2        machine port number → die*0x40 + M*stride
-#     d1p0x003F    exact hex with 0x prefix
-#     d0p3f        exact hex without prefix
-#   Special value "all" → default d0 whitelist.
+# ── macro → EID conversion ──────────────────────────────────────────────────
 
-_PORT_SPEC_RE = re.compile(
-    r"d(\d+)p(0x[0-9a-fA-F]+|[mM]\d+|[0-9a-fA-F]+)", re.IGNORECASE)
+def macros_to_port_specs(udie, macros_text, machine_type):
+    """Convert ``-udie`` + ``-macros`` to a list of ``(die, eid_3rd_group_int)``.
 
+    Parameters
+    ----------
+    udie : int
+        Die index (0 or 1).
+    macros_text : str
+        Macro range spec, e.g. ``"1-8"`` or ``"0,2,4"``.
+    machine_type : str
+        Key into ``MACHINE_CONFIGS``.
 
-def parse_phy_port_value(spec_text, machine_type):
-    """Parse ``-phy-port`` value into a list of ``(die, eid_3rd_group_int)`` tuples.
-
-    *spec_text* = ``"all"`` or ``None`` → default d0 whitelist.
-    Otherwise comma-separated ``dXpY`` tokens.
+    Returns
+    -------
+    list[tuple[int, int]]
+        Each element is ``(die, eid_3rd_group_hex_value)``.
     """
-    cfg = MACHINE_CONFIGS.get(machine_type)
-    if cfg is None:
-        raise ValueError(f"unsupported machine_type: {machine_type!r}")
-
-    if not spec_text or spec_text.lower() == "all":
-        return [(0, port) for port in cfg["d0_ports"]]
-
-    results = []
-    for token in spec_text.split(","):
-        token = token.strip()
-        if not token:
-            continue
-        m = _PORT_SPEC_RE.fullmatch(token)
-        if not m:
-            raise ValueError(
-                f"invalid port spec: {token!r}; "
-                f"expected dXpMN / dXp0xHHHH / dXpHH  (e.g. d0pM0, d1p0x0044, d0p3f)")
-        die = int(m.group(1))
-        port_text = m.group(2)
-
-        if port_text[0].lower() == "m":
-            m_val = int(port_text[1:])
-            eid_3rd = die * cfg["die_offset"] + m_val * cfg["port_stride"]
-        elif port_text.lower().startswith("0x"):
-            eid_3rd = int(port_text, 16)
-        else:
-            eid_3rd = int(port_text, 16)
-
-        results.append((die, eid_3rd))
-
-    if not results:
-        raise ValueError("empty -phy-port spec")
-    return results
+    cfg = MACHINE_CONFIGS[machine_type]
+    macros = parse_range(macros_text)
+    return [(udie, udie * cfg["die_offset"] + m * cfg["port_stride"]) for m in macros]
 
 
 # ── show-table extraction ───────────────────────────────────────────────────
@@ -161,27 +139,39 @@ def _eid_port_number(eid32):
 
 # ── argument validation ─────────────────────────────────────────────────────
 
+def _has_explicit_macros(args):
+    """Return True when the user passed ``-macros`` explicitly (not the prbs default)."""
+    value = str(getattr(args, "macros", "") or "").strip()
+    return value != "" and value != _PRBS_MACROS_DEFAULT
+
+
 def validate_phy_port_args(args):
-    """Raise ``ValueError`` when ``-phy_port`` / ``-machine_type`` / ``-mode``
+    """Raise ``ValueError`` when ``-machine-type`` / ``-macros`` / ``-mode``
     constraints are violated.  Called early in the execution path."""
     machine_type = getattr(args, "machine_type", None)
     if not machine_type:
-        raise ValueError("-phy_port requires -machine_type (a5_server / a6_server)")
+        raise ValueError("-machine-type is required for physical-port testing")
 
     cfg = MACHINE_CONFIGS.get(machine_type)
     if cfg is None:
-        raise ValueError(f"unsupported -machine_type: {machine_type!r}")
+        raise ValueError(f"unsupported -machine-type: {machine_type!r}")
+
+    if not _has_explicit_macros(args):
+        raise ValueError(
+            f"-machine-type {machine_type} requires explicit -macros; "
+            f"outgoing-port macros: a5_server={MACHINE_CONFIGS['a5_server']['default_macros']}, "
+            f"a6_server={MACHINE_CONFIGS['a6_server']['default_macros']}")
 
     modes = getattr(args, "bandwidth_modes", None) or []
     mode = modes[0] if modes else str(getattr(args, "mode", "") or "").strip().lower()
     if mode and mode not in cfg["allowed_modes"]:
         raise ValueError(
-            f"-phy_port on {machine_type} only supports modes "
+            f"-machine-type {machine_type} only supports modes "
             f"{sorted(cfg['allowed_modes'])}, got '{mode}'")
 
     pair_spec = str(getattr(args, "pair_spec", "") or "").strip()
     if not pair_spec:
-        raise ValueError("-phy_port requires -pair (e.g. -pair 1-2)")
+        raise ValueError("-machine-type requires -pair (e.g. -pair 1-2)")
 
 
 # ── pair expansion ──────────────────────────────────────────────────────────
@@ -189,7 +179,7 @@ def validate_phy_port_args(args):
 def resolve_physical_port_pairs(base_pairs, resolver, args):
     """Expand base pairs into per-physical-port pairs.
 
-    1. Parse ``-phy-port`` value into target ``(die, eid_3rd)`` specs.
+    1. Convert ``-udie`` + ``-macros`` to target ``(die, eid_3rd)`` specs.
     2. For each base pair, fetch (or reuse cached) ``urma_admin show`` via
        *resolver* and extract all die-matching rows.
     3. For each target spec, match against the extracted port map on both
@@ -197,8 +187,9 @@ def resolve_physical_port_pairs(base_pairs, resolver, args):
        (appears as a FAIL result).
     """
     machine_type = getattr(args, "machine_type", None)
-    phy_port_spec = str(getattr(args, "phy_port", "all") or "all").strip()
-    target_specs = parse_phy_port_value(phy_port_spec, machine_type)
+    udie = int(getattr(args, "udie", 0) or 0)
+    macros_text = str(getattr(args, "macros", "") or "").strip()
+    target_specs = macros_to_port_specs(udie, macros_text, machine_type)
     port_map = PhysicalPortMap(machine_type)
 
     expanded = []

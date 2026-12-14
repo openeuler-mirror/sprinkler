@@ -35,7 +35,7 @@ class UrmaCommandAction:
 
     def run(self):
         modes = args_mode_list(self.args)
-        if getattr(self.args, "phy_port", None) is not None:
+        if getattr(self.args, "machine_type", None) is not None:
             commands, ranks, pairs = self.run_physical_port()
         elif modes and modes[0] in UBOE_MODES:
             if modes[0] == UBOE_XBOARD_MODE:

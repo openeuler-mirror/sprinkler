@@ -115,10 +115,10 @@ def run_urma_bandwidth(args, run_log):
     if has_intra_pair and has_xboard_pair:
         return run_mixed_bandwidth(args, run_log)
     mode_values = getattr(args, "bandwidth_modes", [None])
-    has_phy_port = getattr(args, "phy_port", None) is not None
+    has_machine_type = getattr(args, "machine_type", None) is not None
     if (mode_values[0] in XBOARD_MODES
-            or (mode_values == ["d2d"] and (has_xboard_pair or has_phy_port))):
-        if has_phy_port:
+            or (mode_values == ["d2d"] and (has_xboard_pair or has_machine_type))):
+        if has_machine_type:
             return run_physical_port_bandwidth(args, run_log)
         return run_local_xboard_bandwidth(args, run_log)
     ping_args = SimpleNamespace(**{**vars(args), "mode": "h2d"})
@@ -278,7 +278,7 @@ def run_physical_port_bandwidth(args, run_log):
     resolver = UrmaShowResolver(executor)
     expanded = resolve_physical_port_pairs(base_pairs, resolver, args)
     run_log.info(f"phy_port expanded_pairs={len(expanded)} "
-                 f"phy_port_spec={getattr(args, 'phy_port', 'all')}")
+                 f"udie={getattr(args, 'udie', 0)} macros={getattr(args, 'macros', '')}")
 
     runner = UrmaTrafficRunner(args=phase_args, run_log=run_log, show_resolver=resolver)
     traffic_results = runner.run(expanded) if expanded else []

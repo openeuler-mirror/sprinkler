@@ -256,7 +256,8 @@ def run_physical_port_bandwidth(args, run_log):
     from its already-cached ``urma_admin show`` output.
     """
     from sprinkler.auto.bandwidth.urma.physical_port import (
-        validate_phy_port_args, resolve_physical_port_pairs, auto_discover_pairs)
+        validate_phy_port_args, resolve_physical_port_pairs,
+        auto_discover_pairs, macros_to_port_specs)
     from sprinkler.auto.bandwidth.urma.executor import UrmaCommandExecutor
     from sprinkler.auto.bandwidth.urma.show_resolver import UrmaShowResolver
 
@@ -274,8 +275,15 @@ def run_physical_port_bandwidth(args, run_log):
         ranks = sorted({p.get("client_rank") for p in base_pairs}
                        | {p.get("server_rank") for p in base_pairs})
         skipped = 0
+
+    udie = int(getattr(args, "udie", 0) or 0)
+    macros_text = str(getattr(args, "macros", "") or "").strip()
+    machine_type = getattr(args, "machine_type", None)
+    all_specs = macros_to_port_specs(udie, macros_text, machine_type)
+
     run_log.info(f"phy_port phase={mode} base_pairs={len(base_pairs)} "
-                 f"ranks={ranks} skipped={skipped} auto_pair={not bool(pair_spec)}")
+                 f"ranks={ranks} skipped={skipped} auto_pair={not bool(pair_spec)} "
+                 f"rounds={len(all_specs)}")
 
     if not base_pairs:
         run_log.info("phy_port: no executable base pairs")
@@ -283,14 +291,19 @@ def run_physical_port_bandwidth(args, run_log):
 
     executor = UrmaCommandExecutor(args=phase_args)
     resolver = UrmaShowResolver(executor)
-    expanded = resolve_physical_port_pairs(base_pairs, resolver, args)
-    run_log.info(f"phy_port expanded_pairs={len(expanded)} "
-                 f"udie={getattr(args, 'udie', 0)} macros={getattr(args, 'macros', '')}")
-
     runner = UrmaTrafficRunner(args=phase_args, run_log=run_log, show_resolver=resolver)
-    traffic_results = runner.run(expanded) if expanded else []
-    tag_results(traffic_results, bandwidth_phase=mode, pair_source="physical_port")
-    return traffic_results
+
+    all_results = []
+    for round_idx, spec in enumerate(all_specs):
+        round_pairs = resolve_physical_port_pairs(
+            base_pairs, resolver, args, target_specs=[spec])
+        run_log.info(f"phy_port round={round_idx + 1}/{len(all_specs)} "
+                     f"port=0x{spec[1]:04x} (d{spec[0]}) pairs={len(round_pairs)}")
+        round_results = runner.run(round_pairs) if round_pairs else []
+        all_results.extend(round_results)
+
+    tag_results(all_results, bandwidth_phase=mode, pair_source="physical_port")
+    return all_results
 
 
 def check_cpu_hugepages(run_log):

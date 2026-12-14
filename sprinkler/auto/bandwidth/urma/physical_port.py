@@ -215,20 +215,28 @@ def auto_discover_pairs():
 
 # ── pair expansion ──────────────────────────────────────────────────────────
 
-def resolve_physical_port_pairs(base_pairs, resolver, args):
+def resolve_physical_port_pairs(base_pairs, resolver, args, target_specs=None):
     """Expand base pairs into per-physical-port pairs.
 
-    1. Convert ``-udie`` + ``-macros`` to target ``(die, eid_3rd)`` specs.
+    1. Convert ``-udie`` + ``-macros`` to target ``(die, eid_3rd)`` specs
+       (or use *target_specs* if provided).
     2. For each base pair, fetch (or reuse cached) ``urma_admin show`` via
        *resolver* and extract all die-matching rows.
     3. For each target spec, match against the extracted port map on both
        client and server.  Matched → create pair; unmatched → warn-and-skip
        (appears as a FAIL result).
+
+    Parameters
+    ----------
+    target_specs : list[tuple[int, int]] | None
+        If given, overrides the specs derived from ``args.udie`` / ``args.macros``.
+        Useful for round-by-round sequential execution.
     """
     machine_type = getattr(args, "machine_type", None)
-    udie = int(getattr(args, "udie", 0) or 0)
-    macros_text = str(getattr(args, "macros", "") or "").strip()
-    target_specs = macros_to_port_specs(udie, macros_text, machine_type)
+    if target_specs is None:
+        udie = int(getattr(args, "udie", 0) or 0)
+        macros_text = str(getattr(args, "macros", "") or "").strip()
+        target_specs = macros_to_port_specs(udie, macros_text, machine_type)
     port_map = PhysicalPortMap(machine_type)
 
     expanded = []

@@ -141,6 +141,7 @@ sprinkler -urma-cmd -mode ubg -ip 10.0.0.2
 | `-urma-opts` | — | 整体替换默认 perftest 参数；`ubg` 默认会去掉 `--ctp` |
 | `-duration` | `30` | 每个阶段的测量时长（秒） |
 | `-port-offset` | `0` | URMA 端口偏移；端口 = `52000 + kind 偏移 + pair 序号 + 偏移`，xboard kind 偏移为 `256` |
+| `-numactl-m` | 空 | 给 **device 侧**打流进程加 `numactl -m` 绑核，host 侧不绑 |
 | `-single` | 关 | 去掉默认 `-B`，改为单向；只有 client（对端）侧打印带宽结果 |
 | `-bond-ip` / `-uboe-port` / `-uboe-opts` | — | `uboe-xboard` 的 UBOE IP 覆盖、端口（默认 `62600`）与 perftest 参数 |
 

@@ -66,7 +66,6 @@ class ArgumentGroups:
     @staticmethod
     def add_verify(parser):
         group = parser.add_argument_group(title='System Verification')
-        group.add_argument("-N", "--network", action='store_true', help="Verify Network Configuration")
         group.add_argument("-A", "--all", action='store_true', help="Verify All Configuration")
 
     @staticmethod
@@ -75,8 +74,6 @@ class ArgumentGroups:
         group.add_argument("-P", "--plog", action='store_true', help="Open Plog Func")
         group.add_argument("-error", "--plog_error", action='store_true', help="Find ERROR In Plog")
         group.add_argument("-PA", "--plog_error-analysis", action='store_true', help="Analysis ERROR In Plog")
-        group.add_argument("-log_save", "-log-save", action='store_true', help="Save logs")
-        group.add_argument("-log_clean", "-log-clean", action='store_true', help="Clean pod logs")
         group.add_argument("-plevel", "--plog_level", type=int, choices=[1, 2, 3], default=1,
                            help="plog search level: 1-plog, 2-debug, 3-log (default: 1)")
         group.add_argument("-n", "--number", type=int, default=15, help="ERROR numbers (default: 15)")
@@ -119,16 +116,11 @@ class ArgumentGroups:
     @staticmethod
     def add_device_ops(parser):
         group = parser.add_argument_group(title='Device Operations')
-        group.add_argument("-npu-smi", "-npu_smi", action='store_true', help="quick npu smi memory watch")
-        group.add_argument("-check-eth", "-check_eth", action='store_true', help="Check ethernet")
         group.add_argument("-cluster-eth", "-cluster-eth", action='store_true', help="Cluster ethernet check")
         group.add_argument("-execute-npu", "-execute_npu", type=str, nargs="?", const="", default=None,
                            help="Execute command set on Npu (no path: ask interactively)")
-        group.add_argument("-check-chip-delay", "-check_chip_delay", action='store_true', help="Query chip latency on each device")
         group.add_argument("-device-online", "-device_online", action='store_true', help="Check device online")
         group.add_argument("-check-firewall", "-check_firewall", action='store_true', help="Check firewalld/iptables, prompt to stop if active")
-        group.add_argument("-reinsert-ipourma-ko", "-reinsert_ipourma_ko", action='store_true',
-                           help="Reinsert the ipourma.ko on all devices")
         group.add_argument("-npu-check-resource", "-npu_check_resource", action='store_true',
                            help='check npu-smi info.')
         group.add_argument("-npu-kill", "-npu_kill", action='store_true',
@@ -137,7 +129,6 @@ class ArgumentGroups:
     @staticmethod
     def add_urma(parser):
         group = parser.add_argument_group(title='URMA Operations')
-        group.add_argument("-urma-fix", "-urma_fix", action='store_true', help="Generate register devmem write command")
         group.add_argument("-urma-bandwidth", dest="urma_bandwidth", nargs="*", default=None,
                            help="run URMA bandwidth traffic (h2d/d2h/d2d/xd2d/ubg/uboe)")
         group.add_argument("-cluster-bw", dest="cluster_bw", nargs="*", default=None,
@@ -246,12 +237,7 @@ class ArgumentGroups:
     @staticmethod
     def add_utils(parser):
         group = parser.add_argument_group(title='Utilities')
-        group.add_argument("-fix-ranktable", "-fix_ranktable", action='store_true',
-                           help="Fix ranktable for logic_devid <-> udevid")
         group.add_argument("-mpirun-bw", "-mpirun_bw", action='store_true', help="Check mpirun bandwidth test")
-        group.add_argument("-update-code", "-update_code", action='store_true', help="Update sprinkler code")
-        group.add_argument("-host-ip", "-host_ip", type=str, help="Host IP for update code")
-        group.add_argument("-proxy-ip", "-proxy_ip", type=str, help="Proxy IP for update code")
 
     @staticmethod
     def add_runtime(parser):

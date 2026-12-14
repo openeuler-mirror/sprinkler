@@ -249,7 +249,7 @@ class LogCollector:
         if self._want("npu_os") or self._want("npu_bmc"):
             npu_pairs = self._npu_pairs()
 
-        # Same order as pod_collect_logs.sh: CPU -> no-pass -> NPU -> PLOG
+        # Collection order: CPU -> no-pass -> NPU -> PLOG
         # -> msnpureport -> UB, each gated by -log-type.
         if self._want("cpu_os"):
             self._collect_local_cpu(result)

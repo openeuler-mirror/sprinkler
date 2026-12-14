@@ -72,52 +72,8 @@ def plog_error_analysis(args):
     main_fault_matcher(log_path, FAULT_CSV, NO_ANCHOR_SCAN_CONTEXT)
     print("[Info][End] Finish analysis ERROR in plog.")
 
-def log_save_local():
-    command = ['bash', str(package_path() / "plog" / "pod_collect_logs.sh")]
-    process = subprocess.Popen(command,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,
-                            text=True,
-                            bufsize=1)
-    for line in process.stdout:
-        print(line, end='')
-    process.wait()
-
-def log_clean_local():
-    command = ['bash', str(package_path() / "plog" / "pod_clean_logs.sh")]
-    process = subprocess.Popen(command,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,
-                            text=True,
-                            bufsize=1)
-    for line in process.stdout:
-        print(line, end='')
-    process.wait()
-
 def check_log_config():
     command = ['bash', str(package_path() / "plog" / "check_log.sh")]
-    process = subprocess.Popen(command,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,
-                            text=True,
-                            bufsize=1)
-    for line in process.stdout:
-        print(line, end='')
-    process.wait()
-
-def reinsert_ipourma_ko():
-    command = ['bash', str(package_path() / "plog" / "reinsert_ipourma_ko.sh")]
-    process = subprocess.Popen(command,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,
-                            text=True,
-                            bufsize=1)
-    for line in process.stdout:
-        print(line, end='')
-    process.wait()
-
-def check_chip_delay():
-    command = ['bash', str(package_path() / "plog" / "check_chip_delay.sh")]
     process = subprocess.Popen(command,
                             stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT,
@@ -182,16 +138,8 @@ def plog_exec():
         plog_error_print(args)
     if args.plog_error_analysis:
         plog_error_analysis(args)
-    if args.log_save:
-        log_save_local()
-    if args.log_clean:
-        log_clean_local()
     if args.check_log:
         check_log_config()
-    if args.reinsert_ipourma_ko:
-        reinsert_ipourma_ko()
-    if args.check_chip_delay:
-        check_chip_delay()
     if getattr(args, "collect_logs", False):
         collect_logs_entry()
     run_from_args(args)

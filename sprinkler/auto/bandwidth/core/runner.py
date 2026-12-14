@@ -297,8 +297,8 @@ def run_physical_port_bandwidth(args, run_log):
     for round_idx, spec in enumerate(all_specs):
         round_pairs = resolve_physical_port_pairs(
             base_pairs, resolver, args, target_specs=[spec])
-        run_log.info(f"phy_port round={round_idx + 1}/{len(all_specs)} "
-                     f"port=0x{spec[1]:04x} (d{spec[0]}) pairs={len(round_pairs)}")
+        run_log.info(f"######## phy_port round={round_idx + 1}/{len(all_specs)} "
+                     f"port=0x{spec[1]:04x} (d{spec[0]}) pairs={len(round_pairs)} ########")
         round_results = runner.run(round_pairs) if round_pairs else []
         all_results.extend(round_results)
 

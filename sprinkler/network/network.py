@@ -38,41 +38,8 @@ def fix_ranktable():
     process.wait()
 
 
-def full_lane():
-    command = ['bash', os.path.dirname(_RUN_PATH)+ '/sprinkler/network/lane.sh']
-    process = subprocess.Popen(command,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,
-                            text=True,
-                            bufsize=1)
-    for line in process.stdout:
-        print(line, end='')
-    process.wait()
-
-def sfu_no_pass():
-    command = ['bash', os.path.dirname(_RUN_PATH)+ '/sprinkler/network/sfu-no-pass.sh']
-    process = subprocess.Popen(command,
-                               stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT,
-                               text=True,
-                               bufsize=1)
-    for line in process.stdout:
-        print(line, end='')
-    process.wait()
-
 def npu_watch():
     command = ['bash', os.path.dirname(_RUN_PATH)+ '/sprinkler/network/npu_memory_watch.sh']
-    process = subprocess.Popen(command,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,
-                            text=True,
-                            bufsize=1)
-    for line in process.stdout:
-        print(line, end='')
-    process.wait()
-
-def root_get():
-    command = ['bash', os.path.dirname(_RUN_PATH)+ '/sprinkler/network/get_root.sh']
     process = subprocess.Popen(command,
                             stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT,
@@ -100,14 +67,8 @@ def network_exec():
     run_from_args(args)
     if args.fix_ranktable:
         fix_ranktable()
-    if args.full_lane:
-        full_lane()
-    if args.sfu_no_pass:
-        sfu_no_pass()
     if args.npu_smi:
         npu_watch()
-    if args.get_root:
-        root_get()
     if args.urma_fix:
         urma_fix()
     if args.execute_npu is not None:

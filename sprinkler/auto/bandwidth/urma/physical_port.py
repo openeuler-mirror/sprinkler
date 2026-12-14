@@ -13,20 +13,26 @@ drive the actual traffic or command preview.
 import re
 
 # ── machine-type configuration ──────────────────────────────────────────────
-#   die_offset    : hex offset per die; d1 port = d0 port + die_offset.
-#   d0_ports      : ordered list of valid EID 3rd-group hex values for die 0.
-#                   Index N corresponds to machine port MN (0-indexed).
+#   die_offset    : hex offset per die (0x40); d1 base = 0x40, d2 base = 0x80.
+#   port_stride   : multiplier per machine port number; A5=1, A6=2.
+#   d0_ports      : default whitelist of EID 3rd-group values for die 0.
 #   allowed_modes : bandwidth modes that support physical-port testing.
+#
+#   Formula: eid_3rd = die * die_offset + M * port_stride
+#     A5 d0pM1 = 0*0x40 + 1*1 = 0x0001    A5 d1pM4 = 1*0x40 + 4*1 = 0x0044
+#     A6 d0pM1 = 0*0x40 + 1*2 = 0x0002    A6 d1pM4 = 1*0x40 + 4*2 = 0x0048
 
 MACHINE_CONFIGS = {
     "a5_server": {
         "die_offset": 0x40,
+        "port_stride": 1,
         "d0_ports": [0x0001, 0x0002, 0x0003, 0x0004,
                      0x0005, 0x0006, 0x0007, 0x0008],
         "allowed_modes": {"xd2d"},
     },
     "a6_server": {
         "die_offset": 0x40,
+        "port_stride": 2,
         "d0_ports": [0x0000, 0x0002, 0x0004, 0x0006,
                      0x0008, 0x000A, 0x000C, 0x000E],
         "allowed_modes": {"d2d"},
@@ -48,7 +54,7 @@ def _extract_die(udma):
 
 # ── port-spec parsing ───────────────────────────────────────────────────────
 #   Spec format (comma-separated):
-#     d0pM2        machine port index (0-indexed), resolved per machine_type
+#     d0pM2        machine port number → die*0x40 + M*stride
 #     d1p0x003F    exact hex with 0x prefix
 #     d0p3f        exact hex without prefix
 #   Special value "all" → default d0 whitelist.
@@ -84,12 +90,8 @@ def parse_phy_port_value(spec_text, machine_type):
         port_text = m.group(2)
 
         if port_text[0].lower() == "m":
-            idx = int(port_text[1:])
-            if idx < 0 or idx >= len(cfg["d0_ports"]):
-                raise ValueError(
-                    f"machine port M{idx} out of range "
-                    f"(M0-M{len(cfg['d0_ports']) - 1}) for {machine_type}")
-            eid_3rd = cfg["d0_ports"][idx] + die * cfg["die_offset"]
+            m_val = int(port_text[1:])
+            eid_3rd = die * cfg["die_offset"] + m_val * cfg["port_stride"]
         elif port_text.lower().startswith("0x"):
             eid_3rd = int(port_text, 16)
         else:

@@ -13,6 +13,7 @@ drive the actual traffic or command preview.
 import re
 
 from sprinkler.auto.bandwidth.common.pairs import pair_result
+from sprinkler.auto.bandwidth.common.route_conf import RouteConf
 from sprinkler.base.ranges import parse_range
 
 # ── machine-type configuration ──────────────────────────────────────────────
@@ -200,14 +201,14 @@ def auto_discover_pairs():
     pairs = []
     for i in range(0, len(ranks), 2):
         c_rank, s_rank = ranks[i], ranks[i + 1]
-        c_eid = host_pairs[c_rank]  # [local_eid, remote_eid]
-        s_eid = host_pairs[s_rank]
+        c_eid = RouteConf.format_eid32(host_pairs[c_rank][1])
+        s_eid = RouteConf.format_eid32(host_pairs[s_rank][1])
         pairs.append(pair_result(
             "intra_d2d", "intra", "npu",
             client={"rank": c_rank, "target": f"NPU{c_rank}",
-                    "eid32": c_eid[1], "execute_eid": c_eid[1]},
+                    "eid32": c_eid, "execute_eid": c_eid},
             server={"rank": s_rank, "target": f"NPU{s_rank}",
-                    "eid32": s_eid[1], "execute_eid": s_eid[1]},
+                    "eid32": s_eid, "execute_eid": s_eid},
             link="auto", ok=True, reason="ready"))
     return pairs
 

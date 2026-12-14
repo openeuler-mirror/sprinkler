@@ -1,10 +1,8 @@
 import os
-import sys
-import subprocess
 import datetime
 
 from sprinkler.arguments import get_args
-from sprinkler.utils.utils import _RUN_PATH, package_path
+from sprinkler.utils.utils import _RUN_PATH
 from sprinkler.auto.bandwidth.svm_bandwidth import svm_bandwidth
 
 
@@ -23,21 +21,6 @@ def config_hugepage(args):
     from sprinkler.auto.health.config_hugepage import config_hugepage_check
     return config_hugepage_check(args)
 
-def check_eth():
-    roads = str(package_path() / "auto" / "health" / "check_eth.sh")
-
-    command = ['bash', roads]
-    process = subprocess.Popen(command,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                        encoding='utf-8',
-                        errors='replace',
-                        bufsize=1)
-    for line in process.stdout:
-        print(line, end='')
-    process.wait()
-    
 def npu_set_device(args):
     """NPU设备设置 - Python实现"""
     from sprinkler.auto.health.npu_set_device import npu_set_device_check
@@ -79,36 +62,7 @@ def pta_cluster(args):
 def sync_time(args):
     from sprinkler.auto.base.rtc_sync import rtc_sync
     rtc_sync(args)
-    
 
-def update_code(args):
-    # 检查是否使用了 -update-code 但没有提供必要的 IP 参数
-    if args.update_code and (not args.host_ip or not args.proxy_ip):
-        print("ERROR: 使用 -update-code 时必须同时提供 --host-ip 和 --proxy-ip 参数")
-        sys.exit(1)
-        
-    host_ip = ""
-    if hasattr(args, 'host_ip'):
-        host_ip = args.host_ip
-
-    proxy_ip = ""
-    if hasattr(args, 'proxy_ip'):
-        proxy_ip = args.proxy_ip
-        
-    command = [
-        'bash', 
-        str(package_path() / "utils" / "update_code.sh"),
-        '--host-ip', host_ip,
-        '--proxy-ip', proxy_ip
-    ]
-    process = subprocess.Popen(command,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,
-                            text=True,
-                            bufsize=1)
-    for line in process.stdout:
-        print(line, end='')
-    process.wait()
 
 # cpu1213/npu1213/sfu1260通用检查
 # 框内 d-u-d 链路查询
@@ -150,8 +104,6 @@ def auto_exec():
     if args.cpu_perf_query:
         from sprinkler.auto.base.cpu_perf_query import execute
         rc = execute(args) or rc
-    if args.check_eth:
-        check_eth()
     if args.cluster_eth:
         cluster_eth(args)
     if args.npu_set_device:
@@ -173,8 +125,6 @@ def auto_exec():
         args.mode = "h2d"
         from sprinkler.auto.bandwidth.planning.eid_pairs import get_eid_pairs
         get_eid_pairs(args)
-    if args.update_code:
-        update_code(args)
     if args.cluster_mpi:
         cluster_mpi(args)
     if (args.sfu_check or args.npu_check or args.cpu_check

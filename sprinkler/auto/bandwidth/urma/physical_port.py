@@ -142,9 +142,19 @@ def _eid_port_number(eid32):
 # ── argument validation ─────────────────────────────────────────────────────
 
 def _has_explicit_macros(args):
-    """Return True when the user passed ``-macros`` explicitly (not the prbs default)."""
+    """Return True when the user passed ``-macros`` explicitly (not the prbs default).
+
+    For a5_server the prbs default ``"0-7"`` is NOT a valid outgoing-port range
+    (should be ``"1-8"``), so it counts as "not explicit".
+    For a6_server ``"0-7"`` IS the correct outgoing-port range, so it is explicit.
+    """
     value = str(getattr(args, "macros", "") or "").strip()
-    return value != "" and value != _PRBS_MACROS_DEFAULT
+    if not value:
+        return False
+    machine_type = getattr(args, "machine_type", None)
+    if machine_type == "a5_server" and value == _PRBS_MACROS_DEFAULT:
+        return False
+    return True
 
 
 def validate_phy_port_args(args):

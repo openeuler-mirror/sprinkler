@@ -110,16 +110,18 @@ def run_urma_bandwidth(args, run_log):
         if getattr(args, "bandwidth_modes", [None])[0] == UBOE_XBOARD_MODE:
             return run_uboe_xboard_bandwidth(args, run_log)
         return run_uboe_bandwidth(args, run_log)
+    has_machine_type = getattr(args, "machine_type", None) is not None
+    if has_machine_type:
+        from sprinkler.auto.bandwidth.urma.physical_port import validate_phy_port_args
+        validate_phy_port_args(args)
+        return run_physical_port_bandwidth(args, run_log)
     has_intra_pair = bool(getattr(args, "pair_spec", ""))
     has_xboard_pair = bool(getattr(args, "xboard_pair_spec", ""))
     if has_intra_pair and has_xboard_pair:
         return run_mixed_bandwidth(args, run_log)
     mode_values = getattr(args, "bandwidth_modes", [None])
-    has_machine_type = getattr(args, "machine_type", None) is not None
     if (mode_values[0] in XBOARD_MODES
-            or (mode_values == ["d2d"] and (has_xboard_pair or has_machine_type))):
-        if has_machine_type:
-            return run_physical_port_bandwidth(args, run_log)
+            or (mode_values == ["d2d"] and has_xboard_pair)):
         return run_local_xboard_bandwidth(args, run_log)
     ping_args = SimpleNamespace(**{**vars(args), "mode": "h2d"})
     ping_args.rank = ping_rank_spec(args)
@@ -256,12 +258,10 @@ def run_physical_port_bandwidth(args, run_log):
     from its already-cached ``urma_admin show`` output.
     """
     from sprinkler.auto.bandwidth.urma.physical_port import (
-        validate_phy_port_args, resolve_physical_port_pairs,
+        resolve_physical_port_pairs,
         auto_discover_pairs, macros_to_port_specs, phy_port_bw_threshold)
     from sprinkler.auto.bandwidth.urma.executor import UrmaCommandExecutor
     from sprinkler.auto.bandwidth.urma.show_resolver import UrmaShowResolver
-
-    validate_phy_port_args(args)
 
     mode = getattr(args, "bandwidth_modes", ["xd2d"])[0]
     phase_args = SimpleNamespace(**{**vars(args), "mode": mode})

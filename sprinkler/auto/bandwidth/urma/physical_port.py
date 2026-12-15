@@ -11,6 +11,7 @@ drive the actual traffic or command preview.
 """
 
 import re
+import sys
 
 from sprinkler.auto.bandwidth.common.pairs import pair_result
 from sprinkler.auto.bandwidth.common.route_conf import RouteConf
@@ -155,20 +156,10 @@ def _eid_port_number(eid32):
 
 # ── argument validation ─────────────────────────────────────────────────────
 
-def _has_explicit_macros(args):
-    """Return True when the user passed ``-macros`` explicitly (not the prbs default).
-
-    For a5_server the prbs default ``"0-7"`` is NOT a valid outgoing-port range
-    (should be ``"1-8"``), so it counts as "not explicit".
-    For a6_server ``"0-7"`` IS the correct outgoing-port range, so it is explicit.
-    """
-    value = str(getattr(args, "macros", "") or "").strip()
-    if not value:
-        return False
-    machine_type = getattr(args, "machine_type", None)
-    if machine_type == "a5_server" and value == _PRBS_MACROS_DEFAULT:
-        return False
-    return True
+def _has_explicit_macros():
+    """Return True when ``-macros`` was explicitly passed on the CLI."""
+    return any(arg.startswith("-macros") or arg.startswith("--macros")
+               for arg in sys.argv[1:])
 
 
 def validate_phy_port_args(args):
@@ -182,11 +173,11 @@ def validate_phy_port_args(args):
     if cfg is None:
         raise ValueError(f"unsupported -machine-type: {machine_type!r}")
 
-    if not _has_explicit_macros(args):
+    if not _has_explicit_macros():
         raise ValueError(
             f"-machine-type {machine_type} requires explicit -macros; "
-            f"outgoing-port macros: a5_server={MACHINE_CONFIGS['a5_server']['default_macros']}, "
-            f"a6_server={MACHINE_CONFIGS['a6_server']['default_macros']}")
+            f"outgoing-port macros: "
+            + ", ".join(f"{k}={v['default_macros']}" for k, v in MACHINE_CONFIGS.items()))
 
     modes = getattr(args, "bandwidth_modes", None) or []
     mode = modes[0] if modes else str(getattr(args, "mode", "") or "").strip().lower()

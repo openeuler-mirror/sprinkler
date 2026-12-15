@@ -112,6 +112,9 @@ class ArgumentGroups:
         group.add_argument("-cpu-hugepage", "-cpu_hugepage", action='store_true', help="Configure CPU hugepages memory")
         group.add_argument("-set-device", "-set_device", dest='npu_set_device', action='store_true',
                            help="Check npu set_device")
+        group.add_argument("-conda-env", "-conda_env", dest="conda_env", type=str, default=None,
+                           help="conda environment name or path for -set-device; the check re-runs "
+                                "inside that environment (torch/torch_npu installed there)")
 
     @staticmethod
     def add_device_ops(parser):
@@ -226,7 +229,7 @@ class ArgumentGroups:
                            choices=["allreduce", "alltoall", "gpt"], help="PTA算子测试类型 (默认: alltoall)")
         group.add_argument("-master-port", "-master_port", type=int, default=20022,
                            help="PTA集群torchrun master端口 (默认: 20022)")
-        group.add_argument("-timeout", type=int, default=60, help="PTA测试超时时间(秒) (默认: 60)")
+        group.add_argument("-timeout", type=int, default=60, help="PTA/SetDevice 测试超时时间(秒) (默认: 60)")
         group.add_argument("-nproc-per-node", "-nproc_per_node", type=int, default=0,
                            help="每节点进程数, 0=自动检测 (默认: 0)")
 
@@ -486,7 +489,7 @@ class ArgumentGroups:
                                 "port+i); not a TCP port, >65535 accepted")
         group.add_argument("-cann-path", "-cann_path", type=str, metavar="FILE",
                            default="/usr/local/Ascend/cann/set_env.sh",
-                           help="CANN set_env.sh to source before running (default: "
+                           help="CANN set_env.sh to source before -set-device / SVM (default: "
                                 "/usr/local/Ascend/cann/set_env.sh)")
         group.add_argument("-svm-mode", "-svm_mode", dest="svm_mode",
                            choices=["mode1", "mode2", "mode3"], default="mode2",

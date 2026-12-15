@@ -107,7 +107,7 @@ def auto_exec():
     if args.cluster_eth:
         cluster_eth(args)
     if args.npu_set_device:
-        npu_set_device(args)
+        rc = npu_set_device(args) or rc
     if args.npu_check_resource:
         npu_check_resource(args)
     if args.npu_kill:

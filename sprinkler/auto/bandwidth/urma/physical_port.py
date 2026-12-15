@@ -34,12 +34,16 @@ MACHINE_CONFIGS = {
         "port_stride": 1,
         "default_macros": "1-8",
         "allowed_modes": {"xd2d"},
+        "bw_threshold_unidir": 40_000.0,
+        "bw_threshold_bidir": 80_000.0,
     },
     "a6_server": {
         "die_offset": 0x40,
         "port_stride": 2,
         "default_macros": "0-7",
         "allowed_modes": {"d2d"},
+        "bw_threshold_unidir": 40_000.0,
+        "bw_threshold_bidir": 80_000.0,
     },
 }
 
@@ -47,16 +51,14 @@ MACHINE_CONFIGS = {
 _PRBS_MACROS_DEFAULT = "0-7"
 
 # ── per-physical-port bandwidth threshold (MB/s) ────────────────────────────
-#   Values are in MB/s to match the default urma_perftest output unit.
-#   40 GB/s unidirectional ≈ 40,000 MB/s; 80 GB/s bidirectional ≈ 80,000 MB/s.
-PHY_PORT_BW_THRESHOLD_UNIDIR = 40_000.0
-PHY_PORT_BW_THRESHOLD_BIDIR = 80_000.0
-
 
 def phy_port_bw_threshold(args):
-    """Return the per-physical-port BW threshold (MB/s) based on ``-single``."""
+    """Return the per-physical-port BW threshold (MB/s) from machine config."""
+    cfg = MACHINE_CONFIGS.get(getattr(args, "machine_type", None) or "")
+    if cfg is None:
+        return 0.0
     is_single = bool(getattr(args, "single", False))
-    return PHY_PORT_BW_THRESHOLD_UNIDIR if is_single else PHY_PORT_BW_THRESHOLD_BIDIR
+    return cfg["bw_threshold_unidir"] if is_single else cfg["bw_threshold_bidir"]
 
 # ── UDMA die extraction ─────────────────────────────────────────────────────
 

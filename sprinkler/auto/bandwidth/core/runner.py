@@ -257,7 +257,7 @@ def run_physical_port_bandwidth(args, run_log):
     """
     from sprinkler.auto.bandwidth.urma.physical_port import (
         validate_phy_port_args, resolve_physical_port_pairs,
-        auto_discover_pairs, macros_to_port_specs)
+        auto_discover_pairs, macros_to_port_specs, phy_port_bw_threshold)
     from sprinkler.auto.bandwidth.urma.executor import UrmaCommandExecutor
     from sprinkler.auto.bandwidth.urma.show_resolver import UrmaShowResolver
 
@@ -291,7 +291,11 @@ def run_physical_port_bandwidth(args, run_log):
 
     executor = UrmaCommandExecutor(args=phase_args)
     resolver = UrmaShowResolver(executor)
-    runner = UrmaTrafficRunner(args=phase_args, run_log=run_log, show_resolver=resolver)
+    threshold = phy_port_bw_threshold(args)
+    run_log.info(f"phy_port bw_threshold={threshold:.0f} MB/s "
+                 f"({'unidirectional' if getattr(args, 'single', False) else 'bidirectional'})")
+    runner = UrmaTrafficRunner(args=phase_args, run_log=run_log, show_resolver=resolver,
+                               bw_threshold=threshold)
 
     all_results = []
     for round_idx, spec in enumerate(all_specs):

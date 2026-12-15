@@ -152,16 +152,19 @@ class UrmaFlowSession:
         ok = bool(client.get("ok")) and bool(server.get("ok"))
         reason = "done" if ok else "client_or_server_failed"
         return traffic_pair_result(self.pair, self.client["cmd"], ok, client, reason, server,
-                                   link_mode=self.runner.link_mode)
+                                   link_mode=self.runner.link_mode,
+                                   bw_threshold=self.runner.bw_threshold)
 
 class UrmaTrafficRunner:
-    def __init__(self, args=None, run_log=None, command_builder=None, show_resolver=None):
+    def __init__(self, args=None, run_log=None, command_builder=None, show_resolver=None,
+                 bw_threshold=None):
         self.args = args
         self.run_log = run_log
         self.executor = UrmaCommandExecutor(args=args)
         self.command_builder = command_builder or UrmaCommandBuilder(args)
         self.show_resolver = show_resolver or UrmaShowResolver(self.executor)
         self.link_mode = args_link_mode(args)
+        self.bw_threshold = bw_threshold
         self.start_stagger = DEFAULT_START_STAGGER_SECONDS
         self.listener_ready_wait = DEFAULT_LISTENER_READY_SECONDS
 

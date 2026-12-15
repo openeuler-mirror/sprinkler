@@ -46,6 +46,18 @@ MACHINE_CONFIGS = {
 #: Default value of ``-macros`` from the prbs argument group.
 _PRBS_MACROS_DEFAULT = "0-7"
 
+# ── per-physical-port bandwidth threshold (MB/s) ────────────────────────────
+#   Values are in MB/s to match the default urma_perftest output unit.
+#   40 GB/s unidirectional ≈ 40,000 MB/s; 80 GB/s bidirectional ≈ 80,000 MB/s.
+PHY_PORT_BW_THRESHOLD_UNIDIR = 40_000.0
+PHY_PORT_BW_THRESHOLD_BIDIR = 80_000.0
+
+
+def phy_port_bw_threshold(args):
+    """Return the per-physical-port BW threshold (MB/s) based on ``-single``."""
+    is_single = bool(getattr(args, "single", False))
+    return PHY_PORT_BW_THRESHOLD_UNIDIR if is_single else PHY_PORT_BW_THRESHOLD_BIDIR
+
 # ── UDMA die extraction ─────────────────────────────────────────────────────
 
 _UDMA_DIE_RE = re.compile(r"d(\d+)e", re.IGNORECASE)

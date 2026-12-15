@@ -153,7 +153,7 @@ def empty_process_result(reason="process was not started", rc=255):
                           stderr=reason, backend="urma")
 
 def traffic_pair_result(pair, command, ok, client_result, reason, listener_result=None, link_mode="all",
-                        sample_tail=DEFAULT_SAMPLE_TAIL):
+                        sample_tail=DEFAULT_SAMPLE_TAIL, bw_threshold=None):
     client_stdout = pre_stop_output(client_result, "stdout")
     server_stdout = pre_stop_output(listener_result, "stdout")
     client_stderr = pre_stop_output(client_result, "stderr")
@@ -175,12 +175,27 @@ def traffic_pair_result(pair, command, ok, client_result, reason, listener_resul
     has_traffic = bool(lat["lat_samples"]) if latency_mode else bool(bw["bw_positive"])
     command_ok = (bool(ok) or has_traffic) and not fatal_reason
     traffic_ok = command_ok and has_traffic
+    # Per-physical-port threshold: both client and server mean must exceed threshold
+    if bw_threshold is not None and traffic_ok and not latency_mode:
+        client_above = client_bw["bw_average"] >= bw_threshold
+        server_above = server_bw["bw_average"] >= bw_threshold
+        if not (client_above and server_above):
+            traffic_ok = False
     final_reason = fatal_reason or reason
     if command_ok:
         if traffic_ok:
             final_reason = "latency ok" if latency_mode else "bandwidth ok"
+        elif bw_threshold is not None and has_traffic and not latency_mode:
+            below = []
+            if client_bw["bw_average"] < bw_threshold:
+                below.append(f"client={client_bw['bw_average']:.1f}")
+            if server_bw["bw_average"] < bw_threshold:
+                below.append(f"server={server_bw['bw_average']:.1f}")
+            final_reason = (f"bandwidth below threshold {bw_threshold:.0f} MB/s: "
+                            f"{', '.join(below)}")
         else:
             final_reason = "no latency sample" if latency_mode else "no positive bandwidth sample"
+    bw_ok = bool(bw["bw_positive"]) and traffic_ok if bw_threshold is not None else bool(bw["bw_positive"])
     if latency_mode:
         traffic_fields = {**pair_context(pair), "reason": final_reason,
                           "flow_ok": command_ok, "lat_ok": bool(lat["lat_samples"]),
@@ -188,7 +203,7 @@ def traffic_pair_result(pair, command, ok, client_result, reason, listener_resul
                           **lat_fields("server", server_lat)}
     else:
         traffic_fields = {**pair_context(pair), "reason": final_reason,
-                          "flow_ok": command_ok, "bw_ok": bool(bw["bw_positive"]),
+                          "flow_ok": command_ok, "bw_ok": bw_ok,
                           **bw_fields("", bw), **bw_fields("client", client_bw),
                           **bw_fields("server", server_bw)}
     if is_xboard_pair(pair):

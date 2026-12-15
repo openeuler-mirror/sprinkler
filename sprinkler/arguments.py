@@ -20,7 +20,7 @@ import argparse
 from argparse import ArgumentParser
 import ipaddress
 import logging
-from sprinkler.utils.utils import argparse_positive_int, validate_port
+from sprinkler.utils.utils import argparse_positive_int, validate_svm_device_num, validate_svm_port
 
 arguments = None
 
@@ -135,7 +135,7 @@ class ArgumentGroups:
                            help="run xboard traffic: server-rank [client-node-selector]")
         group.add_argument("-pairs", dest="pairs", action="store_true", help="print URMA EID pairs")
         group.add_argument("-pair", dest="pair_spec", default="",
-                           help="custom intra-board D2D pairs, e.g. 0-1,2-3,4-5")
+                           help="custom directed pairs for URMA D2D / SVM, e.g. 0-1,2-3,4-5")
         group.add_argument("-xboard-pair", dest="xboard_pair_spec", default="",
                            help="custom cross-board D2D pairs, e.g. 0-1,2-3,4-5")
         group.add_argument("-mode", default="all", choices=["h2d", "d2h", "d2d", "all", "xd2d", "ubg", "uboe", "uboe-xboard"],
@@ -202,7 +202,9 @@ class ArgumentGroups:
         group.add_argument("-cluster-mpi", "-cluster_mpi", action="store_true",
                            help="Cluster MPI bandwidth test. Use with -sp, -cl, -node, -test-type, -hccl-test")
         group.add_argument("-single", action="store_true",
-                           help="single direction for URMA bandwidth (drop -B); cluster-mpi: execute mpirun on each host separately")
+                           help="Single mode: execute mpirun on each host separately; "
+                                "for URMA bandwidth, single direction (drop -B); "
+                                "for SVM local traffic, test each card pair in one direction only")
         group.add_argument("-parallel-cabinet", "-pc", action="store_true", dest="parallel_cabinet",
                            help="Parallel cabinet mode: execute mpirun on each cabinet in parallel")
         group.add_argument("-test-type", type=str, default="alltoall_test", dest="test_type",
@@ -443,20 +445,54 @@ class ArgumentGroups:
 
     @staticmethod
     def add_svm(parser):
-        group = parser.add_argument_group(title='SVM Bandwidth Check')
+        group = parser.add_argument_group(
+            title='SVM Bandwidth Check',
+            description=("SVM P2P bandwidth self-check. No target selector "
+                         "(-node/-xlsx/-sp/-ca/-ip): local card pairs. With one: "
+                         "multi-machine OS mesh (remote targets + local source OS "
+                         "paired two by two)."))
         group.add_argument("-svm-bandwidth", "-svm_bandwidth", action="store_true",
-                           help="Auto check svm bandwidth.")
-        group.add_argument("-svm-path", "-svm_path", type=str, help="svm testcase dir")
-        group.add_argument("-cycles", type=int, default=0, help="svm bandwidth check case loop count")
-        group.add_argument("-dst-open-num", "-dst_open_num", type=int, default=2, help="destination process open times")
-        group.add_argument("-ipc-size", "-ipc_size", type=int, default=2097152, help="shared memory size")
-        group.add_argument("-incrememt-size", "-incrememt_size", type=int, default=2097152, help="offset size")
-        group.add_argument("-op-size", "-op_size", type=int, default=2097152, help="opption size")
-        group.add_argument("-pg-type", "-pg_type", type=int, choices=[0, 1, 2], default=1, help="page size")
-        group.add_argument("-device-num", "-device_num", type=int, default=8, help="device num")
-        group.add_argument("-port", type=validate_port, default=88888, help="device num")
-        group.add_argument("-cann-path", "-cann_path", type=str, default="/usr/local/Ascend/cann/set_env.sh",
-                           help="svm multiple devices config")
+                           help="run SVM P2P bandwidth check")
+        group.add_argument("-svm-path", "-svm_path", type=str, metavar="PATH",
+                           help="test binary or test dir (searches lib/host/); "
+                                "resolved and chmod +x")
+        group.add_argument("-cycles", type=argparse_positive_int, default=1, metavar="N",
+                           help="case loop count (case_loop_cnt, default: 1)")
+        group.add_argument("-dst-open-num", "-dst_open_num", type=argparse_positive_int,
+                           default=2, metavar="N",
+                           help="local only: destination process open count (default: 2)")
+        group.add_argument("-ipc-size", "-ipc_size", type=argparse_positive_int,
+                           default=2097152, metavar="BYTES",
+                           help="IPC shared memory size in bytes (default: 2097152)")
+        group.add_argument("-incrememt-size", "-incrememt_size", type=argparse_positive_int,
+                           default=2097152, metavar="BYTES",
+                           help="multi-machine IPC offset size in bytes (default: 2097152; "
+                                "spelling kept for compatibility)")
+        group.add_argument("-op-size", "-op_size", type=argparse_positive_int,
+                           default=2097152, metavar="BYTES",
+                           help="multi-machine IPC operation size in bytes (default: 2097152)")
+        group.add_argument("-svm-timeout", "-svm_timeout", type=int, default=0,
+                           metavar="SECONDS",
+                           help="per-case timeout in seconds (0 = no limit, default: 0); "
+                                "applies to local cases and multi-machine clients")
+        group.add_argument("-pg-type", "-pg_type", type=int, choices=[0, 1, 2], default=1,
+                           help="local only: page type (default: 1)")
+        group.add_argument("-device-num", "-device_num", type=validate_svm_device_num, default=8,
+                           metavar="N",
+                           help="device count, 1-16 (default: 8); local full mesh "
+                                "N*(N-1), multi N*N per OS pair (R*R with -rank R)")
+        group.add_argument("-port", type=validate_svm_port, default=88888, metavar="BASE_PORT",
+                           help="multi-machine base port/ID (default: 88888; devid i uses "
+                                "port+i); not a TCP port, >65535 accepted")
+        group.add_argument("-cann-path", "-cann_path", type=str, metavar="FILE",
+                           default="/usr/local/Ascend/cann/set_env.sh",
+                           help="CANN set_env.sh to source before running (default: "
+                                "/usr/local/Ascend/cann/set_env.sh)")
+        group.add_argument("-svm-mode", "-svm_mode", dest="svm_mode",
+                           choices=["mode1", "mode2", "mode3"], default="mode2",
+                           help="local only: mode1=one source card to all peers, "
+                                "mode2=disjoint pairs (default; 8-card full mesh = 14 rounds), "
+                                "mode3=all pairs concurrently")
 
     @staticmethod
     def add_version_query(parser):

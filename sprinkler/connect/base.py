@@ -122,7 +122,18 @@ class BaseConnector(ABC):
             results.extend(self._run_commands(target, extra_commands, on_result=on_result) or [])
         return results
 
-    def run_command(self, client, target: ConnectionTarget, command: str):
+    def run_command(self, client, target: ConnectionTarget, command: str,
+                    on_stdout=None):
+        if on_stdout is not None:
+            target = ConnectionTarget.from_value(target)
+            stream = getattr(self, "_run_command_stream", None)
+            if stream is not None:
+                try:
+                    return stream(target, command, on_stdout)
+                except Exception as exc:
+                    return self.result_processor.make(
+                        target, command, False, 255, self._classify_error(exc),
+                        "", str(exc), 0.0, self.backend_name())
         results = self.run_target(target, [command])
         return results[0] if results else {}
 

@@ -3,7 +3,7 @@ import datetime
 
 from sprinkler.arguments import get_args
 from sprinkler.utils.utils import _RUN_PATH
-from sprinkler.auto.bandwidth.svm_bandwidth import svm_bandwidth
+from sprinkler.auto.bandwidth.svm import svm_bandwidth
 
 
 def device_online(args):

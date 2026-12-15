@@ -1,7 +1,9 @@
 """SSH connection base connector using paramiko."""
 import asyncio
+import codecs
 import logging
 import os
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -167,28 +169,85 @@ class SSHConnector(BaseConnector):
     def _run_ssh_command(self, client, target: ConnectionTarget, cmd: str):
         return self._run_paramiko_command(client, target, cmd)
 
-    def _run_paramiko_command(self, client, target: ConnectionTarget, cmd: str):
-        import socket as _socket
-        import time as _time
+    def _run_command_stream(self, target: ConnectionTarget, cmd: str, on_stdout):
+        """Run one command on a dedicated connection, feeding stdout chunks."""
+        client = self._establish_connection(target)
+        try:
+            return self._run_paramiko_command(client, target, cmd, on_stdout=on_stdout)
+        finally:
+            client.close()
 
-        start = _time.time()
+    def _run_paramiko_command(self, client, target: ConnectionTarget, cmd: str,
+                              on_stdout=None):
+        start = time.time()
         try:
             _stdin, stdout, stderr = client.exec_command(cmd, timeout=self.command_timeout)
-            stdout.channel.settimeout(self.command_timeout)
-            out = self._decode_text(stdout.read())
-            err = self._decode_text(stderr.read())
-            rc = int(stdout.channel.recv_exit_status())
+            channel = stdout.channel
+            channel.settimeout(self.command_timeout)
+            if on_stdout is None:
+                out = self._decode_text(stdout.read())
+                err = self._decode_text(stderr.read())
+                rc = int(channel.recv_exit_status())
+            else:
+                out, err, rc = self._read_stream(channel, on_stdout)
             return self.result_processor.make(
-                target, cmd, rc == 0, rc, "" if rc == 0 else "command", out, err, _time.time() - start, self.backend_name()
+                target, cmd, rc == 0, rc, "" if rc == 0 else "command", out, err, time.time() - start, self.backend_name()
             )
-        except (_socket.timeout, TimeoutError) as exc:
+        except (socket.timeout, TimeoutError) as exc:
             return self.result_processor.make(
-                target, cmd, False, 255, "timeout", "", str(exc), _time.time() - start, self.backend_name()
+                target, cmd, False, 255, "timeout", "", str(exc), time.time() - start, self.backend_name()
             )
         except Exception as exc:
             return self.result_processor.make(
-                target, cmd, False, 255, "command", "", str(exc), _time.time() - start, self.backend_name()
+                target, cmd, False, 255, "command", "", str(exc), time.time() - start, self.backend_name()
             )
+
+    def _read_stream(self, channel, on_stdout):
+        """Read a paramiko channel until exit, forwarding stdout chunks."""
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        out_parts = []
+        err_parts = []
+        last_data = time.time()
+        while True:
+            progressed = False
+            if channel.recv_ready():
+                data = channel.recv(65536)
+                if data:
+                    progressed = True
+                    text = decoder.decode(data)
+                    if text:
+                        out_parts.append(text)
+                        on_stdout(text)
+            if channel.recv_stderr_ready():
+                data = channel.recv_stderr(65536)
+                if data:
+                    progressed = True
+                    err_parts.append(self._decode_text(data))
+            if progressed:
+                last_data = time.time()
+                continue
+            if channel.exit_status_ready():
+                break
+            if time.time() - last_data > self.command_timeout:
+                raise socket.timeout(
+                    f"command timed out after {self.command_timeout}s")
+            time.sleep(0.05)
+        while channel.recv_ready():
+            text = decoder.decode(channel.recv(65536))
+            if text:
+                out_parts.append(text)
+                on_stdout(text)
+        while channel.recv_stderr_ready():
+            data = channel.recv_stderr(65536)
+            if not data:
+                break
+            err_parts.append(self._decode_text(data))
+        tail = decoder.decode(b"", final=True)
+        if tail:
+            out_parts.append(tail)
+            on_stdout(tail)
+        rc = int(channel.recv_exit_status())
+        return "".join(out_parts), "".join(err_parts), rc
 
     def _classify_paramiko_connect_error(self, exc: Exception, paramiko):
         import socket as _socket

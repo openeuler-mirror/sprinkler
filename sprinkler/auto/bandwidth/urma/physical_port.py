@@ -171,7 +171,9 @@ def validate_phy_port_args(args):
 
     cfg = MACHINE_CONFIGS.get(machine_type)
     if cfg is None:
-        raise ValueError(f"unsupported -machine-type: {machine_type!r}")
+        raise ValueError(
+            f"unsupported -machine-type: {machine_type!r},"
+            f"expected one of {sorted(MACHINE_CONFIGS)}")
 
     if not _has_explicit_macros():
         raise ValueError(

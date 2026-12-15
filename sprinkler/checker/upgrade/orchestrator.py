@@ -2,22 +2,17 @@
 
 复用 ThreadPoolExecutor 的并行框架（与 ConnectionRunner 同模式），
 但将"命令批量执行"升级为"多步骤编排"：每个目标独立执行完整升级流程，
-步骤间有状态传递和持久化。
+步骤间有状态传递（内存中）。
 
 与 ConnectionRunner 的区别：
 - ConnectionRunner：单步（命令批量执行），无状态
-- UpgradeOrchestrator：多步（上传→触发→轮询→验证），有状态（持久化到 DB）
+- UpgradeOrchestrator：多步（上传→触发→轮询→验证），有状态（内存中）
 """
 
-import threading
-import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Optional
 
 from sprinkler.base.log import RunLog
-from sprinkler.db import dao
-from sprinkler.db.database import transaction
-from sprinkler.db.models import utcnow
 from sprinkler.checker.upgrade.channels.base import UpgradeResult
 from sprinkler.checker.upgrade.channels.selector import select_channel, supports_fallback
 
@@ -26,32 +21,25 @@ class UpgradeOrchestrator:
     """升级编排引擎。
 
     职责：
-    1. 对每个目标创建 upgrade_record（持久化到 DB）
-    2. 按通道选择器选择升级通道
-    3. 并行执行升级（ThreadPoolExecutor）
-    4. Redfish 失败时自动降级到 SSH CLI（如支持）
-    5. 更新 upgrade_record 和 upgrade_task 状态
+    1. 按通道选择器选择升级通道
+    2. 并行执行升级（ThreadPoolExecutor）
+    3. Redfish 失败时自动降级到 SSH CLI（如支持）
+    4. 汇总执行结果并输出到 RunLog
 
-    线程安全：所有 DAO 调用通过 ``_db_lock`` 串行化，避免多线程并发操作
-    同一个 ``sqlite3.Connection`` 导致 "bad parameter or other API misuse"。
-    并行性体现在通道执行的网络 I/O 上（锁不覆盖 ``_execute_channel``）。
+    本类不持有任何持久化状态：任务与记录只在内存中流转，
+    进度通过 ``run_log`` 与返回值对外暴露。
     """
 
-    def __init__(self, conn, task_id: int, run_log: Optional[RunLog] = None,
+    def __init__(self, run_log: Optional[RunLog] = None,
                  parallel: int = 8, poll_interval: int = 10):
         """
-        :param conn: sqlite3.Connection（调用方管理生命周期）
-        :param task_id: upgrade_task.id
         :param run_log: 日志对象
         :param parallel: 并行度
         :param poll_interval: Redfish TaskMonitor 轮询间隔
         """
-        self.conn = conn
-        self.task_id = task_id
         self.run_log = run_log
         self.parallel = parallel
         self.poll_interval = poll_interval
-        self._db_lock = threading.Lock()
 
     def run(self, targets, packages, scenario: str, strategy: str = "auto",
             timeout: int = 1800) -> list[UpgradeResult]:
@@ -68,13 +56,6 @@ class UpgradeOrchestrator:
         批量场景（batch）启用 cabinet 分批调度：同 cabinet 串行，
         不同 cabinet 并行。其他场景全并行。
         """
-        # 更新任务状态为 running
-        total = len(targets) * len(packages)
-        self._write(dao.update_upgrade_task, self.task_id,
-                    status="running", total=total)
-
-        results = []
-
         if scenario == "batch" and len(targets) > 1:
             results = self._run_batched(targets, packages, scenario,
                                         strategy, timeout)
@@ -82,24 +63,15 @@ class UpgradeOrchestrator:
             results = self._run_parallel(targets, packages, scenario,
                                          strategy, timeout)
 
-        # 更新任务统计
+        # 汇总统计（仅内存，不落库）
         succeeded = sum(1 for r in results if r.ok)
         failed = sum(1 for r in results if not r.ok)
-        status = "completed" if failed == 0 else ("partial" if succeeded > 0 else "failed")
-        self._write(dao.update_upgrade_task, self.task_id,
-                    status=status, succeeded=succeeded, failed=failed,
-                    finished_at=utcnow())
+        if self.run_log:
+            self.run_log.info(
+                f"upgrade finished: succeeded {succeeded} / "
+                f"failed {failed} / total {len(results)}"
+            )
         return results
-
-    def _write(self, func, *args, **kwargs):
-        """在 DB 锁 + 显式事务内执行一次 DAO 写操作。
-
-        DAO 层不再自行 commit，故此处统一用 transaction() 提交；
-        锁保证同一 sqlite3.Connection 不被多线程同时使用。
-        """
-        with self._db_lock:
-            with transaction(self.conn):
-                return func(self.conn, *args, **kwargs)
 
     def _run_parallel(self, targets, packages, scenario, strategy, timeout):
         """全并行执行（initial/daily 场景）。"""
@@ -172,19 +144,10 @@ class UpgradeOrchestrator:
                      scenario: str, strategy: str, timeout: int) -> UpgradeResult:
         """对单个目标单个组件执行升级（含降级逻辑）。"""
         host = getattr(target, "host", "") or str(target.get("host", ""))
-        device_type = (getattr(target, "meta", {}) or {}).get("device_type", "")
-        blade_id = (getattr(target, "meta", {}) or {}).get("blade_id")
 
         channel_name = select_channel(component, scenario, strategy)
 
-        # 创建 upgrade_record（DB 操作加锁 + 显式事务）
-        record_id = self._write(
-            dao.create_upgrade_record,
-            self.task_id, blade_id, host,
-            device_type, component, package_id=None, channel=channel_name,
-        )
-
-        # 执行升级（网络 I/O，不加锁）
+        # 执行升级（网络 I/O）
         result = self._execute_channel(
             channel_name, target, firmware_path, component, timeout,
         )
@@ -197,32 +160,12 @@ class UpgradeOrchestrator:
                     f"{host} {component} Redfish failed ({result.error}), "
                     f"falling back to ssh_cli"
                 )
-            # 原 record 标失败 + 新建降级 record，放在同一事务内
-            with self._db_lock:
-                with transaction(self.conn):
-                    dao.update_upgrade_record(
-                        self.conn, record_id,
-                        status="failed", error_msg=f"redfish fallback: {result.error}",
-                    )
-                    record_id = dao.create_upgrade_record(
-                        self.conn, self.task_id, blade_id, host,
-                        device_type, component, package_id=None, channel="ssh_cli",
-                    )
 
-            # 降级执行（网络 I/O，不加锁）
+            # 降级执行（网络 I/O）
             result = self._execute_channel(
                 "ssh_cli", target, firmware_path, component, timeout,
             )
 
-        # 更新 record（DB 操作加锁 + 显式事务）
-        self._write(
-            dao.update_upgrade_record, record_id,
-            status="success" if result.ok else "failed",
-            version_before=result.version_before,
-            version_after=result.version_after,
-            error_msg=result.error,
-            elapsed=result.elapsed,
-        )
         result.host = host
         result.component = component
         return result

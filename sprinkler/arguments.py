@@ -350,29 +350,6 @@ class ArgumentGroups:
                            help="Modify password of CPU/NPU/SFU in superpod_n.xlsx")
 
     @staticmethod
-    def add_db(parser):
-        group = parser.add_argument_group(title='Database (Cluster Ledger)')
-        group.add_argument('-db-import', '-db_import', action='store_true',
-                           help="Import superpod_<sp>.xlsx into cluster/cabinet/blade ledger")
-        group.add_argument('-db-xlsx', '-db_xlsx', type=str, default=None,
-                           help="Excel ledger path; default <config>/superpod_<sp>.xlsx")
-        group.add_argument('-db-overwrite', '-db_overwrite', action='store_true',
-                           help="Rebuild the cluster: DELETE all its cabinets and blades, "
-                                "then re-import in one transaction")
-        group.add_argument('-db-name', '-db_name', type=str, default=None,
-                           help="Cluster name; default superpod_<sp>")
-        group.add_argument('-db-stats', '-db_stats', action='store_true',
-                           help="Show ledger row counts (cluster/cabinet/blade by type)")
-        group.add_argument('-db-list', '-db_list', action='store_true',
-                           help="List all clusters with their cabinet counts")
-        group.add_argument('-db-cab', '-db_cab', type=str, default=None,
-                           help="Cabinet name to list its blades, e.g. C02-A04 "
-                                "(searched across all clusters; -sp/-db-name narrows it)")
-        group.add_argument('-db-blade', '-db_blade', type=str, default=None,
-                           help="Show every field of one blade by slot, e.g. s31 "
-                                "(used together with -db-cab)")
-
-    @staticmethod
     def add_prbs(parser):
         group = parser.add_argument_group(title='PRBS Link Test')
         group.add_argument("-prbs", dest="prbs", action="store_true",
@@ -549,9 +526,6 @@ class ArgumentGroups:
         group.add_argument('-upgrade-timeout', '-upgrade_timeout',
                            dest='upgrade_timeout', type=int, default=1800,
                            help='Per-target upgrade timeout in seconds (default: 1800)')
-        group.add_argument('-cluster-id', '-cluster_id',
-                           dest='cluster_id', type=int, default=None,
-                           help='Cluster ID from database for batch upgrade')
 
     @staticmethod
     def add_hixl(parser):
@@ -674,7 +648,6 @@ def get_args_parser() -> ArgumentParser:
     ArgumentGroups.add_path(parser)
     ArgumentGroups.add_config(parser)
     ArgumentGroups.add_smn(parser)
-    ArgumentGroups.add_db(parser)
     ArgumentGroups.add_prbs(parser)
     ArgumentGroups.add_connect(parser)
     ArgumentGroups.add_svm(parser)

@@ -16,7 +16,7 @@ class UpgradeResult:
     通道的 ``upgrade()`` 返回此对象，不抛异常——所有失败通过
     ``ok=False`` + ``error`` 字段表达。原因：
     1. 升级是"多目标并行"操作，单目标失败不应中断其他目标
-    2. 错误信息需要持久化到 ``upgrade_record.error_msg``，字符串比异常更方便
+    2. 错误信息需要汇总到结果列表与 RunLog，字符串比异常更方便
     3. 与现有 ``RawResult.error`` 模式一致（版本查询也是字符串错误）
     """
 

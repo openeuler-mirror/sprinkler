@@ -112,6 +112,9 @@ class ArgumentGroups:
         group.add_argument("-cpu-hugepage", "-cpu_hugepage", action='store_true', help="Configure CPU hugepages memory")
         group.add_argument("-set-device", "-set_device", dest='npu_set_device', action='store_true',
                            help="Check npu set_device")
+        group.add_argument("--flops", "-flops", dest="flops", action="store_true",
+                           help="Run mxfp4 FLOPS check on every local NPU via "
+                                "ascend-dmi -f -t mxfp4 -d <cardID> -q")
 
     @staticmethod
     def add_device_ops(parser):

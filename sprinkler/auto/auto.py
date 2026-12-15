@@ -104,6 +104,9 @@ def auto_exec():
     if args.cpu_perf_query:
         from sprinkler.auto.base.cpu_perf_query import execute
         rc = execute(args) or rc
+    if getattr(args, "flops", False):
+        from sprinkler.auto.health.flops import flops_check
+        rc = flops_check(args) or rc
     if args.cluster_eth:
         cluster_eth(args)
     if args.npu_set_device:

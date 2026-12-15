@@ -21,7 +21,7 @@ def main(args=None):
     db_exec()
     network_exec()
     hixl_exec()
-    if args.cpu_perf_query or args.npu_bin_check or args.cluster_nopass:
+    if args.cpu_perf_query or args.npu_bin_check or args.cluster_nopass or args.flops:
         return auto_rc
 
 

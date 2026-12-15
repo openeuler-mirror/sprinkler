@@ -5,7 +5,6 @@ from sprinkler.plog.plog import plog_exec
 from sprinkler.auto.auto import auto_exec
 from sprinkler.config.config import config_exec
 from sprinkler.connect.connect import connect_exec
-from sprinkler.db.cli import db_exec
 from sprinkler.network.network import network_exec
 from sprinkler.auto.bandwidth.hixl import hixl_exec
 from sprinkler.utils.utils import _RUN_PATH
@@ -18,7 +17,6 @@ def main(args=None):
     auto_rc = auto_exec()
     config_exec()
     connect_exec()
-    db_exec()
     network_exec()
     hixl_exec()
     if args.cpu_perf_query or args.npu_bin_check or args.cluster_nopass:

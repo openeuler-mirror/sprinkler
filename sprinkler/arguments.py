@@ -116,8 +116,13 @@ class ArgumentGroups:
                            help="conda environment name or path for -set-device; the check re-runs "
                                 "inside that environment (torch/torch_npu installed there)")
         group.add_argument("--flops", "-flops", dest="flops", action="store_true",
-                           help="Run mxfp4 FLOPS check on every local NPU via "
-                                "ascend-dmi -f -t mxfp4 -d <cardID> -q")
+                           help="Run DMI compute check on every local NPU via "
+                                "ascend-dmi -f -t <type> -d <cardID> -q")
+        group.add_argument("-dmi-type", "-type", dest="dmi_type", type=str,
+                           metavar="TYPE", default="mxfp4",
+                           help="compute type passed to 'ascend-dmi -t' for --flops; one of: "
+                                "hif4, hif8, hf32, mxfp4, fp8, bf16, int8, mxfp8, fp16, fp32 "
+                                "(default: mxfp4)")
         group.add_argument("-driver-path", "-driver_path", dest="driver_path", type=str,
                            metavar="FILE",
                            default="/usr/local/Ascend/driver/bin/setenv.bash",
@@ -374,8 +379,10 @@ class ArgumentGroups:
                            help="NPU serdes macros to drive, e.g. 0-7 or 0,2,4 "
                                 "(default: 0-7, valid: 0-16)")
         group.add_argument("-target", dest="target", type=float, default=1e-9,
-                           help="BER target, e.g. 5E-7 or 1e-6; lanes whose max BER "
-                                "exceeds it are marked FAIL (default: 1e-9)")
+                           help="for -prbs: BER target (default: 1e-9), lanes whose "
+                                "max BER exceeds it are marked FAIL; for --flops: "
+                                "explicit TFLOPS warning threshold (e.g. 3000), rows "
+                                "whose TFLOPS is below it are marked WARN")
         group.add_argument("-rounds", dest="rounds", type=int, default=5,
                            help="retained sampling rounds per port; one extra warm-up round "
                                 "is acquired and discarded (default: 5)")

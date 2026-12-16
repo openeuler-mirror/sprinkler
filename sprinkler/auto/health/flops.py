@@ -6,10 +6,12 @@
 2. 在加载后的环境中执行 ``which ascend-dmi`` 并校验二进制存在且可执行；
 3. 通过 /dev/davinci* 探测本机 NPU 卡，并按显式 ``-rank`` 选择待测卡
    （未指定时使用全部卡，与 device_online 一致）；
-4. 多线程并行执行 ``ascend-dmi -f -t mxfp4 -d <cardID> -q``；
-5. 解析表格结果，按卡号顺序用统一格式打印。
+4. 多线程并行执行 ``ascend-dmi -f -t <type> -d <cardID> -q``（``-dmi-type`` 可配，
+   默认 ``mxfp4``）；
+5. 解析表格结果（算力列标题从表头提取），按卡号顺序用统一格式打印。
 """
 
+import math
 import os
 import re
 import shlex
@@ -29,7 +31,13 @@ TOOLBOX_ENV = "/usr/local/Ascend/toolbox/set_env.sh"
 
 DAVINCI_PATTERN = re.compile(r"davinci(\d+)")
 
-DMI_HEADER_RE = re.compile(r"\bDevice\b.*\bTFLOPS\b", re.IGNORECASE)
+DMI_TYPES = (
+    "hif4", "hif8", "hf32", "mxfp4", "fp8",
+    "bf16", "int8", "mxfp8", "fp16", "fp32",
+)
+
+DMI_HEADER_RE = re.compile(r"\bDevice\b.*\bDuration\b.*\bPower\b", re.IGNORECASE)
+DMI_COMPUTE_LABEL_RE = re.compile(r"\S+@\S+")
 DMI_SEPARATOR_RE = re.compile(r"^\s*-{3,}\s*$")
 DMI_NUMBER_RE = re.compile(r"^[+-]?[\d,]+(?:\.\d+)?$")
 
@@ -37,14 +45,22 @@ DMI_COLUMNS = (
     ("device", "Device"),
     ("execute_times", "Execute Times"),
     ("duration_ms", "Duration(ms)"),
-    ("tflops", "TFLOPS@MXFP4"),
+    ("compute", "Compute"),
     ("power", "Power(W)"),
 )
 
 DMI_TIMEOUT = 600
 
 WARN_POWER = 6553.5
-WARN_TFLOPS = 3800.0
+
+
+def _resolve_dmi_type(args, run_log: RunLog):
+    """校验并返回 DMI 算力类型，未指定时默认 mxfp4。"""
+    value = str(getattr(args, "dmi_type", "") or "mxfp4").strip().lower()
+    if value not in DMI_TYPES:
+        run_log.fail(f"不支持的 DMI 算力类型: {value}（可选: {', '.join(DMI_TYPES)}）")
+        return None
+    return value
 
 
 def _option_passed(*names):
@@ -220,8 +236,8 @@ def _select_card_ids(args, detected, run_log: RunLog):
     return selected
 
 
-def _run_card(card_id, binary, env, timeout):
-    cmd = [binary, "-f", "-t", "mxfp4", "-d", str(card_id), "-q"]
+def _run_card(card_id, binary, env, timeout, dmi_type):
+    cmd = [binary, "-f", "-t", dmi_type, "-d", str(card_id), "-q"]
     try:
         result = subprocess.run(
             cmd, capture_output=True, text=True, env=env, timeout=timeout
@@ -236,15 +252,17 @@ def _run_card(card_id, binary, env, timeout):
 
 
 def _parse_dmi_output(text):
-    """解析 ascend-dmi 表格：Device / Execute Times / Duration(ms) / TFLOPS@MXFP4 / Power(W)。
+    """解析 ascend-dmi 表格：Device / Execute Times / Duration(ms) / 算力 / Power(W)。
 
-    不依赖列宽或分隔线长度：先定位表头，再按空白分词并校验 5 个字段。
-    返回 ``(rows, reason)``，成功时 reason 为空串，失败时给出具体原因。
+    不依赖列宽或分隔线长度：先定位表头，再从表头提取算力列标题（如
+    ``TFLOPS@FP32`` / ``TOPS@INT8``），最后按空白分词并校验 5 个字段。
+    返回 ``(rows, reason, compute_label)``。
     """
     content = str(text or "").replace("\r", "")
     rows = []
     rejects = []
     header_seen = False
+    compute_label = ""
 
     for raw in content.splitlines():
         line = raw.strip()
@@ -252,6 +270,9 @@ def _parse_dmi_output(text):
             continue
         if DMI_HEADER_RE.search(line):
             header_seen = True
+            match = DMI_COMPUTE_LABEL_RE.search(line)
+            if match and not compute_label:
+                compute_label = match.group(0)
             continue
         if DMI_SEPARATOR_RE.match(line):
             continue
@@ -274,20 +295,20 @@ def _parse_dmi_output(text):
             "device": int(parts[0]),
             "execute_times": parts[1],
             "duration_ms": parts[2],
-            "tflops": parts[3],
+            "compute": parts[3],
             "power": parts[4],
         })
 
     if rows:
-        return rows, ""
+        return rows, "", compute_label
     if not content.strip():
-        return rows, "无输出"
+        return rows, "无输出", compute_label
     if not header_seen:
-        return rows, "未找到 DMI 表头（输出可能不是 mxfp4 表格）"
+        return rows, "未找到 DMI 表头（输出格式可能不符）", compute_label
     if rejects:
         line, reason = rejects[0]
-        return rows, f"表头后存在无法解析的数据行（{reason}）: {line}"
-    return rows, "已找到表头但无数据行"
+        return rows, f"表头后存在无法解析的数据行（{reason}）: {line}", compute_label
+    return rows, "已找到表头但无数据行", compute_label
 
 
 def _value_as_float(value):
@@ -297,20 +318,42 @@ def _value_as_float(value):
         return None
 
 
-def _row_level(row):
-    """功耗命中 6553.5 或算力低于 3800 时，该行用 WARN 级别打印。"""
+def _resolve_compute_target(args, run_log: RunLog):
+    """解析显式 ``-target`` 作为算力告警阈值，返回 ``(是否指定, 阈值)``。"""
+    if not _option_passed("-target"):
+        return False, None
+
+    value = getattr(args, "target", None)
+    try:
+        target = float(value)
+    except (TypeError, ValueError):
+        run_log.fail(f"-target 参数无效: {value}")
+        return True, None
+    if not math.isfinite(target) or target <= 0:
+        run_log.fail("-target 必须是大于 0 的有限数")
+        return True, None
+
+    run_log.info(f"算力告警阈值(-target): {target}")
+    return True, target
+
+
+def _row_level(row, compute_target=None):
+    """功耗命中 6553.5，或算力严格低于 -target 时，该行用 WARN 级别打印。"""
     power = _value_as_float(row.get("power"))
     if power is not None and power == WARN_POWER:
         return "WARN"
-    tflops = _value_as_float(row.get("tflops"))
-    if tflops is not None and tflops < WARN_TFLOPS:
-        return "WARN"
+
+    if compute_target is not None:
+        compute = _value_as_float(row.get("compute"))
+        if compute is not None and compute < compute_target:
+            return "WARN"
     return "INFO"
 
 
-def _format_dmi_table(rows):
+def _format_dmi_table(rows, compute_label="Compute", compute_target=None):
     """把解析结果按固定 5 列对齐，返回 ``(级别, 行)`` 列表。"""
     headers = [label for _, label in DMI_COLUMNS]
+    headers[3] = compute_label or "Compute"
     values = [[str(row[key]) for key, _ in DMI_COLUMNS] for row in rows]
     widths = [max([len(headers[index])] + [len(row[index]) for row in values])
               for index in range(len(headers))]
@@ -321,7 +364,7 @@ def _format_dmi_table(rows):
                                  for index, cell in enumerate(cells)) + " |"
 
     entries = [("INFO", border), ("INFO", line(headers)), ("INFO", border)]
-    entries.extend((_row_level(row), line(cells))
+    entries.extend((_row_level(row, compute_target), line(cells))
                    for row, cells in zip(rows, values))
     entries.append(("INFO", border))
     return entries
@@ -329,7 +372,15 @@ def _format_dmi_table(rows):
 
 def flops_check(args) -> int:
     run_log = RunLog(args, CHECK_ID)
-    run_log.info("开始 FLOPS 检测 (ascend-dmi -f -t mxfp4)")
+
+    dmi_type = _resolve_dmi_type(args, run_log)
+    if dmi_type is None:
+        return 1
+    run_log.info(f"开始 FLOPS 检测 (ascend-dmi -f -t {dmi_type})")
+
+    use_target, compute_target = _resolve_compute_target(args, run_log)
+    if use_target and compute_target is None:
+        return 1
 
     env = _load_env(args, run_log)
     if env is None:
@@ -355,7 +406,7 @@ def flops_check(args) -> int:
     outcomes = []
     with ThreadPoolExecutor(max_workers=len(card_ids)) as executor:
         futures = [
-            executor.submit(_run_card, card_id, binary, env, DMI_TIMEOUT)
+            executor.submit(_run_card, card_id, binary, env, DMI_TIMEOUT, dmi_type)
             for card_id in card_ids
         ]
         for future in as_completed(futures):
@@ -363,6 +414,7 @@ def flops_check(args) -> int:
     outcomes.sort(key=lambda item: item[0])
 
     rows = []
+    compute_label = ""
     passed = 0
     for card_id, returncode, stdout, stderr, error in outcomes:
         if returncode != 0 or error:
@@ -377,18 +429,20 @@ def flops_check(args) -> int:
                 run_log.detail(f"[card {card_id}] stderr:\n{stderr.rstrip()}")
             continue
 
-        parsed, reason = _parse_dmi_output(stdout)
+        parsed, reason, label = _parse_dmi_output(stdout)
         if not parsed:
             run_log.fail(f"NPU Card {card_id} 执行成功但未解析到有效结果: {reason}")
             run_log.detail(f"[card {card_id}] stdout:\n{stdout.rstrip()}")
             continue
 
+        if label and not compute_label:
+            compute_label = label
         rows.extend(parsed)
         passed += 1
 
     rows.sort(key=lambda row: row["device"])
     if rows:
-        for level, line in _format_dmi_table(rows):
+        for level, line in _format_dmi_table(rows, compute_label, compute_target):
             run_log.log(level, line)
 
     run_log.write_results(rows)

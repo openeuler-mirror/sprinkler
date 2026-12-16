@@ -5,8 +5,9 @@
 > **<span style="font-size:20px;">sprinkler -flops</span>**（单横线别名，等价）
 
 在本机（NPU 所在 CPU OS）加载 Ascend 环境后，对每张 NPU 并行执行
-`ascend-dmi -f -t mxfp4 -d <cardID> -q`，解析并汇总 MXFP4 算力、执行次数、
-耗时和功耗，以统一表格打印。
+`ascend-dmi -f -t <type> -d <cardID> -q`，解析并汇总算力、执行次数、耗时和
+功耗，以统一表格打印。算力类型默认 `mxfp4`，可用 `-dmi-type` / `-type` 指定；
+表格中的算力列标题从 DMI 输出表头自动提取（如 `TFLOPS@FP32`、`TOPS@INT8`）。
 
 ## 示例
 
@@ -54,6 +55,26 @@ sprinkler --flops -rank 0-3,6,7
 使用 `/dev/davinci*` 探测到的全部卡；指定的卡不存在时会被跳过并提示，全部
 不存在或格式非法时报错。
 
+### 5. 指定算力类型
+
+```bash
+sprinkler --flops -type int8
+sprinkler --flops -dmi-type fp16
+```
+
+支持类型：`hif4`、`hif8`、`hf32`、`mxfp4`、`fp8`、`bf16`、`int8`、`mxfp8`、
+`fp16`、`fp32`，默认 `mxfp4`。不在列表中的类型会报错“不支持的 DMI 算力类型”。
+算力列标题从 DMI 输出表头提取，例如 int8 为 `TOPS@INT8`。
+
+### 6. 指定算力告警阈值
+
+```bash
+sprinkler --flops -target 3000
+```
+
+指定后，算力列数值严格小于 `3000` 的行用 `WARN` 打印，`>= 3000` 的行仍为
+`INFO`。不指定 `-target` 时不做算力告警。
+
 ## 参数说明
 
 | 参数 | 说明 | 默认 |
@@ -63,9 +84,14 @@ sprinkler --flops -rank 0-3,6,7
 | `-cann-path` / `-cann_path` | 自定义 CANN `set_env.sh` | 未指定时使用 `/usr/local/Ascend/ascend-toolkit/latest/set_env.sh` |
 | `-dmi-path` / `-dmi_path` | 自定义 toolbox `set_env.sh`（提供 `ascend-dmi`） | `/usr/local/Ascend/toolbox/set_env.sh` |
 | `-rank` | 指定待测 NPU 卡号，如 `0-3`、`2,3`、`0-3,6,7` | 全部探测到的卡 |
+| `-dmi-type` / `-type` | 算力类型，传递给 `ascend-dmi -t` | `mxfp4` |
+| `-target` | 算力告警阈值：算力列数值严格小于该值时该行用 `WARN` | 未指定时不启用 |
 
 卡数量由 `/dev/davinci*` 自动探测；不指定 `-rank` 时检测全部卡，指定后只检测
 选中的卡。
+
+`-target` 是复用参数：在 `-prbs` 下表示 BER 目标值，在 `--flops` 下表示算力告警
+阈值。`--flops` 只有在显式指定 `-target` 时才启用算力告警。
 
 **路径优先级**：命令行显式指定 > 默认路径。显式指定的文件不存在时直接报错，
 不会回退到默认路径。注意 `-cann-path` 未显式指定时，`--flops` 使用的是
@@ -95,9 +121,9 @@ sprinkler --flops -rank 0-3,6,7
 2. 在加载后的环境中执行 `which ascend-dmi`，校验二进制存在且可执行；
 3. 扫描 `/dev/davinci<数字>` 得到全部卡；未显式指定 `-rank` 时全部参与，显式
    指定时按 `-rank` 选卡（不存在的卡跳过并提示，全部不存在或格式非法则报错）；
-4. 每张卡一个线程并发执行 `ascend-dmi -f -t mxfp4 -d <cardID> -q`，单卡超时 600 秒；
-5. 解析 DMI 表格：先定位表头，再按空白分词并校验 5 个字段
-   （Device / Execute Times / Duration(ms) / TFLOPS@MXFP4 / Power(W)），
+4. 每张卡一个线程并发执行 `ascend-dmi -f -t <type> -d <cardID> -q`，单卡超时 600 秒；
+5. 解析 DMI 表格：先定位表头（Device / Duration / Power），从表头提取算力列
+   标题（如 `TFLOPS@FP32`、`TOPS@INT8`），再按空白分词并校验 5 个字段，
    不依赖列宽和分隔线长度；
 6. 按卡号排序，用统一日志格式逐行打印表格：满足告警条件的行以 `WARN` 级别打印，
    其余为 `INFO`，随后打印 `log_dir`；
@@ -106,7 +132,7 @@ sprinkler --flops -rank 0-3,6,7
 **告警判定**（仅影响该行的日志级别，不影响退出码）：
 
 - `Power(W)` 数值等于 `6553.5`；
-- `TFLOPS@MXFP4` 数值低于 `3800`。
+- 显式指定 `-target` 时，算力列数值严格小于该阈值。
 
 失败时会区分具体原因：无输出、未找到 DMI 表头、已找到表头但无数据行、
 数据行列数异常或字段非法；单卡原始 stdout/stderr 写入同目录的 `run.log`，
@@ -130,12 +156,28 @@ sprinkler --flops -rank 0-3,6,7
 2026-12-16 01:00:10 | INFO  | flops | log_dir=/path/to/sprinkler_logs/flops/20261216_010000
 ```
 
+**指定 `-type int8` 时（算力列标题取自 DMI 表头）**
+
+```text
+2026-12-16 01:00:00 | INFO  | flops | 开始 FLOPS 检测 (ascend-dmi -f -t int8)
+2026-12-16 01:00:10 | INFO  | flops | | Device | Execute Times | Duration(ms) | TOPS@INT8 | Power(W) |
+2026-12-16 01:00:10 | INFO  | flops | | 0      | 1,152,000,000 | 3892.476     | 3100.000  | 812.8    |
+```
+
 **存在告警（仍返回 0）**
 
 ```text
 2026-12-16 01:00:10 | INFO  | flops | | 4      | 1,152,000,000 | 3892.476     | 4200.000     | 812.8    |
 2026-12-16 01:00:10 | WARN  | flops | | 5      | 1,152,000,000 | 3892.476     | 4200.000     | 6553.5   |
-2026-12-16 01:00:10 | WARN  | flops | | 6      | 1,152,000,000 | 3892.476     | 3700.000     | 812.8    |
+2026-12-16 01:00:10 | INFO  | flops | +--------+---------------+--------------+--------------+----------+
+```
+
+**指定 `-target 3000` 时**
+
+```text
+2026-12-16 01:00:10 | INFO  | flops | | 4      | 1,152,000,000 | 3892.476     | 3100.000     | 812.8    |
+2026-12-16 01:00:10 | WARN  | flops | | 5      | 1,152,000,000 | 3892.476     | 2900.000     | 812.8    |
+2026-12-16 01:00:10 | INFO  | flops | | 6      | 1,152,000,000 | 3892.476     | 3000.000     | 812.8    |
 2026-12-16 01:00:10 | INFO  | flops | +--------+---------------+--------------+--------------+----------+
 ```
 
@@ -143,7 +185,7 @@ sprinkler --flops -rank 0-3,6,7
 
 ```text
 2026-12-16 01:00:10 | FAIL  | flops | NPU Card 5 执行失败 (rc=2): device busy
-2026-12-16 01:00:10 | FAIL  | flops | NPU Card 6 执行成功但未解析到有效结果: 未找到 DMI 表头（输出可能不是 mxfp4 表格）
+2026-12-16 01:00:10 | FAIL  | flops | NPU Card 6 执行成功但未解析到有效结果: 未找到 DMI 表头（输出格式可能不符）
 ```
 
 ## 日志与结果

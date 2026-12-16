@@ -24,13 +24,53 @@ sprinkler --flops
 sprinkler -flops
 ```
 
+### 3. 自定义 Ascend 环境脚本路径
+
+如果驱动、CANN 或 toolbox 不在默认目录，可以分别指定：
+
+```bash
+sprinkler --flops \
+  -driver-path /home/rpy/driver/setenv.bash \
+  -cann-path /home/rpy/cann/set_env.sh \
+  -dmi-path /home/rpy/toolbox/set_env.sh
+```
+
+也支持下划线别名和 `=` 形式：
+
+```bash
+sprinkler --flops -cann-path=/home/rpy/cann/set_env.sh
+sprinkler --flops -dmi_path /home/rpy/toolbox/set_env.sh
+```
+
+### 4. 只检查部分卡
+
+```bash
+sprinkler --flops -rank 2,3
+sprinkler --flops -rank 0-3
+sprinkler --flops -rank 0-3,6,7
+```
+
+`-rank` 支持范围（`0-3`）、列表（`2,3`）和混合写法（`0-3,6,7`）。不指定时
+使用 `/dev/davinci*` 探测到的全部卡；指定的卡不存在时会被跳过并提示，全部
+不存在或格式非法时报错。
+
 ## 参数说明
 
 | 参数 | 说明 | 默认 |
 | --- | --- | --- |
 | `--flops` / `-flops` | 触发 DMI 算力测试 | — |
+| `-driver-path` / `-driver_path` | 自定义 driver `setenv.bash` | `/usr/local/Ascend/driver/bin/setenv.bash` |
+| `-cann-path` / `-cann_path` | 自定义 CANN `set_env.sh` | 未指定时使用 `/usr/local/Ascend/ascend-toolkit/latest/set_env.sh` |
+| `-dmi-path` / `-dmi_path` | 自定义 toolbox `set_env.sh`（提供 `ascend-dmi`） | `/usr/local/Ascend/toolbox/set_env.sh` |
+| `-rank` | 指定待测 NPU 卡号，如 `0-3`、`2,3`、`0-3,6,7` | 全部探测到的卡 |
 
-卡数量和卡号都由 `/dev/davinci*` 自动探测，无需手动指定。
+卡数量由 `/dev/davinci*` 自动探测；不指定 `-rank` 时检测全部卡，指定后只检测
+选中的卡。
+
+**路径优先级**：命令行显式指定 > 默认路径。显式指定的文件不存在时直接报错，
+不会回退到默认路径。注意 `-cann-path` 未显式指定时，`--flops` 使用的是
+`/usr/local/Ascend/ascend-toolkit/latest/set_env.sh`，而不是该参数在其它命令中的
+全局默认值。
 
 ## 前置条件与注意事项
 
@@ -39,7 +79,10 @@ sprinkler -flops
   - `/usr/local/Ascend/driver/bin/setenv.bash`
   - `/usr/local/Ascend/ascend-toolkit/latest/set_env.sh`
   - `/usr/local/Ascend/toolbox/set_env.sh`
-- `/usr/local/Ascend/toolbox/set_env.sh` 不存在时直接报错“请先安装 ascend-dmi”。
+- 以上脚本都可以通过 `-driver-path` / `-cann-path` / `-dmi-path` 指向自定义安装
+  目录；显式指定的路径不存在时直接报错。
+- toolbox 的 `set_env.sh`（默认 `/usr/local/Ascend/toolbox/set_env.sh`）不存在时
+  直接报错“请先安装 ascend-dmi”。
 - 在加载后的环境中执行 `which ascend-dmi`，并校验二进制存在且可执行；不满足时
   同样提示“请先安装 ascend-dmi”。
 - 并发执行会同时占用多张卡，建议在设备空闲或维护窗口运行；部分环境下读取设备
@@ -47,15 +90,23 @@ sprinkler -flops
 
 ## 执行逻辑与判定
 
-1. 校验 toolbox 的 `set_env.sh`，source 三个 Ascend 环境脚本并捕获环境变量；
+1. 解析 `-driver-path` / `-cann-path` / `-dmi-path`（未指定则用默认），校验 toolbox
+   的 `set_env.sh` 存在，source 三个 Ascend 环境脚本并捕获环境变量；
 2. 在加载后的环境中执行 `which ascend-dmi`，校验二进制存在且可执行；
-3. 扫描 `/dev/davinci<数字>`，得到本次检测的卡号和卡数量；
+3. 扫描 `/dev/davinci<数字>` 得到全部卡；未显式指定 `-rank` 时全部参与，显式
+   指定时按 `-rank` 选卡（不存在的卡跳过并提示，全部不存在或格式非法则报错）；
 4. 每张卡一个线程并发执行 `ascend-dmi -f -t mxfp4 -d <cardID> -q`，单卡超时 600 秒；
 5. 解析 DMI 表格：先定位表头，再按空白分词并校验 5 个字段
    （Device / Execute Times / Duration(ms) / TFLOPS@MXFP4 / Power(W)），
    不依赖列宽和分隔线长度；
-6. 按卡号排序，用统一日志格式逐行打印表格，随后打印 `log_dir`；
+6. 按卡号排序，用统一日志格式逐行打印表格：满足告警条件的行以 `WARN` 级别打印，
+   其余为 `INFO`，随后打印 `log_dir`；
 7. 全部卡执行并解析成功返回 `0`；任一卡执行失败或解析失败返回 `1`。
+
+**告警判定**（仅影响该行的日志级别，不影响退出码）：
+
+- `Power(W)` 数值等于 `6553.5`；
+- `TFLOPS@MXFP4` 数值低于 `3800`。
 
 失败时会区分具体原因：无输出、未找到 DMI 表头、已找到表头但无数据行、
 数据行列数异常或字段非法；单卡原始 stdout/stderr 写入同目录的 `run.log`，
@@ -77,6 +128,15 @@ sprinkler -flops
 2026-12-16 01:00:10 | INFO  | flops | | 1      | 1,152,000,000 | 3893.102     | 1234.361     | 810.2    |
 2026-12-16 01:00:10 | INFO  | flops | +--------+---------------+--------------+--------------+----------+
 2026-12-16 01:00:10 | INFO  | flops | log_dir=/path/to/sprinkler_logs/flops/20261216_010000
+```
+
+**存在告警（仍返回 0）**
+
+```text
+2026-12-16 01:00:10 | INFO  | flops | | 4      | 1,152,000,000 | 3892.476     | 4200.000     | 812.8    |
+2026-12-16 01:00:10 | WARN  | flops | | 5      | 1,152,000,000 | 3892.476     | 4200.000     | 6553.5   |
+2026-12-16 01:00:10 | WARN  | flops | | 6      | 1,152,000,000 | 3892.476     | 3700.000     | 812.8    |
+2026-12-16 01:00:10 | INFO  | flops | +--------+---------------+--------------+--------------+----------+
 ```
 
 **存在异常**

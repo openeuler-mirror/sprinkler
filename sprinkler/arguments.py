@@ -118,6 +118,16 @@ class ArgumentGroups:
         group.add_argument("--flops", "-flops", dest="flops", action="store_true",
                            help="Run mxfp4 FLOPS check on every local NPU via "
                                 "ascend-dmi -f -t mxfp4 -d <cardID> -q")
+        group.add_argument("-driver-path", "-driver_path", dest="driver_path", type=str,
+                           metavar="FILE",
+                           default="/usr/local/Ascend/driver/bin/setenv.bash",
+                           help="driver setenv.bash used by -flops (default: "
+                                "/usr/local/Ascend/driver/bin/setenv.bash)")
+        group.add_argument("-dmi-path", "-dmi_path", dest="dmi_path", type=str,
+                           metavar="FILE",
+                           default="/usr/local/Ascend/toolbox/set_env.sh",
+                           help="toolbox set_env.sh providing ascend-dmi for -flops "
+                                "(default: /usr/local/Ascend/toolbox/set_env.sh)")
 
     @staticmethod
     def add_device_ops(parser):

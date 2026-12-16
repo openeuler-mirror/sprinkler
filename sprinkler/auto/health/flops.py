@@ -1,9 +1,11 @@
 """FLOPS 检测：本机加载 Ascend 环境后，对每张 NPU 并行执行 ascend-dmi 算力测试。
 
 流程：
-1. source 三个 Ascend 环境脚本，捕获加载后的环境变量；
+1. source 三个 Ascend 环境脚本（可经 ``-driver-path`` / ``-cann-path`` / ``-dmi-path``
+   覆盖），捕获环境变量；
 2. 在加载后的环境中执行 ``which ascend-dmi`` 并校验二进制存在且可执行；
-3. 通过 /dev/davinci* 设备节点探测本机 NPU 卡数量（与 device_online 一致）；
+3. 通过 /dev/davinci* 探测本机 NPU 卡，并按显式 ``-rank`` 选择待测卡
+   （未指定时使用全部卡，与 device_online 一致）；
 4. 多线程并行执行 ``ascend-dmi -f -t mxfp4 -d <cardID> -q``；
 5. 解析表格结果，按卡号顺序用统一格式打印。
 """
@@ -12,19 +14,17 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from sprinkler.base.log import RunLog
+from sprinkler.base.ranges import parse_range
 
 CHECK_ID = "flops"
 
-ENV_SCRIPTS = [
-    "/usr/local/Ascend/driver/bin/setenv.bash",
-    "/usr/local/Ascend/ascend-toolkit/latest/set_env.sh",
-    "/usr/local/Ascend/toolbox/set_env.sh",
-]
-
+DRIVER_ENV = "/usr/local/Ascend/driver/bin/setenv.bash"
+DEFAULT_CANN_ENV = "/usr/local/Ascend/ascend-toolkit/latest/set_env.sh"
 TOOLBOX_ENV = "/usr/local/Ascend/toolbox/set_env.sh"
 
 DAVINCI_PATTERN = re.compile(r"davinci(\d+)")
@@ -43,18 +43,72 @@ DMI_COLUMNS = (
 
 DMI_TIMEOUT = 600
 
+WARN_POWER = 6553.5
+WARN_TFLOPS = 3800.0
 
-def _load_env(run_log: RunLog):
-    """在 bash 中 source 环境脚本并返回加载后的环境变量字典。"""
-    if not os.path.isfile(TOOLBOX_ENV):
-        run_log.fail(f"未找到 {TOOLBOX_ENV}，请先安装 ascend-dmi")
+
+def _option_passed(*names):
+    """检查命令行是否显式传入某个选项（兼容 ``-x value`` 与 ``-x=value``）。"""
+    for arg in sys.argv[1:]:
+        for name in names:
+            if arg == name or arg.startswith(name + "="):
+                return True
+    return False
+
+
+def _resolve_script_env(args, run_log: RunLog, option_names, attr, default, label):
+    """显式传入路径优先，否则使用默认路径；显式路径必须存在。"""
+    if not _option_passed(*option_names):
+        return default
+
+    path = os.path.expanduser(str(getattr(args, attr, "") or "").strip())
+    if not os.path.isfile(path):
+        run_log.fail(f"{label} 文件不存在: {path}")
         return None
 
-    missing = [path for path in ENV_SCRIPTS if not os.path.isfile(path)]
+    run_log.info(f"使用 {option_names[0]} 指定的 {label}: {path}")
+    return path
+
+
+def _resolve_driver_env(args, run_log: RunLog):
+    return _resolve_script_env(args, run_log, ("-driver-path", "-driver_path"),
+                               "driver_path", DRIVER_ENV, "driver setenv")
+
+
+def _resolve_cann_env(args, run_log: RunLog):
+    return _resolve_script_env(args, run_log, ("-cann-path", "-cann_path"),
+                               "cann_path", DEFAULT_CANN_ENV, "CANN set_env")
+
+
+def _resolve_dmi_env(args, run_log: RunLog):
+    return _resolve_script_env(args, run_log, ("-dmi-path", "-dmi_path"),
+                               "dmi_path", TOOLBOX_ENV, "DMI toolbox set_env")
+
+
+def _load_env(args, run_log: RunLog):
+    """在 bash 中 source 环境脚本并返回加载后的环境变量字典。"""
+    driver_env = _resolve_driver_env(args, run_log)
+    if driver_env is None:
+        return None
+
+    cann_env = _resolve_cann_env(args, run_log)
+    if cann_env is None:
+        return None
+
+    dmi_env = _resolve_dmi_env(args, run_log)
+    if dmi_env is None:
+        return None
+
+    if not os.path.isfile(dmi_env):
+        run_log.fail(f"未找到 {dmi_env}，请先安装 ascend-dmi")
+        return None
+
+    scripts = [driver_env, cann_env, dmi_env]
+    missing = [path for path in scripts if not os.path.isfile(path)]
     for path in missing:
         run_log.info(f"环境脚本不存在，跳过: {path}")
 
-    scripts = [path for path in ENV_SCRIPTS if os.path.isfile(path)]
+    scripts = [path for path in scripts if os.path.isfile(path)]
     if not scripts:
         run_log.fail("未找到任何 Ascend 环境脚本，无法继续")
         return None
@@ -140,6 +194,32 @@ def _detect_card_ids():
     return sorted(ids)
 
 
+def _select_card_ids(args, detected, run_log: RunLog):
+    """按显式 ``-rank`` 选择待测卡；未指定时返回全部探测到的卡。"""
+    if not _option_passed("-rank"):
+        return detected
+
+    spec = str(getattr(args, "rank", "") or "").strip()
+    try:
+        requested = parse_range(spec)
+    except ValueError as exc:
+        run_log.fail(f"-rank 参数无效: {spec} ({exc})")
+        return None
+    if not requested:
+        run_log.fail("-rank 未指定任何 NPU 编号")
+        return None
+
+    detected_set = set(detected)
+    skipped = [rank for rank in requested if rank not in detected_set]
+    selected = [rank for rank in requested if rank in detected_set]
+    if skipped:
+        run_log.info(f"-rank 中以下卡不在 /dev/davinci* 中，已跳过: {skipped}")
+    if not selected:
+        run_log.fail("-rank 指定的卡均不存在")
+        return None
+    return selected
+
+
 def _run_card(card_id, binary, env, timeout):
     cmd = [binary, "-f", "-t", "mxfp4", "-d", str(card_id), "-q"]
     try:
@@ -210,8 +290,26 @@ def _parse_dmi_output(text):
     return rows, "已找到表头但无数据行"
 
 
+def _value_as_float(value):
+    try:
+        return float(str(value or "").replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _row_level(row):
+    """功耗命中 6553.5 或算力低于 3800 时，该行用 WARN 级别打印。"""
+    power = _value_as_float(row.get("power"))
+    if power is not None and power == WARN_POWER:
+        return "WARN"
+    tflops = _value_as_float(row.get("tflops"))
+    if tflops is not None and tflops < WARN_TFLOPS:
+        return "WARN"
+    return "INFO"
+
+
 def _format_dmi_table(rows):
-    """把解析结果按固定 5 列对齐打印。"""
+    """把解析结果按固定 5 列对齐，返回 ``(级别, 行)`` 列表。"""
     headers = [label for _, label in DMI_COLUMNS]
     values = [[str(row[key]) for key, _ in DMI_COLUMNS] for row in rows]
     widths = [max([len(headers[index])] + [len(row[index]) for row in values])
@@ -222,17 +320,18 @@ def _format_dmi_table(rows):
         return "| " + " | ".join(cell.ljust(widths[index])
                                  for index, cell in enumerate(cells)) + " |"
 
-    lines = [border, line(headers), border]
-    lines.extend(line(cells) for cells in values)
-    lines.append(border)
-    return "\n".join(lines)
+    entries = [("INFO", border), ("INFO", line(headers)), ("INFO", border)]
+    entries.extend((_row_level(row), line(cells))
+                   for row, cells in zip(rows, values))
+    entries.append(("INFO", border))
+    return entries
 
 
 def flops_check(args) -> int:
     run_log = RunLog(args, CHECK_ID)
     run_log.info("开始 FLOPS 检测 (ascend-dmi -f -t mxfp4)")
 
-    env = _load_env(run_log)
+    env = _load_env(args, run_log)
     if env is None:
         return 1
     run_log.ok("环境变量加载完成")
@@ -241,11 +340,17 @@ def flops_check(args) -> int:
     if binary is None:
         return 1
 
-    card_ids = _detect_card_ids()
-    if not card_ids:
+    detected = _detect_card_ids()
+    if not detected:
         run_log.fail("未在 /dev/davinci* 检测到可用 NPU 卡")
         return 1
-    run_log.info(f"检测到 {len(card_ids)} 张卡: {card_ids}")
+    run_log.info(f"检测到 {len(detected)} 张卡: {detected}")
+
+    card_ids = _select_card_ids(args, detected, run_log)
+    if card_ids is None:
+        return 1
+    if card_ids != detected:
+        run_log.info(f"-rank 选中 {len(card_ids)} 张卡: {card_ids}")
 
     outcomes = []
     with ThreadPoolExecutor(max_workers=len(card_ids)) as executor:
@@ -283,8 +388,8 @@ def flops_check(args) -> int:
 
     rows.sort(key=lambda row: row["device"])
     if rows:
-        for line in _format_dmi_table(rows).splitlines():
-            run_log.info(line)
+        for level, line in _format_dmi_table(rows):
+            run_log.log(level, line)
 
     run_log.write_results(rows)
     run_log.finish_log_dir()

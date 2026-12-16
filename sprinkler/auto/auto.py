@@ -3,7 +3,7 @@ import datetime
 
 from sprinkler.arguments import get_args
 from sprinkler.utils.utils import _RUN_PATH
-from sprinkler.auto.bandwidth.svm_bandwidth import svm_bandwidth
+from sprinkler.auto.bandwidth.svm import svm_bandwidth
 
 
 def device_online(args):
@@ -110,7 +110,7 @@ def auto_exec():
     if args.cluster_eth:
         cluster_eth(args)
     if args.npu_set_device:
-        npu_set_device(args)
+        rc = npu_set_device(args) or rc
     if args.npu_check_resource:
         npu_check_resource(args)
     if args.npu_kill:

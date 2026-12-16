@@ -93,12 +93,28 @@ def env_text_b64(name):
 def env_json_b64(name):
     return decode_json_b64(os.environ.get(name, ""), name=name)
 
-def validate_port(value):
+SVM_DEVICE_NUM_MAX = 16
+# The SVM test binary treats -port as a 32-bit base ID (it listens on
+# port + devid), not as a standard 16-bit TCP port, so 88888 is valid.
+SVM_PORT_MAX = 2**31 - 1
+
+
+def validate_svm_device_num(value):
     value = argparse_positive_int(value)
-    if not (0 < value < 65535):
-        error = f"{value} must in (0, 65535)"
+    if value > SVM_DEVICE_NUM_MAX:
+        error = f"{value} must be <= {SVM_DEVICE_NUM_MAX}"
         raise argparse.ArgumentTypeError(error)
     return value
+
+
+def validate_svm_port(value):
+    value = argparse_positive_int(value)
+    limit = SVM_PORT_MAX - (SVM_DEVICE_NUM_MAX - 1)
+    if value > limit:
+        error = f"{value} must be <= {limit}"
+        raise argparse.ArgumentTypeError(error)
+    return value
+
 
 def read_text_command_file(file_path):
     path = Path(file_path).expanduser()

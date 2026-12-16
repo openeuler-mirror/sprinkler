@@ -1,6 +1,7 @@
-"""升级目标凭据 —— 从 blade 行读取 BMC/OS 密码，转 ConnectionTarget。
+"""升级目标凭据 —— 从 blade 行 dict 读取 BMC/OS 密码，转 ConnectionTarget。
 
-blade 表的 bmc_password/os_password 按 Excel 原值存储；缺失时提示用户输入。
+blade 行 dict 由调用方提供（bmc_password/os_password 按 Excel 原值存放）；
+缺失密码时提示用户输入。
 """
 
 from sprinkler.utils.password_prompt import prompt_password
@@ -9,7 +10,7 @@ from sprinkler.utils.password_prompt import prompt_password
 def blade_to_connection_target(blade_row: dict, kind: str = "cpu_bmc"):
     """将 blade 行转换为 ConnectionTarget（密码缺失时交互式补齐）。
 
-    :param blade_row: blade 表行（dict 或 sqlite3.Row）
+    :param blade_row: blade 行 dict（由调用方提供）
     :param kind: 目标类型，决定使用 BMC 还是 OS 凭据：
         - ``cpu_bmc`` / ``npu_bmc`` / ``sfu_bmc`` / ``roce_bmc`` / ``cpu_1213`` / ``npu_1213`` → BMC 凭据
         - ``cpu_os`` → OS 凭据

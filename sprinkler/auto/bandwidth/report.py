@@ -10,7 +10,7 @@ SHEET_FIELDS = (("client_mean", "client_bw_average", "client_bw_samples"),
                 ("client_max", "client_bw_max", "client_bw_samples"),
                 ("server_mean", "server_bw_average", "server_bw_samples"),
                 ("server_min", "server_bw_min", "server_bw_samples"),
-                ("server_max", "server_bw_max", "client_bw_samples"))
+                ("server_max", "server_bw_max", "server_bw_samples"))
 SHEET_NAME_RE = re.compile(r"[:\\/?*\[\]]")
 NPU_LABEL_RE = re.compile(r"^NPU(\d+)$")
 PAIR_LABEL_RE = re.compile(r"^NPU(\d+)->NPU(\d+)")

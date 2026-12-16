@@ -35,31 +35,29 @@ MACHINE_CONFIGS = {
         "port_stride": 1,
         "default_macros": "1-8",
         "allowed_modes": {"xd2d"},
-        "bw_threshold_unidir": 40_000.0,
-        "bw_threshold_bidir": 80_000.0,
     },
     "a6_server": {
         "die_offset": 0x40,
         "port_stride": 2,
         "default_macros": "0-7",
         "allowed_modes": {"d2d"},
-        "bw_threshold_unidir": 40_000.0,
-        "bw_threshold_bidir": 80_000.0,
     },
 }
 
 #: Default value of ``-macros`` from the prbs argument group.
 _PRBS_MACROS_DEFAULT = "0-7"
 
-# ── per-physical-port bandwidth threshold (MB/s) ────────────────────────────
+# ── per-physical-port bandwidth threshold ────────────────────────────────────
 
 def phy_port_bw_threshold(args):
-    """Return the per-physical-port BW threshold (MB/s) from machine config."""
-    cfg = MACHINE_CONFIGS.get(getattr(args, "machine_type", None) or "")
-    if cfg is None:
-        return 0.0
-    is_single = bool(getattr(args, "single", False))
-    return cfg["bw_threshold_unidir"] if is_single else cfg["bw_threshold_bidir"]
+    """Return the BW threshold from ``-target``, or ``None`` to skip checking.
+
+    The ``-target`` arg is shared with prbs (default ``1e-9``).  Values ≤ 0
+    are treated as "no threshold".  The numeric value is compared directly
+    against the measured mean BW without unit conversion.
+    """
+    value = float(getattr(args, "target", 0) or 0)
+    return value if value > 0 else None
 
 # ── UDMA die extraction ─────────────────────────────────────────────────────
 

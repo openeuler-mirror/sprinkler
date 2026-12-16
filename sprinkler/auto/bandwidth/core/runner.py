@@ -292,8 +292,7 @@ def run_physical_port_bandwidth(args, run_log):
     executor = UrmaCommandExecutor(args=phase_args)
     resolver = UrmaShowResolver(executor)
     threshold = phy_port_bw_threshold(args)
-    run_log.info(f"phy_port bw_threshold={threshold:.0f} MB/s "
-                 f"({'unidirectional' if getattr(args, 'single', False) else 'bidirectional'})")
+    run_log.info(f"phy_port bw_threshold={f'{threshold:.0f}' if threshold else 'none'}")
     runner = UrmaTrafficRunner(args=phase_args, run_log=run_log, show_resolver=resolver,
                                bw_threshold=threshold)
 

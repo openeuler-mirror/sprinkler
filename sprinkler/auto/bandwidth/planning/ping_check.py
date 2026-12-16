@@ -298,6 +298,13 @@ def log_ping_start(run_log, pairs):
         seen.add(key)
         run_log.info(f"target={key[0]} host={key[1]}")
 
+
+def plan_ping_pairs(args, run_log=None):
+    _, ranks, pairs = plan_eid_pairs(args, run_log)
+    pairs, skipped = partition_executable_pairs(pairs)
+    return ranks, skipped, pairs
+
+
 def ping_check_execute(args):
     run_log = RunLog(args, default_check_id=CHECK_ID)
     run_log.info(f"log_dir={run_log.path}")
@@ -307,8 +314,7 @@ def ping_check_execute(args):
         run_log._log_result(result, result_view)
 
     try:
-        _, ranks, pairs = plan_eid_pairs(args, run_log)
-        pairs, skipped = partition_executable_pairs(pairs)
+        ranks, skipped, pairs = plan_ping_pairs(args, run_log)
         run_log.info(f"rank={','.join(str(rank) for rank in ranks)} pair_total={len(pairs)} "
                      f"skipped_no_topo_mapping={skipped}")
         log_ping_start(run_log, pairs)

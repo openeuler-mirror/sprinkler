@@ -106,7 +106,12 @@ class TargetContext:
                 indexes = parse_range(local)
                 if not indexes:
                     raise ValueError(f"-local contains no valid indexes: {local}")
-                self._local_targets = [self.direct_values[i] for i in indexes if i < len(self.direct_values)]
+                targets = self._direct_targets("cpu_os")
+                missing = [i for i in indexes if i < 0 or i >= len(targets)]
+                if missing:
+                    available = f"0-{len(targets) - 1}" if targets else "none"
+                    raise ValueError(f"-local index {missing[0]} is outside target range {available}")
+                self._local_targets = [targets[i] for i in indexes]
             else:
                 selector = TargetSelector(self._local_args(local))
                 builder = TargetBuilder(selector.user, "")

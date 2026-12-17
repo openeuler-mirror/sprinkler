@@ -84,8 +84,13 @@ sprinkler --flops -target 3000
 # -node IP格式：IP[,IP...];user[,user...];pwd[,pwd...]
 sprinkler --flops -node '10.0.0.1,10.0.0.2;root,root;pwd1,pwd2'
 
-# 集群 xlsx / 结构化 node
+# -ip 直连（可配合 -user / -pwd）
+sprinkler --flops -ip 10.0.0.1,10.0.0.2 -user root -pwd pwd1
+
+# xlsx / 超节点 / 机柜 / 结构化 node
 sprinkler --flops -xlsx /path/to/superpod_0.xlsx
+sprinkler --flops -sp 0
+sprinkler --flops -ca 1
 sprinkler --flops -sp 0 -ca 1 -node 0-7
 sprinkler --flops -node "{s0:[c0:0-7,c1:0-6]}"
 
@@ -114,8 +119,7 @@ sprinkler --flops -node '10.0.0.1,10.0.0.2;root,root;pwd1,pwd2' \
 | `-node` / `-ip` / `-xlsx` / `-sp` / `-ca` | 远端目标选择（复用全局目标解析）；指定任一即进入远端模式 | 不传时在本机执行 |
 | `-parallel` | 远端模式下节点间并发数 | `8` |
 
-卡数量由 `/dev/davinci*` 自动探测；不指定 `-rank` 时检测全部卡，指定后只检测
-选中的卡。
+卡数量由 `/dev/davinci*` 自动探测；不指定 `-rank` 时检测全部卡，指定后只检测选中的卡。
 
 远端模式下，`-driver-path` / `-cann-path` / `-dmi-path` 表示**远端主机上**的
 脚本路径，对所有远端节点生效，不在控制机做本地存在性检查。`-node` 的 IP 格式可
@@ -146,8 +150,7 @@ sprinkler --flops -node '10.0.0.1,10.0.0.2;root,root;pwd1,pwd2' \
   直接报错“请先安装 ascend-dmi”。
 - 在加载后的环境中执行 `which ascend-dmi`，并校验二进制存在且可执行；不满足时
   同样提示“请先安装 ascend-dmi”。
-- 并发执行会同时占用多张卡，建议在设备空闲或维护窗口运行；部分环境下读取设备
-  和驱动需要 root 权限。
+- 并发执行会同时占用多张卡，建议在设备空闲或维护窗口运行；部分环境下读取设备和驱动需要 root 权限。
 
 ## 执行逻辑与判定
 

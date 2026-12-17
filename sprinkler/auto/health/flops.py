@@ -86,91 +86,71 @@ def _option_passed(*names):
     return False
 
 
-def _resolve_script_env(args, run_log: RunLog, option_names, attr, default, label):
-    """显式传入路径优先，否则使用默认路径；显式路径必须存在。"""
+def _resolve_script_env(args, run_log: RunLog, option_names, attr, default,
+                        label, remote=False):
+    """显式传入路径优先，否则使用默认路径；返回 ``(路径, 是否显式)``。"""
     if not _option_passed(*option_names):
-        return default
-
-    path = os.path.expanduser(str(getattr(args, attr, "") or "").strip())
+        return default, False
+    value = str(getattr(args, attr, "") or "").strip()
+    if remote:
+        if not value:
+            run_log.fail(f"{label} 路径为空")
+            return None, True
+        path = value
+        run_log.info(f"使用 {option_names[0]} 指定的 {label}(远端): {path}")
+        return path, True
+    path = os.path.expanduser(value)
     if not os.path.isfile(path):
         run_log.fail(f"{label} 文件不存在: {path}")
-        return None
-
+        return None, True
     run_log.info(f"使用 {option_names[0]} 指定的 {label}: {path}")
-    return path
-
-
-def _resolve_driver_env(args, run_log: RunLog):
-    return _resolve_script_env(args, run_log, ("-driver-path", "-driver_path"),
-                               "driver_path", DRIVER_ENV, "driver setenv")
-
-
-def _resolve_cann_env(args, run_log: RunLog):
-    return _resolve_script_env(args, run_log, ("-cann-path", "-cann_path"),
-                               "cann_path", DEFAULT_CANN_ENV, "CANN set_env")
-
-
-def _resolve_dmi_env(args, run_log: RunLog):
-    return _resolve_script_env(args, run_log, ("-dmi-path", "-dmi_path"),
-                               "dmi_path", TOOLBOX_ENV, "DMI toolbox set_env")
+    return path, True
 
 
 def _load_env(args, run_log: RunLog):
     """在 bash 中 source 环境脚本并返回加载后的环境变量字典。"""
-    driver_env = _resolve_driver_env(args, run_log)
+    driver_env, _ = _resolve_script_env(args, run_log, ("-driver-path", "-driver_path"),
+                                        "driver_path", DRIVER_ENV, "driver setenv")
     if driver_env is None:
         return None
-
-    cann_env = _resolve_cann_env(args, run_log)
+    cann_env, _ = _resolve_script_env(args, run_log, ("-cann-path", "-cann_path"),
+                                      "cann_path", DEFAULT_CANN_ENV, "CANN set_env")
     if cann_env is None:
         return None
-
-    dmi_env = _resolve_dmi_env(args, run_log)
+    dmi_env, _ = _resolve_script_env(args, run_log, ("-dmi-path", "-dmi_path"),
+                                     "dmi_path", TOOLBOX_ENV, "DMI toolbox set_env")
     if dmi_env is None:
         return None
-
     if not os.path.isfile(dmi_env):
         run_log.fail(f"未找到 {dmi_env}，请先安装 ascend-dmi")
         return None
-
     scripts = [driver_env, cann_env, dmi_env]
-    missing = [path for path in scripts if not os.path.isfile(path)]
-    for path in missing:
-        run_log.info(f"环境脚本不存在，跳过: {path}")
-
+    for path in scripts:
+        if not os.path.isfile(path):
+            run_log.info(f"环境脚本不存在，跳过: {path}")
     scripts = [path for path in scripts if os.path.isfile(path)]
     if not scripts:
         run_log.fail("未找到任何 Ascend 环境脚本，无法继续")
         return None
-
-    source_cmds = " && ".join(
-        f"source {shlex.quote(path)} >/dev/null" for path in scripts
-    )
+    source_cmds = " && ".join(f"source {shlex.quote(path)} >/dev/null" for path in scripts)
     try:
-        result = subprocess.run(
-            ["bash", "-c", f"{source_cmds} && env -0"],
-            capture_output=True,
-            timeout=30,
-        )
+        result = subprocess.run(["bash", "-c", f"{source_cmds} && env -0"],
+                                capture_output=True, timeout=30)
     except FileNotFoundError:
         run_log.fail("未找到 bash，无法加载环境变量")
         return None
     except subprocess.TimeoutExpired:
         run_log.fail("加载环境变量超时")
         return None
-
     if result.returncode != 0:
         err = result.stderr.decode("utf-8", errors="replace").strip()
         run_log.fail(f"加载环境变量失败: {err or 'bash 返回非零'}")
         return None
-
     env = {}
     for item in result.stdout.split(b"\0"):
         if b"=" in item:
             key, value = item.split(b"=", 1)
-            env[key.decode("utf-8", errors="replace")] = value.decode(
-                "utf-8", errors="replace"
-            )
+            env[key.decode("utf-8", errors="replace")] = value.decode("utf-8", errors="replace")
     if not env:
         run_log.fail("环境变量为空，source 脚本可能提前退出")
         return None
@@ -180,33 +160,25 @@ def _load_env(args, run_log: RunLog):
 def _resolve_ascend_dmi(env, run_log: RunLog):
     """在已加载环境中执行 which ascend-dmi，并校验二进制存在且可执行。"""
     try:
-        result = subprocess.run(
-            ["bash", "-c", "which ascend-dmi"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            env=env,
-        )
+        result = subprocess.run(["bash", "-c", "which ascend-dmi"], capture_output=True,
+                                text=True, timeout=10, env=env)
     except FileNotFoundError:
         run_log.fail("未找到 bash，无法查询 ascend-dmi，请先安装 ascend-dmi")
         return None
     except subprocess.TimeoutExpired:
         run_log.fail("查询 ascend-dmi 超时，请先安装 ascend-dmi")
         return None
-
-    binary = (result.stdout or "").strip().splitlines()
-    binary = binary[0].strip() if binary else ""
+    lines = (result.stdout or "").strip().splitlines()
+    binary = lines[0].strip() if lines else ""
     if result.returncode != 0 or not binary:
         run_log.fail("未找到 ascend-dmi 可执行文件，请先安装 ascend-dmi")
         return None
-
     if not os.path.isfile(binary):
         run_log.fail(f"ascend-dmi 文件不存在: {binary}，请先安装 ascend-dmi")
         return None
     if not os.access(binary, os.X_OK):
         run_log.fail(f"ascend-dmi 没有可执行权限: {binary}，请先安装 ascend-dmi")
         return None
-
     run_log.ok(f"ascend-dmi 路径: {binary}")
     return binary
 
@@ -278,16 +250,12 @@ def _run_card(card_id, binary, env, timeout, dmi_type):
 def _parse_dmi_output(text):
     """解析 ascend-dmi 表格：Device / Execute Times / Duration(ms) / 算力 / Power(W)。
 
-    不依赖列宽或分隔线长度：先定位表头，再从表头提取算力列标题（如
-    ``TFLOPS@FP32`` / ``TOPS@INT8``），最后按空白分词并校验 5 个字段。
+    不依赖列宽或分隔线长度：先定位表头并从表头提取算力列标题（如
+    ``TFLOPS@FP32`` / ``TOPS@INT8``），再按空白分词校验 5 个字段。
     返回 ``(rows, reason, compute_label)``。
     """
     content = str(text or "").replace("\r", "")
-    rows = []
-    rejects = []
-    header_seen = False
-    compute_label = ""
-
+    rows, rejects, header_seen, compute_label = [], [], False, ""
     for raw in content.splitlines():
         line = raw.strip()
         if not line:
@@ -298,31 +266,20 @@ def _parse_dmi_output(text):
             if match and not compute_label:
                 compute_label = match.group(0)
             continue
-        if DMI_SEPARATOR_RE.match(line):
+        if DMI_SEPARATOR_RE.match(line) or not header_seen:
             continue
-        if not header_seen:
-            continue
-
         parts = line.split()
         if not parts[0].isdigit():
             continue
         if len(parts) != len(DMI_COLUMNS):
             rejects.append((line, f"应为 {len(DMI_COLUMNS)} 列，实际 {len(parts)} 列"))
             continue
-        bad_tokens = [token for token in parts[1:]
-                      if not DMI_NUMBER_RE.match(token)]
+        bad_tokens = [token for token in parts[1:] if not DMI_NUMBER_RE.match(token)]
         if bad_tokens:
             rejects.append((line, f"字段非法: {', '.join(bad_tokens)}"))
             continue
-
-        rows.append({
-            "device": int(parts[0]),
-            "execute_times": parts[1],
-            "duration_ms": parts[2],
-            "compute": parts[3],
-            "power": parts[4],
-        })
-
+        rows.append({"device": int(parts[0]), "execute_times": parts[1],
+                     "duration_ms": parts[2], "compute": parts[3], "power": parts[4]})
     if rows:
         return rows, "", compute_label
     if not content.strip():
@@ -401,16 +358,28 @@ def _is_remote(args):
     return remote or bool(os.environ.get("SPRINKLER_REMOTE_PLAN_B64", "").strip())
 
 
-def _resolve_remote_script_env(args, run_log: RunLog, option_names, attr, default, label):
-    """远端模式下的脚本路径：显式指定优先，不在本机做存在性检查。"""
-    if not _option_passed(*option_names):
-        return default, False
-    value = str(getattr(args, attr, "") or "").strip()
-    if not value:
-        run_log.fail(f"{label} 路径为空")
-        return None, True
-    run_log.info(f"使用 {option_names[0]} 指定的 {label}(远端): {value}")
-    return value, True
+def _consume_card_result(run_log: RunLog, card_id, returncode, stdout, stderr,
+                         error, node_label=None):
+    """处理单卡执行结果：失败/解析失败打日志，返回 ``(rows, 算力列, 是否成功)``。"""
+    prefix = f"[{node_label}] " if node_label else ""
+    detail_prefix = f"[{node_label}]" if node_label else ""
+    if returncode != 0 or error:
+        detail = error
+        if not detail:
+            output_lines = stderr.strip().splitlines() or stdout.strip().splitlines()
+            detail = output_lines[-1] if output_lines else "无输出"
+        run_log.fail(f"{prefix}NPU Card {card_id} 执行失败 (rc={returncode}): {detail}")
+        if stdout.strip():
+            run_log.detail(f"{detail_prefix}[card {card_id}] stdout:\n{stdout.rstrip()}")
+        if stderr.strip():
+            run_log.detail(f"{detail_prefix}[card {card_id}] stderr:\n{stderr.rstrip()}")
+        return [], "", False
+    parsed, reason, label_text = _parse_dmi_output(stdout)
+    if not parsed:
+        run_log.fail(f"{prefix}NPU Card {card_id} 执行成功但未解析到有效结果: {reason}")
+        run_log.detail(f"{detail_prefix}[card {card_id}] stdout:\n{stdout.rstrip()}")
+        return [], "", False
+    return parsed, label_text, True
 
 
 def _build_remote_script(driver_env, driver_explicit, cann_env, cann_explicit,
@@ -427,110 +396,59 @@ def _build_remote_script(driver_env, driver_explicit, cann_env, cann_explicit,
         f"CARD_TIMEOUT={int(card_timeout)}",
         r'''
 if [ ! -f "$DMI_ENV" ]; then
-  if [ "$DMI_REQUIRED" = "1" ]; then
-    echo "__SPRINKLER_DMI_ERROR__ DMI toolbox set_env 文件不存在: $DMI_ENV"
-  else
-    echo "__SPRINKLER_DMI_ERROR__ 未找到 $DMI_ENV，请先安装 ascend-dmi"
-  fi
-  exit 1
+  [ "$DMI_REQUIRED" = "1" ] && { echo "__SPRINKLER_DMI_ERROR__ DMI toolbox set_env 文件不存在: $DMI_ENV"; exit 1; }
+  echo "__SPRINKLER_DMI_ERROR__ 未找到 $DMI_ENV，请先安装 ascend-dmi"; exit 1
 fi
-
+die() { echo "__SPRINKLER_DMI_ERROR__ $*"; exit 1; }
 apply_env() {
-  path="$1"; required="$2"; label="$3"
-  if [ -f "$path" ]; then
-    if ! source "$path" >/dev/null; then
-      echo "__SPRINKLER_DMI_ERROR__ 加载环境变量失败: $path"
-      exit 1
-    fi
-  elif [ "$required" = "1" ]; then
-    echo "__SPRINKLER_DMI_ERROR__ $label 文件不存在: $path"
-    exit 1
-  else
-    echo "__SPRINKLER_DMI_NOTE__ 环境脚本不存在，跳过: $path"
-  fi
+  if [ -f "$1" ]; then source "$1" >/dev/null || die "加载环境变量失败: $1"
+  elif [ "$2" = "1" ]; then die "$3 文件不存在: $1"
+  else echo "__SPRINKLER_DMI_NOTE__ 环境脚本不存在，跳过: $1"; fi
 }
-
 apply_env "$DRIVER_ENV" "$DRIVER_REQUIRED" "driver setenv"
 apply_env "$CANN_ENV" "$CANN_REQUIRED" "CANN set_env"
 apply_env "$DMI_ENV" "1" "DMI toolbox set_env"
-
-BIN=$(which ascend-dmi 2>/dev/null)
-if [ -z "$BIN" ]; then
-  echo "__SPRINKLER_DMI_ERROR__ 未找到 ascend-dmi 可执行文件，请先安装 ascend-dmi"
-  exit 1
-fi
-if [ ! -f "$BIN" ]; then
-  echo "__SPRINKLER_DMI_ERROR__ ascend-dmi 文件不存在: $BIN，请先安装 ascend-dmi"
-  exit 1
-fi
-if [ ! -x "$BIN" ]; then
-  echo "__SPRINKLER_DMI_ERROR__ ascend-dmi 没有可执行权限: $BIN，请先安装 ascend-dmi"
-  exit 1
-fi
+BIN=$(which ascend-dmi 2>/dev/null) || true
+[ -n "$BIN" ] || die "未找到 ascend-dmi 可执行文件，请先安装 ascend-dmi"
+[ -f "$BIN" ] || die "ascend-dmi 文件不存在: $BIN，请先安装 ascend-dmi"
+[ -x "$BIN" ] || die "ascend-dmi 没有可执行权限: $BIN，请先安装 ascend-dmi"
 echo "__SPRINKLER_DMI_NOTE__ ascend-dmi 路径: $BIN"
-
 CARDS=""
 for p in /dev/davinci[0-9]*; do
   [ -e "$p" ] || continue
-  name=${p##*/}
-  num=${name#davinci}
+  num=${p##*/davinci}
   case "$num" in ''|*[!0-9]*) continue;; esac
   CARDS="$CARDS $num"
 done
 CARDS=$(printf '%s\n' $CARDS | sort -n | tr '\n' ' ')
-if [ -z "$CARDS" ]; then
-  echo "__SPRINKLER_DMI_ERROR__ 未在 /dev/davinci* 检测到可用 NPU 卡"
-  exit 1
-fi
+[ -n "$CARDS" ] || die "未在 /dev/davinci* 检测到可用 NPU 卡"
 echo "__SPRINKLER_DMI_CARDS__ $CARDS"
-
 if [ -n "$RANK_LIST" ]; then
-  SELECTED=""
-  SKIPPED=""
+  SELECTED=""; SKIPPED=""
   for r in $RANK_LIST; do
-    case " $CARDS " in
-      *" $r "*) SELECTED="$SELECTED $r";;
-      *) SKIPPED="$SKIPPED $r";;
-    esac
+    case " $CARDS " in *" $r "*) SELECTED="$SELECTED $r";; *) SKIPPED="$SKIPPED $r";; esac
   done
-  if [ -n "$SKIPPED" ]; then
-    echo "__SPRINKLER_DMI_SKIPPED__ $SKIPPED"
-  fi
+  [ -n "$SKIPPED" ] && echo "__SPRINKLER_DMI_SKIPPED__ $SKIPPED"
   SELECTED=$(printf '%s\n' $SELECTED | sort -n | tr '\n' ' ')
-  if [ -z "$SELECTED" ]; then
-    echo "__SPRINKLER_DMI_ERROR__ -rank 指定的卡均不存在"
-    exit 1
-  fi
+  [ -n "$SELECTED" ] || die "-rank 指定的卡均不存在"
 else
   SELECTED="$CARDS"
 fi
 echo "__SPRINKLER_DMI_SELECTED__ $SELECTED"
-
-TMP=$(mktemp -d) || { echo "__SPRINKLER_DMI_ERROR__ 创建临时目录失败"; exit 1; }
+TMP=$(mktemp -d) || die "创建临时目录失败"
 trap 'rm -rf "$TMP"' EXIT
-
 TIMEOUT_CMD=""
-if command -v timeout >/dev/null 2>&1; then
-  TIMEOUT_CMD="timeout $CARD_TIMEOUT"
-fi
-
+command -v timeout >/dev/null 2>&1 && TIMEOUT_CMD="timeout $CARD_TIMEOUT"
 for id in $SELECTED; do
-  (
-    $TIMEOUT_CMD "$BIN" -f -t "$DMI_TYPE" -d "$id" -q >"$TMP/$id.out" 2>"$TMP/$id.err"
-    echo $? > "$TMP/$id.rc"
-  ) &
+  ( $TIMEOUT_CMD "$BIN" -f -t "$DMI_TYPE" -d "$id" -q >"$TMP/$id.out" 2>"$TMP/$id.err"; echo $? > "$TMP/$id.rc" ) &
 done
 wait
-
 for id in $SELECTED; do
-  rc=$(cat "$TMP/$id.rc" 2>/dev/null)
-  [ -n "$rc" ] || rc=255
+  rc=$(cat "$TMP/$id.rc" 2>/dev/null); [ -n "$rc" ] || rc=255
   echo "__SPRINKLER_DMI_BEGIN__ $id $rc"
-  cat "$TMP/$id.out" 2>/dev/null
-  echo ""
+  cat "$TMP/$id.out" 2>/dev/null; echo ""
   echo "__SPRINKLER_DMI_STDERR__"
-  cat "$TMP/$id.err" 2>/dev/null
-  echo ""
+  cat "$TMP/$id.err" 2>/dev/null; echo ""
   echo "__SPRINKLER_DMI_END__ $id"
 done
 ''',
@@ -601,19 +519,19 @@ def _run_remote(args, run_log: RunLog, dmi_type, compute_target) -> int:
         run_log.fail("未选择 CPU OS 节点")
         return 1
 
-    driver_env, driver_explicit = _resolve_remote_script_env(
+    driver_env, driver_explicit = _resolve_script_env(
         args, run_log, ("-driver-path", "-driver_path"),
-        "driver_path", DRIVER_ENV, "driver setenv")
+        "driver_path", DRIVER_ENV, "driver setenv", remote=True)
     if driver_env is None:
         return 1
-    cann_env, cann_explicit = _resolve_remote_script_env(
+    cann_env, cann_explicit = _resolve_script_env(
         args, run_log, ("-cann-path", "-cann_path"),
-        "cann_path", DEFAULT_CANN_ENV, "CANN set_env")
+        "cann_path", DEFAULT_CANN_ENV, "CANN set_env", remote=True)
     if cann_env is None:
         return 1
-    dmi_env, dmi_explicit = _resolve_remote_script_env(
+    dmi_env, dmi_explicit = _resolve_script_env(
         args, run_log, ("-dmi-path", "-dmi_path"),
-        "dmi_path", TOOLBOX_ENV, "DMI toolbox set_env")
+        "dmi_path", TOOLBOX_ENV, "DMI toolbox set_env", remote=True)
     if dmi_env is None:
         return 1
 
@@ -692,27 +610,12 @@ def _run_remote(args, run_log: RunLog, dmi_type, compute_target) -> int:
         node_label = ""
         for card_id, card_rc, card_out, card_err in payload["outcomes"]:
             total += 1
-            if card_rc != 0:
-                if card_rc == 124:
-                    detail = f"执行超时(>{DMI_TIMEOUT}s)"
-                else:
-                    output_lines = card_err.strip().splitlines() or card_out.strip().splitlines()
-                    detail = output_lines[-1] if output_lines else "无输出"
-                run_log.fail(f"[{label}] NPU Card {card_id} 执行失败 (rc={card_rc}): {detail}")
-                if card_out.strip():
-                    run_log.detail(f"[{label}][card {card_id}] stdout:\n{card_out.rstrip()}")
-                if card_err.strip():
-                    run_log.detail(f"[{label}][card {card_id}] stderr:\n{card_err.rstrip()}")
+            error = f"执行超时(>{DMI_TIMEOUT}s)" if card_rc == 124 else None
+            parsed, label_text, ok = _consume_card_result(
+                run_log, card_id, card_rc, card_out, card_err, error, node_label=label)
+            if not ok:
                 failed = True
                 continue
-
-            parsed, reason, label_text = _parse_dmi_output(card_out)
-            if not parsed:
-                run_log.fail(f"[{label}] NPU Card {card_id} 执行成功但未解析到有效结果: {reason}")
-                run_log.detail(f"[{label}][card {card_id}] stdout:\n{card_out.rstrip()}")
-                failed = True
-                continue
-
             if label_text and not node_label:
                 node_label = label_text
             for row in parsed:
@@ -773,26 +676,12 @@ def _run_local(args, run_log: RunLog, dmi_type, compute_target) -> int:
     compute_label = ""
     passed = 0
     for card_id, returncode, stdout, stderr, error in outcomes:
-        if returncode != 0 or error:
-            detail = error
-            if not detail:
-                output_lines = stderr.strip().splitlines() or stdout.strip().splitlines()
-                detail = output_lines[-1] if output_lines else "无输出"
-            run_log.fail(f"NPU Card {card_id} 执行失败 (rc={returncode}): {detail}")
-            if stdout.strip():
-                run_log.detail(f"[card {card_id}] stdout:\n{stdout.rstrip()}")
-            if stderr.strip():
-                run_log.detail(f"[card {card_id}] stderr:\n{stderr.rstrip()}")
+        parsed, label_text, ok = _consume_card_result(
+            run_log, card_id, returncode, stdout, stderr, error)
+        if not ok:
             continue
-
-        parsed, reason, label = _parse_dmi_output(stdout)
-        if not parsed:
-            run_log.fail(f"NPU Card {card_id} 执行成功但未解析到有效结果: {reason}")
-            run_log.detail(f"[card {card_id}] stdout:\n{stdout.rstrip()}")
-            continue
-
-        if label and not compute_label:
-            compute_label = label
+        if label_text and not compute_label:
+            compute_label = label_text
         rows.extend(parsed)
         passed += 1
 

@@ -210,18 +210,12 @@ sprinkler --flops -node '10.0.0.1,10.0.0.2;root,root;pwd1,pwd2' \
 **远端多节点（`-node '10.0.0.1,10.0.0.2;root,root;pwd1,pwd2'`）**
 
 ```text
-2026-12-16 01:00:00 | INFO  | flops | 开始 FLOPS 检测 (ascend-dmi -f -t mxfp4)
-2026-12-16 01:00:02 | INFO  | flops | [10.0.0.1] ascend-dmi 路径: /usr/local/Ascend/.../ascend-dmi
-2026-12-16 01:00:02 | INFO  | flops | [10.0.0.1] 检测到 8 张卡: [0, 1, 2, 3, 4, 5, 6, 7]
-2026-12-16 01:00:02 | INFO  | flops | [10.0.0.2] ascend-dmi 路径: /usr/local/Ascend/.../ascend-dmi
-2026-12-16 01:00:02 | INFO  | flops | [10.0.0.2] 检测到 8 张卡: [0, 1, 2, 3, 4, 5, 6, 7]
 2026-12-16 01:00:12 | INFO  | flops | 节点：10.0.0.1
 2026-12-16 01:00:12 | INFO  | flops | | Device | Execute Times | Duration(ms) | TFLOPS@MXFP4 | Power(W) |
 2026-12-16 01:00:12 | INFO  | flops | | 0      | 1,152,000,000 | 3892.476     | 1234.567     | 812.8    |
 2026-12-16 01:00:12 | INFO  | flops | 节点：10.0.0.2
 2026-12-16 01:00:12 | INFO  | flops | | Device | Execute Times | Duration(ms) | TFLOPS@MXFP4 | Power(W) |
 2026-12-16 01:00:12 | INFO  | flops | | 0      | 1,152,000,000 | 3892.476     | 1234.567     | 812.8    |
-2026-12-16 01:00:12 | INFO  | flops | log_dir=/path/to/sprinkler_logs/flops/20261216_010000
 ```
 
 **存在告警（仍返回 0）**

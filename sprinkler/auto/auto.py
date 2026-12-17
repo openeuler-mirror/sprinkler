@@ -139,7 +139,7 @@ def auto_exec():
         get_eid_pairs(args)
     if args.ping_check:
         from sprinkler.auto.bandwidth.planning.ping_check import ping_check_execute
-        ping_check_execute(args)
+        rc = ping_check_execute(args) or rc
     if getattr(args, "pn_check", False):
         from sprinkler.checker.serdes import pn_check_execute
         pn_check_execute(args)
@@ -227,4 +227,3 @@ def pod_manager_check(args):
     """PoDManager纳管条件检查"""
     from sprinkler.auto.podm.manager.podmanager_check import pod_manager_check as pod_check
     return pod_check(args)
-

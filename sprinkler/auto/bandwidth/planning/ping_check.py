@@ -7,7 +7,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 
-from sprinkler.auto.bandwidth.planning.eid_pairs import partition_executable_pairs, plan_eid_pairs
 from sprinkler.auto.bandwidth.common import command_result, is_xboard_pair, has_link_distinction, link_suffix, compact_target_text, pair_target, pair_context, display_reason, role_eid, role_execute_eid, execution_host, missing_xboard_fields, grouped, XBOARD_PING_REQUIRED_FIELDS
 from sprinkler.base.log import RunLog
 from sprinkler.base.results import CommandResultView
@@ -61,10 +60,14 @@ class PingCheckResultView:
         return self.command_view.output_blocks(item, ok, show_output)
 
 class PingCheckRunner:
-    def __init__(self, args=None, run_log=None):
+    def __init__(self, args=None, run_log=None, targets=None):
         self.args = args
         self.run_log = run_log
         self.ssh_runner = create_runner(args=args, run_log=None, connection_type="ssh_os")
+        self.targets_by_host = {
+            str(target.host or "").strip(): target for target in targets or []
+            if str(target.host or "").strip()
+        }
 
     def run(self, pairs, on_result=None):
         results = [None] * len(pairs)
@@ -109,11 +112,11 @@ class PingCheckRunner:
 
     def lane_key(self, index, pair):
         if pair.get("runner") == "host":
-            return "host", index
+            host = execution_host(pair)
+            return ("host", index) if is_local_cpu_host(host) else ("remote", host)
         if pair.get("runner") != "npu":
             return "config", index
-        host = str(pair.get("client_cpu_host") or "").strip() if is_xboard_pair(pair) else "local"
-        host = host or "local"
+        host = execution_host(pair) or "local"
         return (("npu", role_execute_eid(pair, "client") or index) if is_local_cpu_host(host)
                 else ("remote", host))
 
@@ -132,15 +135,20 @@ class PingCheckRunner:
                 elif not pair.get("ok"):
                     result = self.fail_result(pair, "config", pair.get("reason") or "bad eid pair")
                 elif pair.get("runner") == "host":
-                    result = self.run_local(pair)
+                    host = execution_host(pair)
+                    if is_local_cpu_host(host):
+                        result = self.run_local(pair)
+                    else:
+                        remote.append({"index": index, "pair": pair, "host": host,
+                                       "command": self.command(pair)})
+                        continue
                 elif pair.get("runner") == "npu":
                     if not role_eid(pair, "client") or not role_eid(pair, "server"):
                         result = self.fail_result(pair, "config", "eid missing")
                     elif not role_execute_eid(pair, "client"):
                         result = self.fail_result(pair, "config", "client_execute_eid missing")
                     else:
-                        host = (str(pair.get("client_cpu_host") or "").strip()
-                                if is_xboard_pair(pair) else "local") or "local"
+                        host = execution_host(pair) or "local"
                         command = npu_os_command(role_execute_eid(pair, "client"), self.command(pair))
                         if not is_local_cpu_host(host):
                             remote.append({"index": index, "pair": pair, "host": host, "command": command})
@@ -204,8 +212,13 @@ class PingCheckRunner:
     def run_npu_group(self, items, on_result=None):
         first = items[0]["pair"]
         host = items[0]["host"]
-        meta = {"kind": "npu_os", "rank": first.get("client_rank"), "subsystem": "npu_os"}
-        target = ConnectionTarget(name=str(first.get("client_target") or host), host=host, meta=meta)
+        base = self.targets_by_host.get(host)
+        if base is not None:
+            target = ConnectionTarget(name=base.name or host, host=base.host, port=base.port,
+                                      user=base.user, password=base.password, meta=base.meta)
+        else:
+            meta = {"kind": "npu_os", "rank": first.get("client_rank"), "subsystem": "npu_os"}
+            target = ConnectionTarget(name=str(first.get("client_target") or host), host=host, meta=meta)
         commands = [item["command"] for item in items]
         converted = []
         def handle_result(result):
@@ -299,29 +312,24 @@ def log_ping_start(run_log, pairs):
         run_log.info(f"target={key[0]} host={key[1]}")
 
 
-def plan_ping_pairs(args, run_log=None):
-    _, ranks, pairs = plan_eid_pairs(args, run_log)
-    pairs, skipped = partition_executable_pairs(pairs)
-    return ranks, skipped, pairs
-
-
 def ping_check_execute(args):
     run_log = RunLog(args, default_check_id=CHECK_ID)
     run_log.info(f"log_dir={run_log.path}")
+    from sprinkler.auto.bandwidth.planning.remote_ping_check import run_remote_ping_check
+    from sprinkler.utils.utils import argv_has_flag
+
+    mode = args.mode if argv_has_flag("-mode") else None
     result_view = PingCheckResultView(run_log.formatter)
 
     def on_result(result):
         run_log._log_result(result, result_view)
 
     try:
-        ranks, skipped, pairs = plan_ping_pairs(args, run_log)
-        run_log.info(f"rank={','.join(str(rank) for rank in ranks)} pair_total={len(pairs)} "
-                     f"skipped_no_topo_mapping={skipped}")
-        log_ping_start(run_log, pairs)
-        results = PingCheckRunner(args=args, run_log=run_log).run(pairs, on_result=on_result)
+        outcome = run_remote_ping_check(args, run_log=run_log, on_result=on_result, mode=mode)
     except Exception as exc:
         return run_log.fail_error(CHECK_ID, exc)
 
+    results = outcome["results"]
     run_log.write_results(results)
     passed = sum(1 for result in results if run_log.formatter.result_ok(result))
     total = len(results)

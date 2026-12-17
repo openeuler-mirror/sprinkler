@@ -20,7 +20,7 @@ Sprinkler
 pip install -e sprinkler
 
 sprinkler -device-online
-sprinkler -ping-check
+sprinkler -ping-check -ip 10.0.0.1 -rank 0-7
 sprinkler -urma-bandwidth
 sprinkler -cluster-bw
 sprinkler -cluster-mpi

@@ -285,15 +285,22 @@ class ClusterInventoryCollector:
                            missing_fields="inventory", cmd="cluster inventory", target=f"inventory:{label}",
                            host=target.host, port=target.port, backend="collector", stderr=reason)
 
-    def collect_with_client(self, client, target):
+    def collect_host_with_client(self, client, target, local_fallback=True):
         rootinfo_text = self.read_file(client, target, self.rootinfo)
         topo_path = self.remote_topo_path(rootinfo_text)
         topo_text = self.read_file(client, target, topo_path) if topo_path else ""
         root_data = json.loads(str(rootinfo_text or "{}"))
         device_ids = unique_ints(item.get("device_id") for item in root_data.get("rank_list") or []
                                  if isinstance(item, dict))
-        host_device_pairs = self.read_host_device_pairs(client, target, device_ids)
-        return self.builder.from_text(target, rootinfo_text, topo_text=topo_text, host_device_pairs=host_device_pairs)
+        host_device_pairs = self.read_host_device_pairs(
+            client, target, device_ids, local_fallback=local_fallback)
+        topo_data = json.loads(topo_text) if str(topo_text or "").strip() else None
+        topology = RootInfoTopology.from_data(root_data, topo_data=topo_data)
+        inventory = self.builder.from_topology(target, topology, host_device_pairs)
+        return topology, host_device_pairs, inventory
+
+    def collect_with_client(self, client, target):
+        return self.collect_host_with_client(client, target)[2]
 
     def remote_topo_path(self, rootinfo_text):
         topo_path = RootInfoTopology.topo_file_path(json.loads(str(rootinfo_text or "{}")))
@@ -309,13 +316,13 @@ class ClusterInventoryCollector:
             raise RuntimeError(f"cluster inventory read failed on {target.label()}: {path}: {error}")
         return result.get("stdout") or ""
 
-    def read_host_device_pairs(self, client, target, device_ids):
+    def read_host_device_pairs(self, client, target, device_ids, local_fallback=True):
         command = host_device_pairs_command(device_ids)
         result = self.connection_manager.run_command(client, target, command)
         pairs = parse_host_device_pairs_text(result.get("stdout")) if result.get("ok") else {}
         # 远端无/proc/asdrv_ub时, 用本地静态host/device对(两端NPU IP相同)。
         # 键0-3与rank/device_id一致, rank_item的execute_eid据此取到NPU的IP/地址。
-        if not pairs:
+        if not pairs and local_fallback:
             try:
                 pairs = get_host_and_device_pairs()
             except Exception:

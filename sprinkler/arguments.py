@@ -144,7 +144,10 @@ class ArgumentGroups:
         group.add_argument("-mode", default="all", choices=["h2d", "d2h", "d2d", "all", "xd2d", "ubg", "uboe", "uboe-xboard"],
                            help="bandwidth plan mode")
         group.add_argument("-d2d-main", type=int, default=None, help="main NPU rank for D2D")
-        group.add_argument("-ping-check", dest="ping_check", action="store_true", help="run ping checks from URMA EID pairs")
+        group.add_argument("-ping-check", dest="ping_check", action="store_true",
+                           help="run remote ping checks on -ip/-node/-sp/-ca/-xlsx targets; "
+                                "-rank selects NPU ranks; without -mode: single rank uses h2d/d2h, "
+                                "multiple ranks use h2d/d2h/d2d")
         group.add_argument("-urma-cmd", dest="urma_cmd", action="store_true", help="print URMA server/client commands")
         group.add_argument("-d2d-mode", choices=["many-to-one", "one-to-many", "alltoall"], default="many-to-one",
                            help="pair expansion mode; alltoall = full mesh for local cards, cross-machine clients "

@@ -117,12 +117,21 @@ sprinkler -uboe-env-check -rank 0-7
 # 打印当前参数会规划出的 EID 对，不执行打流
 sprinkler -pairs -mode d2d -rank 0-7
 
-# 只做 ping 预检，不拉起 urma_perftest
-sprinkler -ping-check -mode d2d -rank 0-7
+# 对远端机器做 ping 预检，不拉起 urma_perftest
+sprinkler -ping-check -ip 10.0.0.1 -rank 0-7
 
 # 只打印 server/client 命令，不执行
 sprinkler -urma-cmd -mode d2d -rank 0-7
 ```
+
+`-ping-check` 的目标必须是通过 `-ip` / `-node` / `-sp` / `-ca` / `-xlsx`
+选出的远端 CPU OS，`-rank` 选择该目标上的 NPU rank。不指定 `-mode` 时：
+只有一个 rank 测 `h2d,d2h`，多个 rank 测 `h2d,d2h,d2d`。指定 `-mode`
+时，单 rank 只允许 `h2d` / `d2h`；目标上不存在的 rank 会直接以参数错误失败。
+
+目标机不需要安装 sprinkler：控制机通过 SSH 在目标 CPU OS 上读取
+rootinfo 和 host/device EID；`d2h` / `d2d` 再由该 CPU OS SSH 到 NPU OS
+执行 ping。
 
 ## 参数说明
 
@@ -180,13 +189,14 @@ sprinkler -urma-cmd -mode d2d -rank 0-7
 | 参数 | 说明 |
 | --- | --- |
 | `-pairs` | 打印规划出的 EID 对（D2D 按全互联展开并去重） |
-| `-ping-check` | 只执行 ping 预检，不拉起打流进程 |
+| `-ping-check` | 对显式远端目标执行 ping 预检，不拉起打流进程 |
 | `-urma-cmd` | 只打印 server/client 命令，不执行 |
 
 ## 执行流程与结果判定
 
 1. **规划 EID 对**：h2d/d2h 从 `/proc/asdrv_ub/pair_info` 读取 host/device EID；d2d/xd2d/ubg 从 `/etc/hccl_rootinfo.json` 与拓扑生成卡对。无法映射的 pair 标记 `no_topo_mapping` 并跳过。
-2. **ping 预检**：本机 intra 模式先做 CPU→NPU ping；`xd2d`/`ubg` 对每条跨板对做 ping。不通的 pair 跳过，并计为失败结果。
+2. **ping 预检**：URMA 打流内部的预检在本机执行；独立的 `-ping-check` 则在
+   `-ip` 等选出的远端 CPU OS 上执行。不通的 pair 跳过，并计为失败结果。
 3. **大页检查**：h2d/d2h 阶段自动检测并配置大页。
 4. **并发打流**：每个阶段同时拉起所有 pair 的 server/client，测量 `-duration` 秒后停止。
 5. **结果统计**：解析 `urma_perftest` 的 `BW average`（或时延 `t_*`）采样，取尾部样本计算 mean/min/max；`ping` 与 `flow` 分别判定 PASS/FAIL。

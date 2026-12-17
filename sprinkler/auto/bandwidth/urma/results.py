@@ -211,6 +211,8 @@ def traffic_pair_result(pair, command, ok, client_result, reason, listener_resul
     if pair.get("physical_port") is not None:
         traffic_fields["physical_port"] = pair["physical_port"]
         traffic_fields["udie"] = pair.get("udie", "")
+        if pair.get("macro") is not None:
+            traffic_fields["macro"] = pair["macro"]
     return command_result(target=pair_target(pair), host=execution_host(pair), cmd=command, ok=traffic_ok,
                           rc=0 if traffic_ok else int(client_result.get("rc") or 1),
                           error_type="" if traffic_ok else ("latency" if latency_mode else "bandwidth"
@@ -286,14 +288,17 @@ class UrmaBandwidthResultView:
         if result.get("physical_port") is not None:
             udie = result.get("udie") or ""
             port_hex = result["physical_port"]
+            macro = result.get("macro")
             parts.append(f"udie={udie}" if udie else "")
-            parts.append(f"phy_port=0x{port_hex:04x}" if isinstance(port_hex, int) else f"phy_port={port_hex}")
-            client_eid = str(result.get("client_eid32") or "")
-            server_eid = str(result.get("server_eid32") or "")
-            if client_eid:
-                parts.append(f"client_eid={client_eid}")
-            if server_eid:
-                parts.append(f"server_eid={server_eid}")
+            if macro is not None:
+                parts.append(f"macro={macro}")
+            # parts.append(f"phy_port=0x{port_hex:04x}" if isinstance(port_hex, int) else f"phy_port={port_hex}")
+            # client_eid = str(result.get("client_eid32") or "")
+            # server_eid = str(result.get("server_eid32") or "")
+            # if client_eid:
+            #     parts.append(f"client_eid={client_eid}")
+            # if server_eid:
+            #     parts.append(f"server_eid={server_eid}")
             parts = [p for p in parts if p]
         link = link_suffix(link_text)
         link = link or (link_mode if link_mode in {"l0", "l1", "ubg", "all"} else "")

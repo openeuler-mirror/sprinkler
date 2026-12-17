@@ -89,12 +89,12 @@ def macros_to_port_specs(udie, macros_text, machine_type):
 
     Returns
     -------
-    list[tuple[int, int]]
-        Each element is ``(die, eid_3rd_group_hex_value)``.
+    list[tuple[int, int, int]]
+        Each element is ``(die, eid_3rd_group_hex_value, macro)``.
     """
     cfg = MACHINE_CONFIGS[machine_type]
     macros = parse_range(macros_text)
-    return [(udie, udie * cfg["die_offset"] + m * cfg["port_stride"]) for m in macros]
+    return [(udie, udie * cfg["die_offset"] + m * cfg["port_stride"], m) for m in macros]
 
 
 # ── show-table extraction ───────────────────────────────────────────────────
@@ -279,7 +279,7 @@ def _expand_one_pair(base_pair, target_specs, client_ports, server_ports):
     tables produce a not-ok pair (warn-and-skip in results).
     """
     pairs = []
-    for die, eid_3rd in target_specs:
+    for die, eid_3rd, macro in target_specs:
         c_info = client_ports.get(eid_3rd)
         s_info = server_ports.get(eid_3rd)
         if not c_info or not s_info:
@@ -291,7 +291,7 @@ def _expand_one_pair(base_pair, target_specs, client_ports, server_ports):
             pair = dict(base_pair, ok=False, rc=2, error_type="physical_port",
                         reason=f"port 0x{eid_3rd:04x} (d{die}) not in "
                                f"urma_admin show on {','.join(missing_sides)}",
-                        physical_port=eid_3rd, udie=f"d{die}")
+                        physical_port=eid_3rd, udie=f"d{die}", macro=macro)
             pairs.append(pair)
             continue
         pair = dict(base_pair)
@@ -299,5 +299,6 @@ def _expand_one_pair(base_pair, target_specs, client_ports, server_ports):
         pair["server_eid32"] = s_info["eid32"]
         pair["physical_port"] = eid_3rd
         pair["udie"] = c_info.get("die_str", f"d{die}")
+        pair["macro"] = macro
         pairs.append(pair)
     return pairs

@@ -4,10 +4,13 @@
 >
 > **<span style="font-size:20px;">sprinkler -flops</span>**（单横线别名，等价）
 
-在本机（NPU 所在 CPU OS）加载 Ascend 环境后，对每张 NPU 并行执行
+在本机或远端节点（NPU 所在 CPU OS）加载 Ascend 环境后，对每张 NPU 并行执行
 `ascend-dmi -f -t <type> -d <cardID> -q`，解析并汇总算力、执行次数、耗时和
 功耗，以统一表格打印。算力类型默认 `mxfp4`，可用 `-dmi-type` / `-type` 指定；
 表格中的算力列标题从 DMI 输出表头自动提取（如 `TFLOPS@FP32`、`TOPS@INT8`）。
+
+不指定目标参数时在本机执行；指定 `-node` / `-ip` / `-xlsx` / `-sp` / `-ca` 时
+通过 SSH 在远端节点执行，并按目标输入顺序逐节点打印结果。
 
 ## 示例
 
@@ -75,6 +78,28 @@ sprinkler --flops -target 3000
 指定后，算力列数值严格小于 `3000` 的行用 `WARN` 打印，`>= 3000` 的行仍为
 `INFO`。不指定 `-target` 时不做算力告警。
 
+### 7. 在远端节点执行
+
+```bash
+# -node IP格式：IP[,IP...];user[,user...];pwd[,pwd...]
+sprinkler --flops -node '10.0.0.1,10.0.0.2;root,root;pwd1,pwd2'
+
+# 集群 xlsx / 结构化 node
+sprinkler --flops -xlsx /path/to/superpod_0.xlsx
+sprinkler --flops -sp 0 -ca 1 -node 0-7
+sprinkler --flops -node "{s0:[c0:0-7,c1:0-6]}"
+
+# 远端同样支持 -type / -target / -rank
+sprinkler --flops -node '10.0.0.1,10.0.0.2;root,root;pwd1,pwd2' \
+  -type int8 -rank 0-3 -target 3000
+```
+
+- 传了任一目标参数后只跑远端目标，**不自动包含本机**；
+- `-rank` 在每个节点上分别生效；
+- 节点间并发度由 `-parallel` 控制（默认 8），节点内各卡并发；
+- 每个节点单独打印一段（`节点：<IP/名称>` + 表格），顺序与 `-node` 输入一致；
+- 某节点失败不影响其它节点，最终退出码为 `1`。
+
 ## 参数说明
 
 | 参数 | 说明 | 默认 |
@@ -86,9 +111,16 @@ sprinkler --flops -target 3000
 | `-rank` | 指定待测 NPU 卡号，如 `0-3`、`2,3`、`0-3,6,7` | 全部探测到的卡 |
 | `-dmi-type` / `-type` | 算力类型，传递给 `ascend-dmi -t` | `mxfp4` |
 | `-target` | 算力告警阈值：算力列数值严格小于该值时该行用 `WARN` | 未指定时不启用 |
+| `-node` / `-ip` / `-xlsx` / `-sp` / `-ca` | 远端目标选择（复用全局目标解析）；指定任一即进入远端模式 | 不传时在本机执行 |
+| `-parallel` | 远端模式下节点间并发数 | `8` |
 
 卡数量由 `/dev/davinci*` 自动探测；不指定 `-rank` 时检测全部卡，指定后只检测
 选中的卡。
+
+远端模式下，`-driver-path` / `-cann-path` / `-dmi-path` 表示**远端主机上**的
+脚本路径，对所有远端节点生效，不在控制机做本地存在性检查。`-node` 的 IP 格式可
+直接带 `;user;pwd`，也可通过 `-user` / `-pwd` 指定；`-xlsx` 模式下从 Excel 的
+账号/密码列读取。
 
 `-target` 是复用参数：在 `-prbs` 下表示 BER 目标值，在 `--flops` 下表示算力告警
 阈值。`--flops` 只有在显式指定 `-target` 时才启用算力告警。
@@ -100,8 +132,11 @@ sprinkler --flops -target 3000
 
 ## 前置条件与注意事项
 
-- 在 NPU 宿主机（CPU OS）本机执行，需要能够访问 `/dev/davinci*`。
-- 需要以下 Ascend 环境脚本存在：
+- 本机模式：在 NPU 宿主机（CPU OS）本机执行，需要能够访问 `/dev/davinci*`。
+- 远端模式：控制机需能 SSH 登录目标 CPU OS（`-node` IP 格式需提供账号/密码或
+  已配置免密），目标需能访问 `/dev/davinci*`；节点间并发由 `-parallel` 控制
+  （默认 8），节点内各卡并发，SSH 命令超时已按单卡 600 秒放宽。
+- 需要以下 Ascend 环境脚本存在（本机或远端对应主机上）：
   - `/usr/local/Ascend/driver/bin/setenv.bash`
   - `/usr/local/Ascend/ascend-toolkit/latest/set_env.sh`
   - `/usr/local/Ascend/toolbox/set_env.sh`
@@ -116,18 +151,26 @@ sprinkler --flops -target 3000
 
 ## 执行逻辑与判定
 
+入口先解析 `-dmi-type` / `-target`，然后按是否指定目标参数分支：
+
+- 未指定 `-node` / `-ip` / `-xlsx` / `-sp` / `-ca`：本机模式，下面步骤在本机执行；
+- 指定任一目标参数：远端模式，`TargetContext` 解析 `cpu_os` 目标，按 `-parallel`
+  并发通过 SSH 执行远端脚本，按节点收集结果。
+
 1. 解析 `-driver-path` / `-cann-path` / `-dmi-path`（未指定则用默认），校验 toolbox
    的 `set_env.sh` 存在，source 三个 Ascend 环境脚本并捕获环境变量；
 2. 在加载后的环境中执行 `which ascend-dmi`，校验二进制存在且可执行；
 3. 扫描 `/dev/davinci<数字>` 得到全部卡；未显式指定 `-rank` 时全部参与，显式
-   指定时按 `-rank` 选卡（不存在的卡跳过并提示，全部不存在或格式非法则报错）；
-4. 每张卡一个线程并发执行 `ascend-dmi -f -t <type> -d <cardID> -q`，单卡超时 600 秒；
+   指定时按 `-rank` 选卡（`-rank` 在远端模式下对每个节点分别生效；不存在的卡
+   跳过并提示，全部不存在或格式非法则报错）；
+4. 每张卡并发执行 `ascend-dmi -f -t <type> -d <cardID> -q`，单卡超时 600 秒；
 5. 解析 DMI 表格：先定位表头（Device / Duration / Power），从表头提取算力列
    标题（如 `TFLOPS@FP32`、`TOPS@INT8`），再按空白分词并校验 5 个字段，
    不依赖列宽和分隔线长度；
-6. 按卡号排序，用统一日志格式逐行打印表格：满足告警条件的行以 `WARN` 级别打印，
-   其余为 `INFO`，随后打印 `log_dir`；
-7. 全部卡执行并解析成功返回 `0`；任一卡执行失败或解析失败返回 `1`。
+6. 按卡号排序，用统一日志格式逐行打印表格：本机模式打印一张表；远端模式按目标
+   输入顺序逐节点打印 `节点：<名称>` + 该节点表格。满足告警条件的行以 `WARN`
+   级别打印，其余为 `INFO`，随后打印 `log_dir`；
+7. 全部卡执行并解析成功返回 `0`；任一节点/卡执行失败或解析失败返回 `1`。
 
 **告警判定**（仅影响该行的日志级别，不影响退出码）：
 
@@ -162,6 +205,23 @@ sprinkler --flops -target 3000
 2026-12-16 01:00:00 | INFO  | flops | 开始 FLOPS 检测 (ascend-dmi -f -t int8)
 2026-12-16 01:00:10 | INFO  | flops | | Device | Execute Times | Duration(ms) | TOPS@INT8 | Power(W) |
 2026-12-16 01:00:10 | INFO  | flops | | 0      | 1,152,000,000 | 3892.476     | 3100.000  | 812.8    |
+```
+
+**远端多节点（`-node '10.0.0.1,10.0.0.2;root,root;pwd1,pwd2'`）**
+
+```text
+2026-12-16 01:00:00 | INFO  | flops | 开始 FLOPS 检测 (ascend-dmi -f -t mxfp4)
+2026-12-16 01:00:02 | INFO  | flops | [10.0.0.1] ascend-dmi 路径: /usr/local/Ascend/.../ascend-dmi
+2026-12-16 01:00:02 | INFO  | flops | [10.0.0.1] 检测到 8 张卡: [0, 1, 2, 3, 4, 5, 6, 7]
+2026-12-16 01:00:02 | INFO  | flops | [10.0.0.2] ascend-dmi 路径: /usr/local/Ascend/.../ascend-dmi
+2026-12-16 01:00:02 | INFO  | flops | [10.0.0.2] 检测到 8 张卡: [0, 1, 2, 3, 4, 5, 6, 7]
+2026-12-16 01:00:12 | INFO  | flops | 节点：10.0.0.1
+2026-12-16 01:00:12 | INFO  | flops | | Device | Execute Times | Duration(ms) | TFLOPS@MXFP4 | Power(W) |
+2026-12-16 01:00:12 | INFO  | flops | | 0      | 1,152,000,000 | 3892.476     | 1234.567     | 812.8    |
+2026-12-16 01:00:12 | INFO  | flops | 节点：10.0.0.2
+2026-12-16 01:00:12 | INFO  | flops | | Device | Execute Times | Duration(ms) | TFLOPS@MXFP4 | Power(W) |
+2026-12-16 01:00:12 | INFO  | flops | | 0      | 1,152,000,000 | 3892.476     | 1234.567     | 812.8    |
+2026-12-16 01:00:12 | INFO  | flops | log_dir=/path/to/sprinkler_logs/flops/20261216_010000
 ```
 
 **存在告警（仍返回 0）**

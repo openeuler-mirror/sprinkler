@@ -1,14 +1,18 @@
-"""FLOPS 检测：本机加载 Ascend 环境后，对每张 NPU 并行执行 ascend-dmi 算力测试。
+"""FLOPS 检测：加载 Ascend 环境后，对每张 NPU 执行 ascend-dmi 算力测试。
+
+支持本机与远端两种模式：
+- 未指定目标参数：在本机执行；
+- 指定 ``-node`` / ``-ip`` / ``-xlsx`` / ``-sp`` / ``-ca`` 时：通过 SSH 在远端
+  节点执行，按目标输入顺序输出每个节点的结果。
 
 流程：
 1. source 三个 Ascend 环境脚本（可经 ``-driver-path`` / ``-cann-path`` / ``-dmi-path``
-   覆盖），捕获环境变量；
-2. 在加载后的环境中执行 ``which ascend-dmi`` 并校验二进制存在且可执行；
-3. 通过 /dev/davinci* 探测本机 NPU 卡，并按显式 ``-rank`` 选择待测卡
+   覆盖），校验 ``ascend-dmi``；
+2. 通过 /dev/davinci* 探测 NPU 卡，并按显式 ``-rank`` 选择待测卡
    （未指定时使用全部卡，与 device_online 一致）；
-4. 多线程并行执行 ``ascend-dmi -f -t <type> -d <cardID> -q``（``-dmi-type`` 可配，
+3. 并发执行 ``ascend-dmi -f -t <type> -d <cardID> -q``（``-dmi-type`` 可配，
    默认 ``mxfp4``）；
-5. 解析表格结果（算力列标题从表头提取），按卡号顺序用统一格式打印。
+4. 解析表格结果（算力列标题从表头提取），按节点/卡号顺序用统一格式打印。
 """
 
 import math
@@ -19,6 +23,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from types import SimpleNamespace
 
 from sprinkler.base.log import RunLog
 from sprinkler.base.ranges import parse_range
@@ -52,6 +57,15 @@ DMI_COLUMNS = (
 DMI_TIMEOUT = 600
 
 WARN_POWER = 6553.5
+
+REMOTE_ERROR = "__SPRINKLER_DMI_ERROR__"
+REMOTE_NOTE = "__SPRINKLER_DMI_NOTE__"
+REMOTE_CARDS = "__SPRINKLER_DMI_CARDS__"
+REMOTE_SELECTED = "__SPRINKLER_DMI_SELECTED__"
+REMOTE_SKIPPED = "__SPRINKLER_DMI_SKIPPED__"
+REMOTE_BEGIN = "__SPRINKLER_DMI_BEGIN__"
+REMOTE_STDERR = "__SPRINKLER_DMI_STDERR__"
+REMOTE_END = "__SPRINKLER_DMI_END__"
 
 
 def _resolve_dmi_type(args, run_log: RunLog):
@@ -210,10 +224,10 @@ def _detect_card_ids():
     return sorted(ids)
 
 
-def _select_card_ids(args, detected, run_log: RunLog):
-    """按显式 ``-rank`` 选择待测卡；未指定时返回全部探测到的卡。"""
+def _requested_ranks(args, run_log: RunLog):
+    """解析显式 ``-rank``，未显式指定时返回空列表；格式错误返回 None。"""
     if not _option_passed("-rank"):
-        return detected
+        return []
 
     spec = str(getattr(args, "rank", "") or "").strip()
     try:
@@ -224,6 +238,16 @@ def _select_card_ids(args, detected, run_log: RunLog):
     if not requested:
         run_log.fail("-rank 未指定任何 NPU 编号")
         return None
+    return requested
+
+
+def _select_card_ids(args, detected, run_log: RunLog):
+    """按显式 ``-rank`` 选择待测卡；未指定时返回全部探测到的卡。"""
+    requested = _requested_ranks(args, run_log)
+    if requested is None:
+        return None
+    if not requested:
+        return detected
 
     detected_set = set(detected)
     skipped = [rank for rank in requested if rank not in detected_set]
@@ -370,18 +394,350 @@ def _format_dmi_table(rows, compute_label="Compute", compute_target=None):
     return entries
 
 
-def flops_check(args) -> int:
-    run_log = RunLog(args, CHECK_ID)
+def _is_remote(args):
+    remote = any(str(getattr(args, key, "") or "").strip()
+                 for key in ("ip", "xlsx", "node", "sp", "ca", "remote_plan"))
+    remote = remote or bool(getattr(args, "pwd", "")) or "," in str(getattr(args, "user", "") or "")
+    return remote or bool(os.environ.get("SPRINKLER_REMOTE_PLAN_B64", "").strip())
 
-    dmi_type = _resolve_dmi_type(args, run_log)
-    if dmi_type is None:
+
+def _resolve_remote_script_env(args, run_log: RunLog, option_names, attr, default, label):
+    """远端模式下的脚本路径：显式指定优先，不在本机做存在性检查。"""
+    if not _option_passed(*option_names):
+        return default, False
+    value = str(getattr(args, attr, "") or "").strip()
+    if not value:
+        run_log.fail(f"{label} 路径为空")
+        return None, True
+    run_log.info(f"使用 {option_names[0]} 指定的 {label}(远端): {value}")
+    return value, True
+
+
+def _build_remote_script(driver_env, driver_explicit, cann_env, cann_explicit,
+                         dmi_env, dmi_explicit, dmi_type, requested_ranks, card_timeout):
+    lines = [
+        f"DRIVER_ENV={shlex.quote(driver_env)}",
+        f"DRIVER_REQUIRED={1 if driver_explicit else 0}",
+        f"CANN_ENV={shlex.quote(cann_env)}",
+        f"CANN_REQUIRED={1 if cann_explicit else 0}",
+        f"DMI_ENV={shlex.quote(dmi_env)}",
+        f"DMI_REQUIRED={1 if dmi_explicit else 0}",
+        f"DMI_TYPE={shlex.quote(dmi_type)}",
+        f"RANK_LIST={shlex.quote(' '.join(str(r) for r in requested_ranks))}",
+        f"CARD_TIMEOUT={int(card_timeout)}",
+        r'''
+if [ ! -f "$DMI_ENV" ]; then
+  if [ "$DMI_REQUIRED" = "1" ]; then
+    echo "__SPRINKLER_DMI_ERROR__ DMI toolbox set_env 文件不存在: $DMI_ENV"
+  else
+    echo "__SPRINKLER_DMI_ERROR__ 未找到 $DMI_ENV，请先安装 ascend-dmi"
+  fi
+  exit 1
+fi
+
+apply_env() {
+  path="$1"; required="$2"; label="$3"
+  if [ -f "$path" ]; then
+    if ! source "$path" >/dev/null; then
+      echo "__SPRINKLER_DMI_ERROR__ 加载环境变量失败: $path"
+      exit 1
+    fi
+  elif [ "$required" = "1" ]; then
+    echo "__SPRINKLER_DMI_ERROR__ $label 文件不存在: $path"
+    exit 1
+  else
+    echo "__SPRINKLER_DMI_NOTE__ 环境脚本不存在，跳过: $path"
+  fi
+}
+
+apply_env "$DRIVER_ENV" "$DRIVER_REQUIRED" "driver setenv"
+apply_env "$CANN_ENV" "$CANN_REQUIRED" "CANN set_env"
+apply_env "$DMI_ENV" "1" "DMI toolbox set_env"
+
+BIN=$(which ascend-dmi 2>/dev/null)
+if [ -z "$BIN" ]; then
+  echo "__SPRINKLER_DMI_ERROR__ 未找到 ascend-dmi 可执行文件，请先安装 ascend-dmi"
+  exit 1
+fi
+if [ ! -f "$BIN" ]; then
+  echo "__SPRINKLER_DMI_ERROR__ ascend-dmi 文件不存在: $BIN，请先安装 ascend-dmi"
+  exit 1
+fi
+if [ ! -x "$BIN" ]; then
+  echo "__SPRINKLER_DMI_ERROR__ ascend-dmi 没有可执行权限: $BIN，请先安装 ascend-dmi"
+  exit 1
+fi
+echo "__SPRINKLER_DMI_NOTE__ ascend-dmi 路径: $BIN"
+
+CARDS=""
+for p in /dev/davinci[0-9]*; do
+  [ -e "$p" ] || continue
+  name=${p##*/}
+  num=${name#davinci}
+  case "$num" in ''|*[!0-9]*) continue;; esac
+  CARDS="$CARDS $num"
+done
+CARDS=$(printf '%s\n' $CARDS | sort -n | tr '\n' ' ')
+if [ -z "$CARDS" ]; then
+  echo "__SPRINKLER_DMI_ERROR__ 未在 /dev/davinci* 检测到可用 NPU 卡"
+  exit 1
+fi
+echo "__SPRINKLER_DMI_CARDS__ $CARDS"
+
+if [ -n "$RANK_LIST" ]; then
+  SELECTED=""
+  SKIPPED=""
+  for r in $RANK_LIST; do
+    case " $CARDS " in
+      *" $r "*) SELECTED="$SELECTED $r";;
+      *) SKIPPED="$SKIPPED $r";;
+    esac
+  done
+  if [ -n "$SKIPPED" ]; then
+    echo "__SPRINKLER_DMI_SKIPPED__ $SKIPPED"
+  fi
+  SELECTED=$(printf '%s\n' $SELECTED | sort -n | tr '\n' ' ')
+  if [ -z "$SELECTED" ]; then
+    echo "__SPRINKLER_DMI_ERROR__ -rank 指定的卡均不存在"
+    exit 1
+  fi
+else
+  SELECTED="$CARDS"
+fi
+echo "__SPRINKLER_DMI_SELECTED__ $SELECTED"
+
+TMP=$(mktemp -d) || { echo "__SPRINKLER_DMI_ERROR__ 创建临时目录失败"; exit 1; }
+trap 'rm -rf "$TMP"' EXIT
+
+TIMEOUT_CMD=""
+if command -v timeout >/dev/null 2>&1; then
+  TIMEOUT_CMD="timeout $CARD_TIMEOUT"
+fi
+
+for id in $SELECTED; do
+  (
+    $TIMEOUT_CMD "$BIN" -f -t "$DMI_TYPE" -d "$id" -q >"$TMP/$id.out" 2>"$TMP/$id.err"
+    echo $? > "$TMP/$id.rc"
+  ) &
+done
+wait
+
+for id in $SELECTED; do
+  rc=$(cat "$TMP/$id.rc" 2>/dev/null)
+  [ -n "$rc" ] || rc=255
+  echo "__SPRINKLER_DMI_BEGIN__ $id $rc"
+  cat "$TMP/$id.out" 2>/dev/null
+  echo ""
+  echo "__SPRINKLER_DMI_STDERR__"
+  cat "$TMP/$id.err" 2>/dev/null
+  echo ""
+  echo "__SPRINKLER_DMI_END__ $id"
+done
+''',
+    ]
+    return "\n".join(lines)
+
+
+def _parse_int_list(text):
+    return [int(token) for token in str(text or "").split() if token.isdigit()]
+
+
+def _parse_remote_payload(text):
+    lines = str(text or "").replace("\r", "").splitlines()
+    payload = {
+        "error": "", "notes": [], "cards": [],
+        "selected": [], "skipped": [], "outcomes": [],
+    }
+    index = 0
+    while index < len(lines):
+        line = lines[index].strip()
+        if line.startswith(REMOTE_ERROR):
+            payload["error"] = line[len(REMOTE_ERROR):].strip()
+        elif line.startswith(REMOTE_NOTE):
+            payload["notes"].append(line[len(REMOTE_NOTE):].strip())
+        elif line.startswith(REMOTE_CARDS):
+            payload["cards"] = _parse_int_list(line[len(REMOTE_CARDS):])
+        elif line.startswith(REMOTE_SELECTED):
+            payload["selected"] = _parse_int_list(line[len(REMOTE_SELECTED):])
+        elif line.startswith(REMOTE_SKIPPED):
+            payload["skipped"] = _parse_int_list(line[len(REMOTE_SKIPPED):])
+        elif line.startswith(REMOTE_BEGIN):
+            parts = line[len(REMOTE_BEGIN):].split()
+            if (len(parts) >= 2 and parts[0].isdigit()
+                    and parts[1].lstrip("-").isdigit()):
+                card_id = int(parts[0])
+                card_rc = int(parts[1])
+                index += 1
+                stdout_lines = []
+                while index < len(lines) and lines[index].strip() != REMOTE_STDERR:
+                    stdout_lines.append(lines[index])
+                    index += 1
+                if index < len(lines) and lines[index].strip() == REMOTE_STDERR:
+                    index += 1
+                stderr_lines = []
+                while (index < len(lines)
+                       and not lines[index].strip().startswith(REMOTE_END)):
+                    stderr_lines.append(lines[index])
+                    index += 1
+                payload["outcomes"].append((
+                    card_id, card_rc,
+                    "\n".join(stdout_lines),
+                    "\n".join(stderr_lines),
+                ))
+        index += 1
+    return payload
+
+
+def _run_remote(args, run_log: RunLog, dmi_type, compute_target) -> int:
+    from sprinkler.connect.connection_runner import create_runner
+    from sprinkler.connect.targets import TargetContext
+
+    try:
+        targets = TargetContext(args).get_targets("cpu_os")
+    except Exception as exc:
+        run_log.fail(f"目标解析失败: {exc}")
         return 1
-    run_log.info(f"开始 FLOPS 检测 (ascend-dmi -f -t {dmi_type})")
-
-    use_target, compute_target = _resolve_compute_target(args, run_log)
-    if use_target and compute_target is None:
+    if not targets:
+        run_log.fail("未选择 CPU OS 节点")
         return 1
 
+    driver_env, driver_explicit = _resolve_remote_script_env(
+        args, run_log, ("-driver-path", "-driver_path"),
+        "driver_path", DRIVER_ENV, "driver setenv")
+    if driver_env is None:
+        return 1
+    cann_env, cann_explicit = _resolve_remote_script_env(
+        args, run_log, ("-cann-path", "-cann_path"),
+        "cann_path", DEFAULT_CANN_ENV, "CANN set_env")
+    if cann_env is None:
+        return 1
+    dmi_env, dmi_explicit = _resolve_remote_script_env(
+        args, run_log, ("-dmi-path", "-dmi_path"),
+        "dmi_path", TOOLBOX_ENV, "DMI toolbox set_env")
+    if dmi_env is None:
+        return 1
+
+    requested_ranks = _requested_ranks(args, run_log)
+    if requested_ranks is None:
+        return 1
+
+    script = _build_remote_script(
+        driver_env, driver_explicit, cann_env, cann_explicit,
+        dmi_env, dmi_explicit, dmi_type, requested_ranks, DMI_TIMEOUT)
+    command = "bash -c " + shlex.quote(script)
+
+    runner_args = SimpleNamespace(**{**vars(args), "timeout": DMI_TIMEOUT + 60})
+    runner = create_runner(args=runner_args, connection_type="ssh_os")
+    try:
+        results = runner.run(targets, [command])
+    except Exception as exc:
+        run_log.fail(f"远程执行失败: {exc}")
+        return 1
+    if len(results) != len(targets):
+        run_log.fail(f"远程结果数量异常: 期望 {len(targets)}，实际 {len(results)}")
+        return 1
+
+    all_rows = []
+    node_tables = []
+    passed = 0
+    total = 0
+    failed = False
+
+    for target, result in zip(targets, results):
+        label = str(getattr(target, "name", "") or getattr(target, "host", "target"))
+        try:
+            rc = int(result.get("rc", 255))
+        except (TypeError, ValueError):
+            rc = 255
+        stdout = str(result.get("stdout") or "")
+        stderr = str(result.get("stderr") or "")
+
+        if not result.get("ok") or rc != 0:
+            payload = _parse_remote_payload(stdout)
+            detail = payload["error"]
+            if detail:
+                run_log.fail(f"[{label}] {detail}")
+            else:
+                output_lines = stderr.strip().splitlines() or stdout.strip().splitlines()
+                detail = output_lines[-1] if output_lines else str(result.get("error_type") or "无输出")
+                run_log.fail(f"[{label}] 远程执行失败: {detail}")
+            if stderr.strip():
+                run_log.detail(f"[{label}] stderr:\n{stderr.rstrip()}")
+            failed = True
+            continue
+
+        payload = _parse_remote_payload(stdout)
+        for note in payload["notes"]:
+            run_log.info(f"[{label}] {note}")
+        if payload["error"]:
+            run_log.fail(f"[{label}] {payload['error']}")
+            failed = True
+            continue
+
+        cards = payload["cards"]
+        if cards:
+            run_log.info(f"[{label}] 检测到 {len(cards)} 张卡: {cards}")
+        if payload["skipped"]:
+            run_log.info(f"[{label}] -rank 中以下卡不在 /dev/davinci* 中，已跳过: {payload['skipped']}")
+        selected = payload["selected"]
+        if selected and selected != cards:
+            run_log.info(f"[{label}] -rank 选中 {len(selected)} 张卡: {selected}")
+
+        if not cards and not payload["outcomes"]:
+            run_log.fail(f"[{label}] 未获取到有效远程输出")
+            failed = True
+            continue
+
+        node_rows = []
+        node_label = ""
+        for card_id, card_rc, card_out, card_err in payload["outcomes"]:
+            total += 1
+            if card_rc != 0:
+                if card_rc == 124:
+                    detail = f"执行超时(>{DMI_TIMEOUT}s)"
+                else:
+                    output_lines = card_err.strip().splitlines() or card_out.strip().splitlines()
+                    detail = output_lines[-1] if output_lines else "无输出"
+                run_log.fail(f"[{label}] NPU Card {card_id} 执行失败 (rc={card_rc}): {detail}")
+                if card_out.strip():
+                    run_log.detail(f"[{label}][card {card_id}] stdout:\n{card_out.rstrip()}")
+                if card_err.strip():
+                    run_log.detail(f"[{label}][card {card_id}] stderr:\n{card_err.rstrip()}")
+                failed = True
+                continue
+
+            parsed, reason, label_text = _parse_dmi_output(card_out)
+            if not parsed:
+                run_log.fail(f"[{label}] NPU Card {card_id} 执行成功但未解析到有效结果: {reason}")
+                run_log.detail(f"[{label}][card {card_id}] stdout:\n{card_out.rstrip()}")
+                failed = True
+                continue
+
+            if label_text and not node_label:
+                node_label = label_text
+            for row in parsed:
+                row = dict(row)
+                row["node"] = label
+                node_rows.append(row)
+            passed += 1
+
+        node_rows.sort(key=lambda row: row["device"])
+        if node_rows:
+            node_tables.append((label, node_label, node_rows))
+            all_rows.extend(node_rows)
+
+    for label, node_label, node_rows in node_tables:
+        run_log.info(f"节点：{label}")
+        for level, line in _format_dmi_table(node_rows, node_label, compute_target):
+            run_log.log(level, line)
+
+    run_log.write_results(all_rows)
+    run_log.finish_log_dir()
+    ok = (not failed) and total > 0 and passed == total
+    return 0 if ok else 1
+
+
+def _run_local(args, run_log: RunLog, dmi_type, compute_target) -> int:
     env = _load_env(args, run_log)
     if env is None:
         return 1
@@ -448,3 +804,20 @@ def flops_check(args) -> int:
     run_log.write_results(rows)
     run_log.finish_log_dir()
     return 0 if passed == len(card_ids) else 1
+
+
+def flops_check(args) -> int:
+    run_log = RunLog(args, CHECK_ID)
+
+    dmi_type = _resolve_dmi_type(args, run_log)
+    if dmi_type is None:
+        return 1
+    run_log.info(f"开始 FLOPS 检测 (ascend-dmi -f -t {dmi_type})")
+
+    use_target, compute_target = _resolve_compute_target(args, run_log)
+    if use_target and compute_target is None:
+        return 1
+
+    if _is_remote(args):
+        return _run_remote(args, run_log, dmi_type, compute_target)
+    return _run_local(args, run_log, dmi_type, compute_target)

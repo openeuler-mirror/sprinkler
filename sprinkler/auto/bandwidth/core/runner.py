@@ -258,8 +258,8 @@ def run_physical_port_bandwidth(args, run_log):
     from its already-cached ``urma_admin show`` output.
     """
     from sprinkler.auto.bandwidth.urma.physical_port import (
-        resolve_physical_port_pairs,
-        auto_discover_pairs, macros_to_port_specs, phy_port_bw_threshold)
+        resolve_physical_port_pairs, auto_discover_pairs,
+        macros_to_port_specs, phy_port_bw_threshold, partition_non_conflicting)
     from sprinkler.auto.bandwidth.urma.executor import UrmaCommandExecutor
     from sprinkler.auto.bandwidth.urma.show_resolver import UrmaShowResolver
 
@@ -280,10 +280,12 @@ def run_physical_port_bandwidth(args, run_log):
     macros_text = str(getattr(args, "macros", "") or "").strip()
     machine_type = getattr(args, "machine_type", None)
     all_specs = macros_to_port_specs(udie, macros_text, machine_type)
+    batches = partition_non_conflicting(base_pairs)
 
     run_log.info(f"phy_port phase={mode} base_pairs={len(base_pairs)} "
                  f"ranks={ranks} skipped={skipped} auto_pair={not bool(pair_spec)} "
-                 f"rounds={len(all_specs)}")
+                 f"specs={len(all_specs)} batches={len(batches)} "
+                 f"total_rounds={len(all_specs) * len(batches)}")
 
     if not base_pairs:
         run_log.info("phy_port: no executable base pairs")
@@ -296,14 +298,22 @@ def run_physical_port_bandwidth(args, run_log):
     runner = UrmaTrafficRunner(args=phase_args, run_log=run_log, show_resolver=resolver,
                                bw_threshold=threshold)
 
+    total_rounds = len(all_specs) * len(batches)
+    round_num = 0
     all_results = []
-    for round_idx, spec in enumerate(all_specs):
-        round_pairs = resolve_physical_port_pairs(
-            base_pairs, resolver, args, target_specs=[spec])
-        run_log.info(f"######## phy_port round={round_idx + 1}/{len(all_specs)} "
-                     f"port=0x{spec[1]:04x} (d{spec[0]}) pairs={len(round_pairs)} ########")
-        round_results = runner.run(round_pairs) if round_pairs else []
-        all_results.extend(round_results)
+    for spec_idx, spec in enumerate(all_specs):
+        for batch_idx, batch in enumerate(batches):
+            round_num += 1
+            round_pairs = resolve_physical_port_pairs(
+                batch, resolver, args, target_specs=[spec])
+            batch_ranks = sorted({p.get("client_rank") for p in batch}
+                                 | {p.get("server_rank") for p in batch})
+            run_log.info(f"######## phy_port round={round_num}/{total_rounds} "
+                         f"macro={spec[2]} port=0x{spec[1]:04x} (d{spec[0]}) "
+                         f"batch={batch_idx + 1}/{len(batches)} "
+                         f"ranks={batch_ranks} pairs={len(round_pairs)} ########")
+            round_results = runner.run(round_pairs) if round_pairs else []
+            all_results.extend(round_results)
 
     tag_results(all_results, bandwidth_phase=mode, pair_source="physical_port")
     return all_results

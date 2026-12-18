@@ -228,6 +228,46 @@ def auto_discover_pairs():
     return pairs
 
 
+# ── conflict-free batch partitioning ─────────────────────────────────────────
+
+def partition_non_conflicting(base_pairs):
+    """Split base pairs into batches where no two pairs in the same batch share an NPU.
+
+    Uses greedy graph colouring: iterate pairs in order, assign each to the
+    first batch whose existing NPU set has no overlap with the pair's NPUs.
+
+    Examples::
+
+        [0-1, 2-3, 4-5, 6-7]  → [[0-1, 2-3, 4-5, 6-7]]       # 1 batch
+        [1-2, 2-3, 3-4, 4-5]  → [[1-2, 3-4], [2-3, 4-5]]      # 2 batches
+        [0-1, 1-2, 2-3]       → [[0-1, 2-3], [1-2]]            # 2 batches
+
+    Returns
+    -------
+    list[list[dict]]
+        Each inner list is a conflict-free batch of base pairs.
+    """
+    batches = []       # list of (npu_set, pair_list)
+    for pair in base_pairs:
+        npus = set()
+        c_rank = pair.get("client_rank")
+        s_rank = pair.get("server_rank")
+        if c_rank is not None:
+            npus.add(c_rank)
+        if s_rank is not None:
+            npus.add(s_rank)
+        placed = False
+        for batch_npus, batch_pairs in batches:
+            if not batch_npus & npus:
+                batch_npus |= npus
+                batch_pairs.append(pair)
+                placed = True
+                break
+        if not placed:
+            batches.append((set(npus), [pair]))
+    return [batch_pairs for _, batch_pairs in batches]
+
+
 # ── pair expansion ──────────────────────────────────────────────────────────
 
 def resolve_physical_port_pairs(base_pairs, resolver, args, target_specs=None):

@@ -35,7 +35,9 @@ class UrmaCommandAction:
 
     def run(self):
         modes = args_mode_list(self.args)
-        if modes and modes[0] in UBOE_MODES:
+        if getattr(self.args, "machine_type", None) is not None:
+            commands, ranks, pairs = self.run_physical_port()
+        elif modes and modes[0] in UBOE_MODES:
             if modes[0] == UBOE_XBOARD_MODE:
                 commands, ranks, pairs = self.run_uboe_xboard()
             else:
@@ -59,6 +61,24 @@ class UrmaCommandAction:
         from sprinkler.auto.bandwidth.uboe.commands import UboeCommandBuilder
         ranks, pairs = plan_uboe_xboard_pairs(self.args)
         builder = UboeCommandBuilder(self.args)
+        return builder.plan_commands(pairs), ranks, pairs
+
+    def run_physical_port(self):
+        from sprinkler.auto.bandwidth.urma.physical_port import (
+            validate_phy_port_args, resolve_physical_port_pairs, auto_discover_pairs)
+
+        validate_phy_port_args(self.args)
+        pair_spec = str(getattr(self.args, "pair_spec", "") or "").strip()
+        if pair_spec:
+            _, ranks, base_pairs = plan_eid_pairs(self.args, self.run_log)
+        else:
+            base_pairs = auto_discover_pairs()
+            ranks = sorted({p.get("client_rank") for p in base_pairs}
+                           | {p.get("server_rank") for p in base_pairs})
+        resolver = UrmaShowResolver(UrmaCommandExecutor(self.args))
+        expanded = resolve_physical_port_pairs(base_pairs, resolver, self.args)
+        pairs = resolver.fill(expanded)
+        builder = UrmaCommandBuilder(self.args)
         return builder.plan_commands(pairs), ranks, pairs
 
     def _emit(self, commands, ranks, pairs):

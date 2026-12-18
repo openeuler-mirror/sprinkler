@@ -193,7 +193,11 @@ class ArgumentGroups:
                                 "-urma-mode, *_bw uses \"-s 67108864 --tp_aware --hugepage_size 2MB "
                                 "--dscp 33 -y\", "
                                 "*_lat uses \"-n 10 -s 8 -I 128 --tp_aware --priority 0\"")
-                                
+        group.add_argument("-machine-type", "-machine_type", dest="machine_type",
+                           choices=["a5_server", "a6_server"], default=None,
+                           help="machine type for per-physical-port bandwidth; "
+                                "requires -macros (a5_server: 1-8, a6_server: 0-7); "
+                                "-pair optional (omit to auto-pair all NPUs sequentially)")
 
     @staticmethod
     def add_cluster(parser):

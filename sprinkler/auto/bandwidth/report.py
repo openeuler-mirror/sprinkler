@@ -93,6 +93,15 @@ def bandwidth_result_item(result):
         if not client_card or not server_card:
             return None
         layout, row, column, self_dash = "square", server_card, client_card, kind == "intra_d2d"
+    # Per-physical-port results: append port info to row/column labels so each
+    # port gets its own cell instead of overwriting the same NPU-pair cell.
+    phy_port = result.get("physical_port")
+    if phy_port is not None:
+        udie = result.get("udie") or ""
+        port_label = f"0x{phy_port:04x}" if isinstance(phy_port, int) else str(phy_port)
+        suffix = f" {udie}p{port_label}" if udie else f" p{port_label}"
+        column = f"{column}{suffix}"
+        self_dash = False
     server_machine = machine_label(result.get("server_machine") or "local")
     return {"key": (layout, kind, server_machine, link), "layout": layout, "kind": kind, "link": link,
             "row": row, "column": column, "title": f"{kind or 'bandwidth'} {server_machine}",

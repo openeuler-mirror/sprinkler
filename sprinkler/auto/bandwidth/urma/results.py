@@ -153,7 +153,7 @@ def empty_process_result(reason="process was not started", rc=255):
                           stderr=reason, backend="urma")
 
 def traffic_pair_result(pair, command, ok, client_result, reason, listener_result=None, link_mode="all",
-                        sample_tail=DEFAULT_SAMPLE_TAIL):
+                        sample_tail=DEFAULT_SAMPLE_TAIL, bw_threshold=None):
     client_stdout = pre_stop_output(client_result, "stdout")
     server_stdout = pre_stop_output(listener_result, "stdout")
     client_stderr = pre_stop_output(client_result, "stderr")
@@ -175,12 +175,27 @@ def traffic_pair_result(pair, command, ok, client_result, reason, listener_resul
     has_traffic = bool(lat["lat_samples"]) if latency_mode else bool(bw["bw_positive"])
     command_ok = (bool(ok) or has_traffic) and not fatal_reason
     traffic_ok = command_ok and has_traffic
+    # Per-physical-port threshold: each side with samples must exceed threshold
+    if bw_threshold is not None and traffic_ok and not latency_mode:
+        client_above = client_bw["bw_average"] >= bw_threshold if client_bw["bw_samples"] else True
+        server_above = server_bw["bw_average"] >= bw_threshold if server_bw["bw_samples"] else True
+        if not (client_above and server_above):
+            traffic_ok = False
     final_reason = fatal_reason or reason
     if command_ok:
         if traffic_ok:
             final_reason = "latency ok" if latency_mode else "bandwidth ok"
+        elif bw_threshold is not None and has_traffic and not latency_mode:
+            below = []
+            if client_bw["bw_samples"] and client_bw["bw_average"] < bw_threshold:
+                below.append(f"client={client_bw['bw_average']:.1f}")
+            if server_bw["bw_samples"] and server_bw["bw_average"] < bw_threshold:
+                below.append(f"server={server_bw['bw_average']:.1f}")
+            final_reason = (f"bandwidth below threshold {bw_threshold:.0f} MB/s: "
+                            f"{', '.join(below)}")
         else:
             final_reason = "no latency sample" if latency_mode else "no positive bandwidth sample"
+    bw_ok = bool(bw["bw_positive"]) and traffic_ok if bw_threshold is not None else bool(bw["bw_positive"])
     if latency_mode:
         traffic_fields = {**pair_context(pair), "reason": final_reason,
                           "flow_ok": command_ok, "lat_ok": bool(lat["lat_samples"]),
@@ -188,11 +203,16 @@ def traffic_pair_result(pair, command, ok, client_result, reason, listener_resul
                           **lat_fields("server", server_lat)}
     else:
         traffic_fields = {**pair_context(pair), "reason": final_reason,
-                          "flow_ok": command_ok, "bw_ok": bool(bw["bw_positive"]),
+                          "flow_ok": command_ok, "bw_ok": bw_ok,
                           **bw_fields("", bw), **bw_fields("client", client_bw),
                           **bw_fields("server", server_bw)}
     if is_xboard_pair(pair):
         traffic_fields.update(machine_pair=machine_pair(pair), link_mode=link_mode)
+    if pair.get("physical_port") is not None:
+        traffic_fields["physical_port"] = pair["physical_port"]
+        traffic_fields["udie"] = pair.get("udie", "")
+        if pair.get("macro") is not None:
+            traffic_fields["macro"] = pair["macro"]
     return command_result(target=pair_target(pair), host=execution_host(pair), cmd=command, ok=traffic_ok,
                           rc=0 if traffic_ok else int(client_result.get("rc") or 1),
                           error_type="" if traffic_ok else ("latency" if latency_mode else "bandwidth"
@@ -265,6 +285,21 @@ class UrmaBandwidthResultView:
         phase = str(result.get("bandwidth_phase") or "").lower()
         label = traffic_label(kind, link_text, link_mode, phase)
         parts = [f"[{label} {target}]"]
+        if result.get("physical_port") is not None:
+            udie = result.get("udie") or ""
+            port_hex = result["physical_port"]
+            macro = result.get("macro")
+            parts.append(f"udie={udie}" if udie else "")
+            if macro is not None:
+                parts.append(f"macro={macro}")
+            # parts.append(f"phy_port=0x{port_hex:04x}" if isinstance(port_hex, int) else f"phy_port={port_hex}")
+            # client_eid = str(result.get("client_eid32") or "")
+            # server_eid = str(result.get("server_eid32") or "")
+            # if client_eid:
+            #     parts.append(f"client_eid={client_eid}")
+            # if server_eid:
+            #     parts.append(f"server_eid={server_eid}")
+            parts = [p for p in parts if p]
         link = link_suffix(link_text)
         link = link or (link_mode if link_mode in {"l0", "l1", "ubg", "all"} else "")
         if link:

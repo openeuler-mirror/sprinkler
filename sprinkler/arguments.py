@@ -115,6 +115,24 @@ class ArgumentGroups:
         group.add_argument("-conda-env", "-conda_env", dest="conda_env", type=str, default=None,
                            help="conda environment name or path for -set-device; the check re-runs "
                                 "inside that environment (torch/torch_npu installed there)")
+        group.add_argument("--flops", "-flops", dest="flops", action="store_true",
+                           help="Run DMI compute check on every local NPU via "
+                                "ascend-dmi -f -t <type> -d <cardID> -q")
+        group.add_argument("-dmi-type", "-type", dest="dmi_type", type=str,
+                           metavar="TYPE", default="mxfp4",
+                           help="compute type passed to 'ascend-dmi -t' for --flops; one of: "
+                                "hif4, hif8, hf32, mxfp4, fp8, bf16, int8, mxfp8, fp16, fp32 "
+                                "(default: mxfp4)")
+        group.add_argument("-driver-path", "-driver_path", dest="driver_path", type=str,
+                           metavar="FILE",
+                           default="/usr/local/Ascend/driver/bin/setenv.bash",
+                           help="driver setenv.bash used by -flops (default: "
+                                "/usr/local/Ascend/driver/bin/setenv.bash)")
+        group.add_argument("-dmi-path", "-dmi_path", dest="dmi_path", type=str,
+                           metavar="FILE",
+                           default="/usr/local/Ascend/toolbox/set_env.sh",
+                           help="toolbox set_env.sh providing ascend-dmi for -flops "
+                                "(default: /usr/local/Ascend/toolbox/set_env.sh)")
 
     @staticmethod
     def add_device_ops(parser):
@@ -361,8 +379,11 @@ class ArgumentGroups:
                            help="NPU serdes macros to drive, e.g. 0-7 or 0,2,4 "
                                 "(default: 0-7, valid: 0-16)")
         group.add_argument("-target", dest="target", type=float, default=None,
-                           help="threshold: BER target for -prbs (default: 1e-9) or "
-                                "SNR minimum for 5808 -check-item snr (default: 380000)")
+                           help="for -prbs: BER target (default: 1e-9), lanes whose "
+                                "max BER exceeds it are marked FAIL; for 5808 -check-item snr: "
+                                "SNR minimum (default: 380000); for --flops: explicit TFLOPS "
+                                "warning threshold (e.g. 3000), rows whose TFLOPS is below it "
+                                "are marked WARN")
         group.add_argument("-rounds", dest="rounds", type=int, default=5,
                            help="retained sampling rounds per port; one extra warm-up round "
                                 "is acquired and discarded (default: 5)")

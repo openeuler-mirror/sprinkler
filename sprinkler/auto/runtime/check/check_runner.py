@@ -1,7 +1,8 @@
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from sprinkler.base.log import RunLog
+from sprinkler.base.progress import ConsoleProgress
 from sprinkler.connect.connection_runner import ConnectionRunner, create_runner
 from sprinkler.connect.targets import TargetContext, ConnectionTarget
 from sprinkler.connect.base import BaseConnector
@@ -12,6 +13,7 @@ from sprinkler.auto.runtime.check.items.check_config import CheckConfig
 from sprinkler.auto.runtime.check.items.check_port_status import (
     CheckPortStatus, CheckPort5808, CheckLane5808,
 )
+from sprinkler.auto.runtime.check.items.check_snr import CheckSnr5808
 from sprinkler.auto.runtime.check.items.check_link_status import CheckLinkStatus
 from sprinkler.auto.runtime.check.items.check_credit_status import CheckCreditStatus, CheckCredit5808
 from sprinkler.auto.runtime.check.items.check_disk import CheckDisk, CheckDisk1213, CheckDiskBMC, CheckDiskNPU1213, CheckDiskNPUBMC, CheckDiskSFUBMC, CheckDiskSFU1260
@@ -44,6 +46,7 @@ _CHECK_ITEM_MAP_BY_ENV: dict[str, dict[str, type[CheckItemBase]]] = {
         "port": CheckPort5808,
         "credit": CheckCredit5808,
         "lane": CheckLane5808,
+        "snr": CheckSnr5808,
     },
 }
 
@@ -101,6 +104,7 @@ class CheckRunner:
         self._item_classes = resolve_check_items(self.check_items, env_name=env.name)
         self._target_ctx: TargetContext | None = None
         self._runner: ConnectionRunner | None = None
+        self._progress: ConsoleProgress | None = None
 
     def _item_check_name(self, item_cls: type[CheckItemBase]) -> str:
         """解析检查项显示名；含 {label} 的模板按入口（L1/L2）填充。"""
@@ -146,11 +150,20 @@ class CheckRunner:
         commands = self.get_commands(slot_id=slot_id)
         return runner.run(target_list, commands, on_result=self._handle_realtime_result)
     
+    def _add_progress_total(self, count: int):
+        if self._progress is not None and count:
+            self._progress.add_total(count)
+
+    def _tick_progress(self, target: str, cmd: str):
+        if self._progress is not None:
+            self._progress.tick(f"{target} {cmd}")
+
     def _handle_realtime_result(self, result: dict):
         cmd = result.get("cmd", "")
         stdout = result.get("stdout", "")
         target = result.get("target", "")
-        
+
+        self._tick_progress(target, cmd)
         for item_cls in self._item_classes:
             if hasattr(item_cls, 'analyze_single_command'):
                 item_cls.analyze_single_command(
@@ -180,7 +193,7 @@ class CheckRunner:
             name = item_cls.__name__
             check_name = self._item_check_name(item_cls)
             item_log = item_log_map.get(name, log_path) if item_log_map else log_path
-            item = item_cls(item_log, run_log=self.run_log)
+            item = item_cls(item_log, run_log=self.run_log, args=self.args)
             item.CHECK_NAME = check_name
             if hasattr(item, 'ALLOWED_DOWN_PATTERN'):
                 item.ALLOWED_DOWN_PATTERN = self.env.allowed_down_pattern
@@ -227,6 +240,7 @@ class CheckRunner:
                 commands.extend(item_cls.get_commands(
                     chip_count=self.env.chip_count, slot_id=slot_id, credit_after_lines=self.env.credit_after_lines
                 ))
+            self._add_progress_total(len(commands))
             # 部分检查项（如 5808 credit）需要先解析首轮结果，再生成后续命令。
             def deferred_provider(results):
                 deferred_commands = []
@@ -237,6 +251,7 @@ class CheckRunner:
                         slot_id=slot_id,
                         credit_after_lines=self.env.credit_after_lines,
                     ))
+                self._add_progress_total(len(deferred_commands))
                 return deferred_commands
 
             results = runner.run(
@@ -276,11 +291,38 @@ class CheckRunner:
         primary_tgt_type = self._resolve_primary_target_type()
         targets = self._get_targets(primary_tgt_type)
         max_workers = self._resolve_parallel(len(targets))
-        if max_workers > 1:
-            with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                node_results = list(pool.map(self._check_one, targets))
-        else:
-            node_results = [self._check_one(t) for t in targets]
+        use_progress = self.env.name == "5808"
+        prefix = self.run_log.console_prefix if self.run_log is not None else None
+        progress = ConsoleProgress(label="检查进度", enabled=use_progress, prefix=prefix)
+        self._progress = progress
+        quiet = progress.enabled and self.run_log is not None
+        if quiet:
+            self.run_log.info(f"开始检查 {len(targets)} 个目标")
+            self.run_log.set_console(False)
+        progress.update(0)
+        node_results = [None] * len(targets)
+        completed = False
+        try:
+            if max_workers > 1:
+                with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    future_map = {
+                        pool.submit(self._check_one, target): index
+                        for index, target in enumerate(targets)
+                    }
+                    for future in as_completed(future_map):
+                        index = future_map[future]
+                        node_results[index] = future.result()
+            else:
+                for index, target in enumerate(targets):
+                    node_results[index] = self._check_one(target)
+            completed = True
+        finally:
+            self._progress = None
+            if quiet:
+                self.run_log.set_console(True)
+            if completed:
+                progress.complete()
+            progress.close()
         results = {}
         for target, (all_pass, anomalies, item_status) in zip(targets, node_results):
             results[BaseConnector.target_label(target)] = (all_pass, anomalies, item_status)

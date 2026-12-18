@@ -18,6 +18,16 @@ class RunLog:
         self.formatter = ResultFormatter(use_color=sys.stdout.isatty())
         self.path = self._make_log_dir(args)
         self._write_lock = RLock()
+        self.console = True
+
+    def set_console(self, enabled: bool):
+        """Enable/disable console printing; log file writing is unaffected."""
+        with self._write_lock:
+            self.console = bool(enabled)
+
+    def console_prefix(self, level: str = "INFO") -> str:
+        """Formatted console line prefix (timestamp | level | check_id | )."""
+        return f"{self.now_text()} | {self.formatter.color_level(level)} | {self.check_id} | "
 
     def log(self, level: str, message: str, *, console_prefix: bool = True,
             display_message: str = None):
@@ -145,7 +155,7 @@ class RunLog:
         with self._write_lock:
             now = self.now_text()
             line = f"{now} | {level} | {self.check_id} | {message}"
-            if show:
+            if show and self.console:
                 output = message if display_message is None else display_message
                 if console_prefix:
                     output = f"{now} | {self.formatter.color_level(level)} | {self.check_id} | {output}"

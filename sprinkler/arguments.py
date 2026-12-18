@@ -258,7 +258,7 @@ class ArgumentGroups:
                            help='check L2 front switch (use with -ip)')
         group.add_argument('-check-item', dest='check_item', type=str, default=None,
                            help='Select the items to be checked, supported: credit/port/link/config/card/disk/all '
-                                '(L1/L2: port/credit/lane/all)')
+                                '(L1/L2: port/credit/lane/snr/all)')
         group.add_argument('-parallel', dest='parallel', type=int, default=8,
                            help='Parallel workers for runtime check')
 
@@ -360,9 +360,9 @@ class ArgumentGroups:
         group.add_argument("-macros", dest="macros", type=str, default="0-7",
                            help="NPU serdes macros to drive, e.g. 0-7 or 0,2,4 "
                                 "(default: 0-7, valid: 0-16)")
-        group.add_argument("-target", dest="target", type=float, default=1e-9,
-                           help="BER target, e.g. 5E-7 or 1e-6; lanes whose max BER "
-                                "exceeds it are marked FAIL (default: 1e-9)")
+        group.add_argument("-target", dest="target", type=float, default=None,
+                           help="threshold: BER target for -prbs (default: 1e-9) or "
+                                "SNR minimum for 5808 -check-item snr (default: 380000)")
         group.add_argument("-rounds", dest="rounds", type=int, default=5,
                            help="retained sampling rounds per port; one extra warm-up round "
                                 "is acquired and discarded (default: 5)")

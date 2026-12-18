@@ -103,6 +103,7 @@ class _Check5808PortList(CheckItemBase):
                 self.anomalies.append(
                     self.ABNORMAL_SUMMARY.format(count=len(abnormal_ports))
                 )
+                self.anomalies.extend(abnormal_ports)
             if not abnormal_ports and count == self.EXPECTED_PORT_COUNT:
                 self.run_log.log("PASS", self.pass_message(count))
         return all_ok

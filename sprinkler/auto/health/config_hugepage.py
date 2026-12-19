@@ -4,30 +4,27 @@
 """
 
 import os
-import subprocess
-from dataclasses import dataclass
+import shlex
+from dataclasses import replace
 from pathlib import Path
 
 from sprinkler.base.log import RunLog
+from sprinkler.cli_adapter import request_from_args
+from sprinkler.connect.targets import local_target
+from sprinkler.execution import (
+    RunRequest,
+    RunResult,
+    execute_commands,
+    register_feature,
+    run_feature,
+)
+
+DEFAULT_HUGEPAGES_COUNT = 8192
+DEFAULT_NR_HUGEPAGES_PATH = "/proc/sys/vm/nr_hugepages"
+DEFAULT_MEMINFO_PATH = "/proc/meminfo"
 
 
-@dataclass
-class HugePageConfig:
-    """大页内存配置参数"""
-    hugepages_count: int = 8192
-    nr_hugepages_path: str = "/proc/sys/vm/nr_hugepages"
-    meminfo_path: str = "/proc/meminfo"
-
-
-@dataclass
-class HugePageResult:
-    """大页内存配置结果"""
-    meminfo_before: str = ""
-    meminfo_after: str = ""
-    is_configured: bool = False
-
-
-def read_hugepages_count(path: str = "/proc/sys/vm/nr_hugepages"):
+def read_hugepages_count(path: str = DEFAULT_NR_HUGEPAGES_PATH):
     """读取大页数量，读取失败时返回 None"""
     try:
         return int(Path(path).read_text().strip())
@@ -40,137 +37,175 @@ def hugepages_target(count=None) -> int:
     return int(count) if count is not None else int(os.getenv("HUGEPAGES_COUNT", "8192"))
 
 
-class HugePageManager:
-    """大页内存管理器"""
+def _node_label(target):
+    return str(getattr(target, "name", "") or getattr(target, "host", "") or "target")
 
-    def __init__(self, config: HugePageConfig, log: RunLog):
-        self.config = config
-        self.log = log
 
-    def configure(self) -> HugePageResult:
-        """
-        执行CPU大页内存配置
-        返回: 配置结果
-        """
-        self.log.info("=" * 40)
-        self.log.info("开始配置CPU大页内存")
+def _parse_count(text):
+    try:
+        return int(str(text or "").strip())
+    except (TypeError, ValueError):
+        return None
 
-        result = HugePageResult()
 
-        current = self._current_count()
-        if current is not None and current >= self.config.hugepages_count:
-            result.is_configured = True
-            self.log.ok(f"大页内存已配置: nr_hugepages = {current} (>= {self.config.hugepages_count})，跳过配置")
-            self.log.info("=" * 40)
-            return result
+def _meminfo_lines(text):
+    return [
+        line.strip() for line in str(text or "").splitlines()
+        if "Huge" in line or "MemTotal" in line or "MemFree" in line
+    ]
 
-        result.meminfo_before = self._read_meminfo()
-        self.log.info("配置前内存信息:")
-        self._log_meminfo(result.meminfo_before)
 
-        self.log.info(f"设置大页数量: {self.config.hugepages_count}")
-        if self._write_hugepages():
-            result.is_configured = True
-            self.log.ok(f"大页内存配置成功: {self.config.hugepages_count} 页")
-        else:
-            self.log.fail("大页内存配置失败")
-            return result
+def _write_hugepages_command(count, nr_path):
+    quoted = shlex.quote(nr_path)
+    inner = f"printf %s {int(count)} > {quoted}"
+    return (
+        f"printf %s {int(count)} > {quoted} 2>/dev/null || "
+        f"sudo -n bash -c {shlex.quote(inner)}"
+    )
 
-        result.meminfo_after = self._read_meminfo()
-        self.log.info("配置后内存信息:")
-        self._log_meminfo(result.meminfo_after)
 
-        self._verify_hugepages(result)
+def _request_from_args(args):
+    return request_from_args(args, "config_hugepage", options={
+        "hugepages_count": hugepages_target(),
+        "nr_hugepages_path": DEFAULT_NR_HUGEPAGES_PATH,
+        "meminfo_path": DEFAULT_MEMINFO_PATH,
+    })
 
-        self.log.info("=" * 40)
-        if result.is_configured:
-            self.log.ok("CPU大页内存配置完成")
-        else:
-            self.log.fail("CPU大页内存配置失败")
 
-        return result
+@register_feature(
+    "config_hugepage", target_type="cpu_os",
+    option_names=("hugepages_count", "nr_hugepages_path", "meminfo_path"))
+def _run_request(request, run_log=None):
+    options = request.options
+    try:
+        count_raw = options.get("hugepages_count")
+        count = int(count_raw) if count_raw not in (None, "") else hugepages_target()
+    except (TypeError, ValueError) as exc:
+        return RunResult(feature=request.feature, ok=False,
+                         errors=[f"hugepages_count 无效: {options.get('hugepages_count')!r}"])
+    nr_path = str(options.get("nr_hugepages_path") or DEFAULT_NR_HUGEPAGES_PATH)
+    meminfo_path = str(options.get("meminfo_path") or DEFAULT_MEMINFO_PATH)
+    read_nr_command = f"cat {shlex.quote(nr_path)}"
+    read_mem_command = f"cat {shlex.quote(meminfo_path)}"
 
-    def _current_count(self):
-        """
-        读取当前大页数量
-        返回: 当前页数，读取失败时返回 None
-        """
-        return read_hugepages_count(self.config.nr_hugepages_path)
+    try:
+        initial = execute_commands(request, [read_nr_command], run_log=run_log) or []
+    except Exception as exc:
+        return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
+    if len(initial) != len(request.targets):
+        return RunResult(
+            feature=request.feature, ok=False,
+            errors=[f"执行结果数量异常: 期望 {len(request.targets)}，实际 {len(initial)}"])
 
-    def _read_meminfo(self) -> str:
-        """
-        读取/proc/meminfo内容
-        返回: meminfo文本内容
-        """
+    rows = []
+    all_results = list(initial)
+    all_ok = True
+    for index, target in enumerate(request.targets):
+        node = _node_label(target)
+        current = _parse_count(initial[index].get("stdout"))
+        messages = []
+        if current is not None and current >= count:
+            messages.append({
+                "level": "OK",
+                "text": f"大页内存已配置: nr_hugepages = {current} (>= {count})，跳过配置",
+            })
+            messages.append({"level": "INFO", "text": "=" * 40})
+            rows.append({
+                "node": node, "ok": True, "hugepages_count": count,
+                "before": current, "after": current, "skipped": True,
+                "meminfo_before_lines": [], "meminfo_after_lines": [],
+                "messages": messages,
+            })
+            continue
+
+        sub_request = replace(request, targets=(target,), parallel=1)
+        write_command = _write_hugepages_command(count, nr_path)
+        commands = [read_mem_command, write_command, read_nr_command, read_mem_command]
         try:
-            return Path(self.config.meminfo_path).read_text()
-        except (OSError, PermissionError) as exc:
-            self.log.fail(f"读取meminfo失败: {exc}")
-            return ""
+            sub_results = execute_commands(sub_request, commands, run_log=run_log) or []
+        except Exception as exc:
+            rows.append({
+                "node": node, "ok": False, "hugepages_count": count,
+                "before": current, "after": None, "skipped": False,
+                "meminfo_before_lines": [], "meminfo_after_lines": [],
+                "messages": [{"level": "FAIL", "text": str(exc)}],
+            })
+            all_ok = False
+            continue
+        all_results.extend(sub_results)
+        if len(sub_results) < len(commands):
+            messages = [{"level": "FAIL", "text": "配置命令执行结果不完整"}]
+            rows.append({
+                "node": node, "ok": False, "hugepages_count": count,
+                "before": current, "after": None, "skipped": False,
+                "meminfo_before_lines": [], "meminfo_after_lines": [],
+                "messages": messages,
+            })
+            all_ok = False
+            continue
 
-    def _log_meminfo(self, meminfo: str):
-        """
-        输出meminfo中与大页相关的行
-        参数:
-            meminfo: meminfo文本内容
-        """
-        for line in meminfo.splitlines():
-            if "Huge" in line or "MemTotal" in line or "MemFree" in line:
-                self.log.info(f"  {line.strip()}")
+        before_lines = _meminfo_lines(sub_results[0].get("stdout"))
+        write_result = sub_results[1]
+        write_ok = bool(write_result.get("ok"))
+        after = _parse_count(sub_results[2].get("stdout"))
+        after_lines = _meminfo_lines(sub_results[3].get("stdout"))
+        write_detail = str(write_result.get("stderr") or write_result.get("stdout") or
+                           write_result.get("error_type") or "").strip()
 
-    def _write_hugepages(self) -> bool:
-        """
-        写入大页数量到/proc/sys/vm/nr_hugepages
-        返回: 是否写入成功
-        """
-        try:
-            nr_path = Path(self.config.nr_hugepages_path)
-            nr_path.write_text(str(self.config.hugepages_count))
-            return True
-        except (OSError, PermissionError) as exc:
-            self.log.fail(f"写入nr_hugepages失败: {exc}")
-            self.log.info("尝试使用sudo方式写入...")
-            return self._write_hugepages_with_sudo()
-
-    def _write_hugepages_with_sudo(self) -> bool:
-        """
-        使用sudo写入大页数量
-        返回: 是否写入成功
-        """
-        try:
-            proc = subprocess.run(
-                ["sudo", "bash", "-c",
-                 f"echo {self.config.hugepages_count} > {self.config.nr_hugepages_path}"],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            if proc.returncode == 0:
-                return True
+        messages.append({"level": "INFO", "text": "配置前内存信息:"})
+        messages.extend({"level": "INFO", "text": f"  {line}"} for line in before_lines)
+        messages.append({"level": "INFO", "text": f"设置大页数量: {count}"})
+        if write_ok:
+            messages.append({"level": "OK", "text": f"大页内存配置成功: {count} 页"})
+            messages.append({"level": "INFO", "text": "配置后内存信息:"})
+            messages.extend({"level": "INFO", "text": f"  {line}"} for line in after_lines)
+            if after == count:
+                messages.append({"level": "OK",
+                                 "text": f"验证通过: nr_hugepages = {after}"})
             else:
-                error_msg = proc.stderr.strip()
-                self.log.fail(f"sudo写入失败: {error_msg}")
-                return False
-        except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
-            self.log.fail(f"sudo写入异常: {exc}")
-            return False
+                messages.append({
+                    "level": "FAIL",
+                    "text": f"验证失败: 期望 {count}, 实际 {after if after is not None else '读取失败'}",
+                })
+        else:
+            detail = f": {write_detail}" if write_detail else ""
+            messages.append({"level": "FAIL", "text": f"大页内存配置失败{detail}"})
+        messages.append({"level": "INFO", "text": "=" * 40})
 
-    def _verify_hugepages(self, result: HugePageResult):
-        """
-        验证大页配置是否生效
-        参数:
-            result: 配置结果对象
-        """
-        try:
-            current = Path(self.config.nr_hugepages_path).read_text().strip()
-            if int(current) == self.config.hugepages_count:
-                self.log.ok(f"验证通过: nr_hugepages = {current}")
+        row_ok = write_ok and after == count
+        if row_ok:
+            messages.append({"level": "OK", "text": "CPU大页内存配置完成"})
+        else:
+            messages.append({"level": "FAIL", "text": "CPU大页内存配置失败"})
+        all_ok = all_ok and row_ok
+        rows.append({
+            "node": node, "ok": row_ok, "hugepages_count": count,
+            "before": current, "after": after, "skipped": False,
+            "meminfo_before_lines": before_lines,
+            "meminfo_after_lines": after_lines,
+            "messages": messages,
+        })
+
+    errors = [
+        f"[{row['node']}] {message['text']}"
+        for row in rows for message in row["messages"]
+        if message["level"] == "FAIL"
+    ]
+    return RunResult(
+        feature=request.feature, ok=bool(rows) and all_ok,
+        data={"rows": rows}, targets=list(all_results), errors=errors,
+    )
+
+
+def _emit_messages(log, rows):
+    for row in rows:
+        for message in row.get("messages") or []:
+            if message["level"] == "OK":
+                log.ok(message["text"])
+            elif message["level"] == "FAIL":
+                log.fail(message["text"])
             else:
-                self.log.fail(f"验证失败: 期望 {self.config.hugepages_count}, 实际 {current}")
-                result.is_configured = False
-        except (OSError, ValueError, PermissionError) as exc:
-            self.log.fail(f"验证读取失败: {exc}")
-            result.is_configured = False
+                log.info(message["text"])
 
 
 def hugepages_configured(count=None) -> bool:
@@ -180,27 +215,32 @@ def hugepages_configured(count=None) -> bool:
 
 
 def ensure_hugepages(log, count=None) -> bool:
-    """
-    确保本机大页数量达到目标值，已配置则跳过
-    参数:
-        log: RunLog 对象
-        count: 目标页数，None 时读取 HUGEPAGES_COUNT，默认 8192
-    返回:
-        是否已配置成功
-    """
-    manager = HugePageManager(HugePageConfig(hugepages_count=hugepages_target(count)), log)
-    return manager.configure().is_configured
+    """确保本机大页数量达到目标值，已配置则跳过。"""
+    request = RunRequest(
+        feature="config_hugepage", targets=(local_target("cpu_os"),),
+        options={"hugepages_count": hugepages_target(count)},
+    )
+    result = run_feature(request, run_log=log)
+    _emit_messages(log, (result.data or {}).get("rows") or [])
+    return result.ok
 
 
 def config_hugepage_check(args) -> int:
-    """
-    配置CPU大页内存主入口函数
-    参数:
-        args: 命令行参数对象
-    返回:
-        退出码 (0表示成功, 1表示失败)
-    """
     log = RunLog(args, "config_hugepage")
     print(f"日志目录: {log.path}")
+    try:
+        request = _request_from_args(args)
+    except Exception as exc:
+        log.fail(str(exc))
+        log.finish_log_dir()
+        return 1
 
-    return 0 if ensure_hugepages(log) else 1
+    result = run_feature(request, run_log=log)
+    rows = (result.data or {}).get("rows") or []
+    if not rows:
+        log.fail("; ".join(result.errors) or "执行失败")
+        log.finish_log_dir()
+        return 1
+    _emit_messages(log, rows)
+    log.finish_log_dir()
+    return 0 if result.ok else 1

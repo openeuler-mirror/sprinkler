@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from sprinkler.connect.base import BaseConnector, ResultProcessor
 from sprinkler.utils.utils import env_text_b64, positive_int_or_default, read_text_command_file
 from sprinkler.connect.ssh.os import SSHOSConnector
+from sprinkler.connect.local_os import LocalOSConnector
 from sprinkler.connect.ssh.switch import SwitchSSHConnector
 from sprinkler.connect.ssh.bmc import SSHBMCConnector
 from sprinkler.connect.telnet.bmc import TelnetBMCConnector
@@ -100,6 +101,7 @@ class ConnectionRunner:
 def create_runner(args=None, run_log=None, connection_type: str = "ssh_os"):
     connector_map = {
         "ssh_os": SSHOSConnector,
+        "local_os": LocalOSConnector,
         "ssh_switch": SwitchSSHConnector,
         "ssh_bmc": SSHBMCConnector,
         "telnet_bmc": TelnetBMCConnector,

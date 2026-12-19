@@ -63,6 +63,7 @@ setuptools.setup(
     entry_points={
         "console_scripts": [
             "sprinkler = sprinkler.run:main", #智算入口
+            "sprinkler-mcp = sprinkler.mcp_server:main",
         ]
     },
     include_package_data=True,

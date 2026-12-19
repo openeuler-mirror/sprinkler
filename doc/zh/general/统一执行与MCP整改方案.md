@@ -1,0 +1,426 @@
+# 本地/远程统一执行与 MCP 接入整改方案
+
+> 状态：第一阶段实施完成（统一请求/结果契约、本地/SSH 底座、CLI/MCP 适配、
+> 9 个功能迁移与测试已落地）；后续批次按第 13 节剩余清单继续。
+
+## 1. 背景与目标
+
+当前 sprinkler 的许多功能分别实现了“本地执行”和“远端执行”两条路径，目标选择、
+命令生成、并发执行和结果解析都有重复。后续还要提供 MCP 服务，CLI 和 MCP 会
+成为两个输入层；如果继续按功能拆分入口，重复代码和结果格式会进一步增加。
+
+本次整改的目标：
+
+1. 同一功能用同一套业务逻辑，既能在本机执行，也能在多个远端 IP 上执行。
+2. CLI 和 MCP 只在输入解析、结果展示上不同，参数解析完成后走同一个执行入口。
+3. 本地执行不需要 `-ip`、`-user`、`-pwd` 等远端目标参数。
+4. 功能处理函数只返回结构化结果；CLI 负责打屏和写日志，MCP 负责返回 JSON。
+5. 不改变各功能原有的检查项、命令含义和判断标准。
+
+本次不包含：
+
+- 不在第一阶段统一 BMC、交换机、SFTP、Redfish、串口等非命令执行通道。
+- 不自动在远端安装 Python、驱动或 CANN。
+- 不重写各功能的检查算法。
+
+## 2. 现状与主要问题
+
+已有的可复用基础：
+
+- `sprinkler/connect/targets/_context.py::TargetContext._direct_values` 已支持
+  逗号分隔的 `-ip`，以及 `-user`/`-pwd` 单个值广播或按 IP 数量逐个对应。
+- `sprinkler/connect/connection_runner.py::ConnectionRunner.run` 已按目标并发，
+  默认并发数为 8，并统一收集每条命令的结果。
+- `sprinkler/connect/ssh/os.py::SSHOSConnector._run_commands` 已为每个目标建立
+  独立 SSH 连接，在该连接上顺序执行命令。
+
+需要整改的问题：
+
+| 问题 | 现状 |
+| --- | --- |
+| 本地/远端流程重复 | `cpu_perf_query.py` 的 `_local` 与 `_remote_node` 各走一套；`flops.py` 的 `_run_local` 与 `_run_remote` 各有一套执行和解析 |
+| 不是所有功能都有远端路径 | 例如 `npu_set_device.py` 直接在本机启动 Python 子进程 |
+| “未指定目标”的含义不统一 | 有的功能不传目标时在本机执行；`TargetContext` 不传目标时会尝试扫描 xlsx |
+| `-ip` 被个别功能另作他用 | `prbs/runner.py` 中 `-ip` 指定的是 5808 交换机，不是执行命令的目标机器 |
+| 并发和超时参数不统一 | 有的功能自己创建线程池，不经过 `ConnectionRunner`，也不完全遵循 `-parallel` |
+| CLI 参数散落在功能内部 | 多处通过全局 `get_args()` 或直接扫描 `sys.argv` 读取参数 |
+| 结果只存在于日志和返回值中 | 大量功能直接 `print()`、写日志并返回退出码，没有可供 MCP 返回的结构化结果 |
+| 存在交互式输入 | `input()`、`getpass.getpass()` 依赖终端，MCP 无人可应答 |
+
+这些现状决定了：不能只给所有功能加一个 `-ip` 参数，必须先把“功能执行”和
+“怎么拿到命令结果”拆开。
+
+## 3. 总体设计
+
+核心是增加一个与命令行、MCP 都无关的请求层：
+
+```text
+CLI argparse ──解析校验──┐
+                        ├──→ RunRequest ──→ run_feature() ──→ RunResult
+MCP JSON ───解析校验────┘                              ├──→ CLI 展示/日志
+                                                      └──→ MCP 结构化返回
+
+run_feature()
+    └── 功能自己的命令生成、并发调度、结果解析（只有一份）
+            │
+            ▼
+       统一执行入口
+        ├── LocalExecutor：本机 subprocess
+        └── SSHExecutor：现有 paramiko SSH
+```
+
+分层约束：
+
+- 输入层只负责把 CLI 参数或 MCP JSON 转成 `RunRequest`；解析后的对象里不再有
+  argparse、JSON-RPC、终端等概念。
+- 功能层只接收 `RunRequest`，只返回 `RunResult`；不读取 `sys.argv`、全局
+  `args`，不直接 `print()`、`input()`。
+- 执行层只负责把一组命令送出去并返回统一格式的结果。本地和远端各有一个执行器，
+  这是整个系统里唯一需要区分本地/远端的地方。
+- 展示层从 `RunResult` 生成 CLI 表格/日志或 MCP JSON，不再重新解析命令输出。
+
+## 4. 统一数据结构
+
+先定义最小的请求、结果对象，不引入新的框架。沿用项目已有 `ConnectionTarget`
+和 `ResultProcessor` 的字段含义。
+
+```python
+@dataclass(frozen=True)
+class RunRequest:
+    feature: str                         # 稳定的功能标识，如 "cpu_perf_query"
+    options: Mapping[str, Any]           # 该功能自己的、已校验参数
+    targets: tuple[ConnectionTarget, ...]  # 本地模式为单个 local target
+    parallel: int = 8
+```
+
+```python
+@dataclass
+class RunResult:
+    feature: str
+    ok: bool
+    data: dict                           # 功能级结构化数据
+    targets: list[dict]                  # 每目标、每条命令的执行结果
+    errors: list[str]
+    log_dir: str | None = None
+```
+
+具体约定：
+
+- `targets` 在进入 `run_feature` 前解析完成。远端目标带 host/port/user/password；
+  本地目标必须是一个明确的“本地目标”，不能用空 host 或 `host == "127.0.0.1"`
+  猜测。
+- `options` 只放该功能自己的参数，例如 `flops` 的 DMI 类型。通用参数
+  `targets`、`parallel` 不放进 `options`。
+- 每个目标的结果继续使用现有字段：`target`、`host`、`ok`、`rc`、`error_type`、
+  `stdout`、`stderr`、`elapsed`。功能自己的分析结果放在 `data` 或每目标的
+  `data` 中，不要要求 MCP 调用方解析 `stdout`。
+- 功能失败要转成 `ok=False` 和明确的错误，不把异常直接抛给 MCP 连接层。
+
+## 5. 目标与参数规则
+
+统一规则在输入层确定，功能内部不再判断本地/远端。
+
+1. **没有任何远端目标参数就是本地模式。** 远端目标参数包括
+   `-ip`、`-node`、`-sp`、`-ca`、`-xlsx` 和内部的 remote plan。只要出现其中
+   任意一种就是远端模式。
+2. 多种目标选择参数不能同时使用。目标参数解析结果为空时必须报错，不能退回本地。
+3. `-user`/`-pwd` 是目标凭据。本地模式下传入它们应报错，而不是忽略。
+4. `-user`/`-pwd` 数量规则沿用现状：给一个值则广播给所有目标，给 N 个值则按
+   `-ip` 顺序一一对应，其他数量报错。解析完后立即写进每个 target，避免后续
+   处理多个平行列表时再次按索引对应。
+5. 每个功能声明自己支持的目标类型（如 `cpu_os`、`cpu_bmc`、`npu_os`）和支持的
+   执行模式（本地/远端）。例如 BMC 类功能不支持本地模式，应在校验阶段报错。
+6. 一次请求只执行一个功能。若旧 CLI 允许多个功能开关同时出现，由 CLI 适配层
+   拆成多个顺序执行的 `RunRequest`，不在功能层再扫描全局开关。
+7. `-ip`、`-user`、`-pwd`、`-parallel` 作为通用目标/执行参数保留。功能自己的
+   同名参数需要改名，例如 PRBS 的交换机地址不能继续和通用 `-ip` 共用。
+8. 功能标识用稳定的名称（如 `cpu_perf_query`），CLI 的 `-cpu-perf-query` 只是
+   别名。不要用现有的 `-cmd` 作为功能名，它已经表示远程 shell 命令。
+
+## 6. 执行层
+
+在现有 `ConnectionRunner` 的下面增加可替换的执行器，功能层不感知选择结果。
+
+### 6.1 SSH 执行器
+
+复用现有 `SSHOSConnector`：每个目标一条连接，在该连接上顺序执行该目标的命令；
+多个目标仍由 `ConnectionRunner` 的线程池并发。保留现有超时、退出码、错误分类
+和结果字段。
+
+### 6.2 本地执行器
+
+在功能所在的同一台机器上用 `subprocess` 执行同一段命令，按相同的规则返回
+`ok/rc/stdout/stderr/elapsed`。本地目标也走 `ConnectionRunner` 的
+结果收集和日志流程，只是只有一个目标。
+
+本地执行器需要和 SSH 执行器对齐：
+
+- 用同一种 shell 方式执行命令：`bash -c <同一个命令字符串>`，而不是本地用
+  列表、远端用 shell 字符串。
+- 用同一种方式计算超时、处理非零退出码和超时异常。
+- 用同一种字符编码解码输出（UTF-8，非法字节替换），不因本地终端编码不同改变结果。
+- 需要环境变量的功能在命令里显式加载，不依赖当前进程碰巧已有的环境。
+- 不使用 PTY：需要交互输入的功能单独标记，不能本地能跑、远端挂住。
+
+### 6.3 为什么不默认走 SSH 127.0.0.1
+
+本地走回环 SSH 也能做到只有一份执行实现，但要求本机安装并启动 sshd、配置
+允许公钥登录、使用正确的登录用户。这些条件在容器或精简系统上经常不满足，
+而且 SSH 登录 shell 的环境、工作目录、无 PTY 等差异仍然存在。
+
+因此基线方案是“本地 subprocess + 远端 SSH，同一接口”。如果后续确实需要用
+SSH 路径验证本地场景，可以再增加一个 `ssh_loopback` 执行器：使用当前有效用户，
+专用密钥写入该用户的 `authorized_keys`（不覆盖原内容），不改
+`PasswordAuthentication`，不保存用户密码。它只是可选的第三种执行器，不改变
+上面的请求、功能和结果模型。
+
+## 7. 功能迁移方式
+
+每个功能按相同步骤改造：
+
+1. 在功能注册表中登记：功能标识、CLI 开关、支持的 target 类型、是否支持本地、
+   参数校验规则。
+2. 把功能处理函数拆成“生成命令”“执行”“解析结果”三部分。命令生成函数对本地
+   和远端返回同一组命令；解析函数接收统一结果，返回结构化数据。
+3. 功能入口改为 `run_feature(request) -> RunResult`。删除函数内部的
+   `if remote`，删除直接 `print()`、`get_args()`、`sys.argv` 读取和交互式输入。
+4. 展示代码移到 CLI 适配层；原来打印的表格或提示从 `RunResult.data` 渲染。
+5. 为同一功能补本地执行和假 SSH 执行两类测试，确认两者得到相同的结构化结果。
+
+典型的本地/远端分叉应从：
+
+```python
+if remote:
+    rows = _remote_node(runner, target)
+else:
+    rows = _parse("localhost", [_local(c) for c in COMMANDS])
+```
+
+改为：
+
+```python
+results = run_commands(request)          # 本地/远端由执行器决定
+rows = parse_rows(results)               # 只此一份
+```
+
+`CPU 调频查询` 和 `flops` 适合作为第一批试点：它们已有本地/远端两套实现，目标
+比较明确，能直接验证“删除一套分支后结果不变”。全部功能要按类型迁移，不能一次
+全部改完：
+
+- 以 shell 命令为主、已使用 `ConnectionRunner` 的功能优先。
+- 当前只有本地实现、依赖本地 Python/子进程的功能，需要先把执行内容整理成可在
+  远端用同一命令运行的形式。
+- BMC、交换机、SFTP、Redfish、串口等功能不能只靠命令执行接口，保留各自连接
+  类型，另接同一套请求/结果模型。
+
+## 8. CLI 与 MCP 适配
+
+两个入口都只做同一件事：构造 `RunRequest`，调用 `run_feature`，展示
+`RunResult`。
+
+CLI：
+
+```text
+sprinkler -cpu-perf-query -ip 10.0.0.1,10.0.0.2 -user root,admin -pwd p1,p2
+```
+
+解析后等价于两个目标：
+
+```python
+RunRequest(
+    feature="cpu_perf_query",
+    options={},
+    targets=(
+        ConnectionTarget(host="10.0.0.1", user="root", password="p1"),
+        ConnectionTarget(host="10.0.0.2", user="admin", password="p2"),
+    ),
+    parallel=8,
+)
+```
+
+不传 `-ip` 就是另一个请求：`targets` 只包含一个本地目标。
+
+MCP 层接收结构化参数，经同样的校验和 target 解析后调用 `run_feature`，返回
+`RunResult` 的 JSON。MCP 的工具组织方式（一个通用执行工具或按功能生成多个工具）
+可以后面再定，但不能再写第二套功能执行逻辑。
+
+MCP 接入前必须处理以下问题：
+
+- **stdout 必须干净。** 标准 MCP stdio 用 stdout 传输 JSON-RPC。当前代码中的
+  `print()` 和 `RunLog` 默认打屏都会破坏协议。所有输出统一走日志出口：CLI 输出
+  到终端，MCP 输出到 stderr 或日志文件，工具返回只包含 `RunResult`。
+- **不能依赖全局参数。** `arguments.arguments`、`get_args()` 和 `sys.argv`
+  都是单次 CLI 进程的假设。长驻的 MCP 服务可能同时处理多个请求，需要把本次
+  请求的参数通过 `RunRequest` 显式传递，或放入请求级上下文；并发请求不能互相
+  覆盖。
+- **不能交互。** 缺参数、缺密码时返回结构化参数错误，不能在 MCP 中等待
+  `input()`/`getpass()`。密码、令牌等凭据不能写入返回结果或日志。
+- **返回结构化数据。** 不能把 CLI 的输出文本包成 JSON。功能必须直接提供
+  `data`，并保留每目标的实际退出码和错误。MCP 调用方不应需要解析中文表格。
+- **长耗时功能。** 带宽测试等可能运行很久，后续如有需要再接 MCP 的进度通知和
+  取消能力；第一阶段先保证请求超时、并发和错误返回清晰。
+
+## 9. 实施计划
+
+### 阶段 0：盘点和契约
+
+- 逐个列出功能：入口开关、目标类型、当前是否支持本地/远端、是否直接读全局参数、
+  是否打印、是否交互、是否有同名参数冲突。
+- 确定 `RunRequest`、`RunResult`、目标解析规则和错误类型。
+- 明确“所有功能”的范围，区分命令类功能和非命令连接类型。
+- 产出：功能清单、冲突清单、接口定义。
+
+验收：每个功能都有归类；`-ip` 语义冲突和“无目标=本地”与现状不一致的地方都有
+明确处理决定。
+
+### 阶段 1：执行底座
+
+- 增加本地执行器；SSH 执行器复用现有 `SSHOSConnector`。
+- 统一目标解析：无远端目标参数生成本地目标；有参数则生成远端目标；解析为空
+  报错；凭据按 target 绑定。
+- 让并发、超时、结果格式、错误分类在两种执行器下一致。
+- 产出：执行器代码和单元测试。
+
+验收：本地和假 SSH 目标得到相同结构的结果；3 个目标在 `parallel=3` 时并发峰值为
+3，在 `parallel=1` 时为 1；单个目标失败不影响其他目标。
+
+### 阶段 2：输入/输出边界与试点
+
+- 加入功能注册表和 `run_feature(request)` 入口。
+- 试点改造 `cpu_perf_query` 和 `flops`：抽出命令生成和解析，返回 `RunResult`。
+- CLI 适配层从 `RunResult` 渲染原来的表格/日志；MCP 演示适配层直接调用同一个
+  `run_feature`，返回 JSON。
+- 产出：试点功能的统一入口、CLI 展示、MCP 最小适配及测试。
+
+验收：本地和远端执行同一功能的命令生成、解析只有一份；CLI 与 MCP 对同一请求
+得到同一份结构化结果；MCP 模式下 stdout 没有普通日志。
+
+### 阶段 3：分批迁移功能
+
+- 第一批：以 shell 命令为主、已有 `ConnectionRunner` 的功能。
+- 第二批：当前仅本地执行的 Python/子进程功能，整理为远端可执行的命令。
+- 第三批：BMC、交换机、SFTP、Redfish、串口等功能，保留对应执行通道但接入同一
+  请求/结果模型。
+- 每批迁移删除原来的本地/远端分支，补本地和远端等价测试，更新功能文档。
+- 产出：逐批功能迁移及其测试。
+
+验收：每个登记的功能都声明了支持的目标类型和执行模式；已完成迁移的功能中不再
+存在“功能代码里判断本地/远端”的分支；原 CLI 用法有兼容说明。
+
+### 阶段 4：MCP 服务接线与收尾
+
+- 完成 MCP 输入校验、执行调用、结构化返回和日志出口。
+- 移除或兼容旧参数别名；检查全局参数、`sys.argv`、直接 `print()` 和交互输入。
+- 补端到端测试和回归测试。
+- 产出：MCP 服务、使用文档、迁移说明。
+
+验收：CLI 和 MCP 两个入口都可以触发同一功能；同一输入得到同一结果；并发请求
+互不干扰；MCP 模式下不会卡在终端输入。
+
+## 10. 测试和验收要点
+
+- 目标解析：无目标参数 → 本地；有远端参数 → 远端；参数冲突 → 报错；远端
+  解析为空 → 报错；凭据数量不匹配 → 报错；本地模式传凭据 → 报错。
+- 执行器：非零退出码、超时、连接失败、stderr、结果顺序、并发数、单目标失败
+  隔离。
+- 等价性：同一功能在本地和模拟 SSH 下，命令行内容、解析后的结构化数据一致。
+- CLI 回归：现有常用命令的表格和退出码不因内部重构而变化。
+- MCP：stdout 只包含协议消息；多个请求的参数互不污染；缺少凭据或参数时返回
+  明确错误；不出现阻塞等待输入。
+
+## 11. 风险与对策
+
+| 风险 | 影响 | 对策 |
+| --- | --- | --- |
+| 目标参数语义变化 | 旧命令在新版本中跑错机器或改为本地执行 | 阶段 0 先盘点；只统一输入边界；旧别名给迁移提示；加强解析测试 |
+| 本地和 SSH 执行环境不同 | 功能在一个模式成功、另一个失败 | 显式加载环境、使用绝对路径、不依赖 PTY；做本地/远端等价测试 |
+| 一次性迁移全部功能 | 回归面太大、定位困难 | 先试点两个功能，再按类型分批，每批有独立验收 |
+| 全局参数和直接打印 | MCP 并发请求串参数、污染 stdio | 用请求级上下文；统一日志出口；改造完的入口不允许 `get_args()`/`print()` |
+| 交互式功能 | MCP 调用阻塞 | 输入层前置校验；MCP 非交互模式下缺参数直接报错 |
+| 本地回环 SSH 的 sshd 依赖 | 没有 sshd 的机器无法本地执行 | 基线不采用回环 SSH；如需要作为可选执行器 |
+
+## 12. 待确认事项
+
+以下事项在阶段 0 结束前确认；未收到不同意见时按建议默认值实施（第 13 节记录了
+本次按默认值落地的部分）：
+
+1. 本地默认执行器采用本地 `subprocess`，回环 SSH 仅作为可选方式（本方案建议）。
+2. 是否要求所有功能都支持本地；对 BMC、交换机等只能远端执行的功能，按“不支持
+   本地”显式声明并报错。
+3. 一次 CLI 调用是否只允许一个功能开关；若保留多开关，由 CLI 拆分执行。
+4. MCP 第一版采用一个通用执行工具，还是按功能生成多个工具；两者都复用同一
+   `RunRequest`/`run_feature`，不改变上述设计。
+
+## 13. 实施进展
+
+### 已完成
+
+- 新增 `sprinkler/execution.py`：`RunRequest`、`RunResult`、`FeatureSpec`、
+  功能注册和 `run_feature()`；`create_request_runner()` 根据目标是否为本地选择
+  `local_os` 或 `ssh_os` 执行器，混用本地和远端目标会直接报错。
+- 新增 `sprinkler/connect/local_os.py`：本地执行器用 `bash -c` 执行命令，返回与
+  SSH 执行器相同的 `ok/rc/stdout/stderr/error_type/elapsed` 字段，拒绝非本地目标。
+- 目标解析：新增 `has_remote_target_selection()`、`local_target()` 和
+  `TargetContext.get_run_targets()`；没有远端目标参数时返回一个本地目标，本地
+  目标用 `meta.source == "local_host"` 显式标记，不从 host 是否为 127.0.0.1 猜测。
+- 第一个试点 `cpu_perf_query`：删除了 `_local` / `_remote_node` 两条执行流程，
+  本地和远端都走 `RunRequest -> run_feature -> execute_commands`；返回
+  `RunResult.data["rows"]`、`data["counts"]` 和每条命令的 `targets` 结果，
+  CLI 仍按原格式打屏。
+- 第二个迁移功能 `check_board_id`：删除 `check_local` / `check_remote` 双路径，
+  两种模式都按 rank 生成同一组 `npu-smi ... board` 命令；`ranks` 放入请求
+  `options`，结果、失败和 CLI 展示来自同一个 `RunResult`。
+- 第三个迁移功能 `flops`：删除本地 Python 探测/执行和远端 SSH 两套流程，本地
+  和远端都执行由 `_build_remote_script` 生成的同一段脚本；`dmi_type`、`rank`、
+  `target`、环境脚本路径放入请求 `options`，节点/卡结果、消息和错误全部进入
+  `RunResult`，CLI 只负责展示。删除了 `_load_env`、`_run_card`、`_run_local`、
+  `_run_remote` 等旧本地/远端分支。
+- 迁移原仅支持本地的 `npu_resource_check`：通过 `execute_commands` 在本地或
+  远端执行 `npu-smi info`，设备用量解析结果和失败信息写入 `RunResult`，CLI
+  从结构化结果打印原有用量格式。
+- 迁移原仅支持本地的 `npu_resource_kill`：同样通过 `RunRequest` 在本地或
+  远端执行 `npu-smi info` 并按 PID 发送 `kill -9`，发现/终止/失败进程及数量
+  写入 `RunResult`；不再直接调用本机 `subprocess`。
+- 迁移原仅支持本地的 `device_online`：`EXPECTED_COUNT`/
+  `NAMESPACE_NODE_PATH` 两个环境输入进入请求 `options`，通过统一执行链路读取
+  `/dev/davinci*` 和 namespace 文件；上线数量、上线顺序和错误信息写入
+  `RunResult`，CLI 从结果回放日志。
+- MCP 功能发现已覆盖所有已迁移功能：所有登记功能的模块路径都加入懒加载
+  注册表，`list_features()` / `tools/list` 在冷启动时也能发现它们。
+- 迁移 `cluster_eth`：删除本机/远端两套 `ConnectionRunner` 调用，统一通过
+  `execute_commands` 读取默认路由网卡；`mpirun_cluster` 继续传入已解析的主机
+  列表，不改变它原来的目标选择行为。
+- 迁移 `config_hugepage`：删除本地 `Path` 读写的 `HugePageManager`，本地和
+  远端都通过 `execute_commands` 读取、写入和验证大页数量；`HUGEPAGES_COUNT`
+  进入请求 `options`，`ensure_hugepages()` 也改为构造本地请求。
+- 迁移 `stop_firewall`：删除本机 `subprocess` 状态检查和停止命令，检查、停止、
+  复查均走 `execute_commands`；`stop` 放入请求 `options`。CLI 保留原交互确认，
+  MCP 可通过 `options.stop=true` 直接执行检查和关闭。
+- 新增 `sprinkler/cli_adapter.py`：CLI 参数转 `RunRequest` 的公共入口。
+- 新增 `sprinkler/mcp_adapter.py` 和 `sprinkler/mcp_server.py`：MCP 用结构化的
+  `targets` 数组（缺省或空数组表示本地），`request_from_tool_arguments()` 转成
+  同一个 `RunRequest`；`tools/call` 返回 `structuredContent` 和 JSON 文本。
+  stdio 服务实现 `initialize`、`ping`、`tools/list`、`tools/call`，并在工具调用
+  期间把普通 `print()` 重定向到 stderr，避免污染 JSON-RPC 的 stdout。
+- 测试：新增 `test_unified_execution.py`、`test_mcp_adapter.py`、
+  `test_mcp_server.py`、`test_check_board_id.py`、`test_flops.py`、
+  `test_npu_resource_check.py`、`test_npu_resource_kill.py`，并更新
+  `test_device_online.py`、`test_cluster_eth.py`、`test_config_hugepage.py`、
+  `test_stop_firewall.py`、`test_cpu_perf_query.py`。覆盖目标规则、本地执行、
+  超时、并发、远端目标拒绝、请求校验、MCP 参数转换和服务协议。
+
+### 尚未完成
+
+- 其他仍有本地/远端双分支或只有本地实现的 `ConnectionRunner` 功能尚未迁移。
+  主要剩余类别：
+  - 带宽/打流：`-urma-bandwidth`、`-cluster-bw`、`-svm-bandwidth`、
+    `-ping-check`、`-cluster-mpi`、`-mpirun-bw`、`-pta-*`、`-hixl-bandwidth`。
+  - PRBS/SerDes：`-prbs`、`-pn-check` 等直接驱动本机 NPU/工具的流程。
+  - BMC/交换机/升级：`-bios-inspect`、`-version-query`、`-status-query`、
+    `-upgrade-*`、`-check-version`、`-power-control` 等非 OS 命令或混合协议。
+  - 日志和其他 OS 功能：`-collect-logs`、`-fault-match`、`npu_set_device`、
+    `rtc_sync`、`no_pass`/`cluster_nopass`、`-ssh-check` 等。
+- PRBS 等功能对 `-ip`/`-user`/`-pwd` 的非目标语义（例如交换机地址）尚未改名。
+- 各功能自己的 `options` 还没有逐项 schema；目前只有 `cpu_perf_query` 试点。
+- 其余功能的直接 `print()`、`get_args()`、`sys.argv` 读取和交互式输入尚未清理；
+  全功能本地/远端等价测试和真实 SSH 端到端验证仍待补。

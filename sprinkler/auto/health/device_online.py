@@ -6,222 +6,227 @@
 
 import os
 import re
-from dataclasses import dataclass
-from pathlib import Path
+import shlex
 
 from sprinkler.base.log import RunLog
+from sprinkler.cli_adapter import request_from_args
+from sprinkler.execution import (
+    RunResult,
+    execute_commands,
+    register_feature,
+    run_feature,
+)
 
-# 设备号合法范围
 MIN_DEVICE_ID = 0
 MAX_DEVICE_ID = 71
+DEFAULT_EXPECTED_COUNT = 8
+DEFAULT_NAMESPACE_NODE_PATH = "/proc/uda/namespace_node"
 
 DAVINCI_ID_PATTERN = re.compile(r"davinci(\d+)")
 NAMESPACE_DEVICE_LINE_PATTERN = re.compile(r"\s*(\d+)\s+(\d+)")
+DAVINCI_LIST_COMMAND = "ls -1 /dev | grep -E '^davinci[0-9]+$' || true"
 
 
-@dataclass
-class DeviceOnlineConfig:
-    """设备上线检查配置参数"""
-    expected_count: int = 8
-    namespace_node_path: str = "/proc/uda/namespace_node"
+def parse_davinci_ids(text: str) -> list[int]:
+    ids = []
+    for line in str(text or "").splitlines():
+        name = line.strip().rsplit("/", 1)[-1]
+        match = DAVINCI_ID_PATTERN.fullmatch(name)
+        if match:
+            ids.append(int(match.group(1)))
+    return sorted(ids)
 
 
-@dataclass
-class DeviceOnlineResult:
-    """设备上线检查结果"""
-    davinci_count: int = 0
-    expected_count: int = 0
-    device_ids: list[int] = None
-    is_online_count_ok: bool = False
-    is_sequence_ok: bool = False
-
-    def __post_init__(self):
-        if self.device_ids is None:
-            self.device_ids = []
+def parse_namespace_node(content: str) -> list[int]:
+    """解析 namespace_node，提取第一个 namespace 分组的设备 ID 列表。"""
+    device_ids = []
+    for line in str(content or "").splitlines():
+        match = NAMESPACE_DEVICE_LINE_PATTERN.match(line)
+        if match:
+            device_ids.append(int(match.group(2)))
+        elif device_ids:
+            break
+    return device_ids
 
 
-class DeviceChecker:
-    """设备检查器"""
-
-    def __init__(self, config: DeviceOnlineConfig, log: RunLog):
-        self.config = config
-        self.log = log
-
-    def run_check(self) -> bool:
-        """
-        执行设备上线状态检查
-        返回: 检查是否完全通过
-        """
-        self.log.info("=" * 40)
-        self.log.info("开始设备上线状态检查")
-        self.log.info(f"期望设备数量: {self.config.expected_count}")
-        self.log.info(
-            f"设备号区间不固定（合法范围: {MIN_DEVICE_ID}-{MAX_DEVICE_ID}，连续递增即可）"
-        )
-
-        count_ok = self._check_device_count()
-        if not count_ok:
+def _validate_sequence(device_ids: list[int]) -> bool:
+    if not device_ids:
+        return False
+    for index, device_id in enumerate(device_ids):
+        if not MIN_DEVICE_ID <= device_id <= MAX_DEVICE_ID:
             return False
-
-        sequence_ok = self._check_device_sequence()
-        if not sequence_ok:
+        if index > 0 and device_id != device_ids[index - 1] + 1:
             return False
+    return True
 
-        self.log.info("设备上线状态检查通过，环境正常")
-        return True
 
-    def _check_device_count(self) -> bool:
-        """
-        检查/dev/目录下的davinci设备文件数量
-        返回: 数量是否匹配期望值
-        """
-        davinci_ids = self._get_davinci_ids()
-        davinci_count = len(davinci_ids)
+def _node_label(target) -> str:
+    return str(getattr(target, "name", "") or getattr(target, "host", "") or "target")
 
-        if davinci_count != self.config.expected_count:
-            self.log.fail(
-                f"当前仅上线 {davinci_count} 张卡 (期望: {self.config.expected_count})"
-            )
-            self.log.fail("存在设备上线问题，请检查环境")
-            return False
 
-        invalid_ids = [i for i in davinci_ids if not MIN_DEVICE_ID <= i <= MAX_DEVICE_ID]
-        if invalid_ids:
-            self.log.fail(
-                f"存在超出合法范围({MIN_DEVICE_ID}-{MAX_DEVICE_ID})"
-                f"的davinci设备号: {sorted(invalid_ids)}"
-            )
-            return False
+def _request_from_args(args):
+    return request_from_args(args, "device_online", options={
+        "expected_count": os.getenv("EXPECTED_COUNT", str(DEFAULT_EXPECTED_COUNT)),
+        "namespace_node_path": os.getenv("NAMESPACE_NODE_PATH", DEFAULT_NAMESPACE_NODE_PATH),
+    })
 
-        self.log.info(
-            f"已成功上线 {davinci_count} 张卡, "
-            f"设备号范围: {min(davinci_ids)}-{max(davinci_ids)}"
-        )
-        return True
 
-    def _get_davinci_ids(self) -> list[int]:
-        """
-        获取/dev/目录下davinci设备号列表
-        返回: davinci设备号列表
-        """
-        try:
-            dev_dir = Path("/dev/")
-            if not dev_dir.exists():
-                return []
-            davinci_ids = []
-            for d in dev_dir.glob("davinci[0-9]*"):
-                match = DAVINCI_ID_PATTERN.fullmatch(d.name)
-                if match:
-                    davinci_ids.append(int(match.group(1)))
-            return davinci_ids
-        except (OSError, PermissionError):
-            return []
+@register_feature(
+    "device_online", target_type="cpu_os",
+    option_names=("expected_count", "namespace_node_path"))
+def _run_request(request, run_log=None):
+    options = request.options
+    try:
+        expected_count = int(options.get("expected_count", DEFAULT_EXPECTED_COUNT))
+    except (TypeError, ValueError):
+        return RunResult(
+            feature=request.feature, ok=False,
+            errors=[f"expected_count 无效: {options.get('expected_count')!r}"])
+    namespace_path = str(options.get("namespace_node_path") or DEFAULT_NAMESPACE_NODE_PATH)
+    commands = [DAVINCI_LIST_COMMAND, f"cat {shlex.quote(namespace_path)}"]
+    try:
+        results = execute_commands(request, commands, run_log=run_log) or []
+    except Exception as exc:
+        return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
+    if len(results) != len(request.targets) * len(commands):
+        return RunResult(
+            feature=request.feature, ok=False,
+            errors=[f"执行结果数量异常: 期望 {len(request.targets) * len(commands)}，"
+                    f"实际 {len(results)}"])
 
-    def _check_device_sequence(self) -> bool:
-        """
-        检查/proc/uda/namespace_node中的设备上线顺序
-        返回: 顺序是否正常
-        """
-        namespace_path = Path(self.config.namespace_node_path)
+    rows = []
+    errors = []
+    all_ok = True
+    for index, target in enumerate(request.targets):
+        node = _node_label(target)
+        davinci_result = results[index * len(commands)]
+        namespace_result = results[index * len(commands) + 1]
+        messages = []
+        device_ids = parse_davinci_ids(davinci_result.get("stdout") or "")
+        count_ok = False
+        namespace_ids = []
+        sequence_ok = False
+        namespace_content = str(namespace_result.get("stdout") or "")
 
-        if not namespace_path.exists():
-            self.log.fail(f"文件 {self.config.namespace_node_path} 不存在")
-            return False
+        if not davinci_result.get("ok"):
+            message = str(davinci_result.get("stderr") or davinci_result.get("stdout") or
+                          davinci_result.get("error_type") or "执行失败").strip()
+            messages.append({"level": "FAIL", "text": f"获取 /dev/davinci* 失败: {message}"})
+        elif len(device_ids) != expected_count:
+            messages.append({
+                "level": "FAIL",
+                "text": f"当前仅上线 {len(device_ids)} 张卡 (期望: {expected_count})",
+            })
+            messages.append({"level": "FAIL", "text": "存在设备上线问题，请检查环境"})
+        else:
+            invalid = [value for value in device_ids
+                       if not MIN_DEVICE_ID <= value <= MAX_DEVICE_ID]
+            if invalid:
+                messages.append({
+                    "level": "FAIL",
+                    "text": f"存在超出合法范围({MIN_DEVICE_ID}-{MAX_DEVICE_ID})"
+                            f"的davinci设备号: {sorted(invalid)}",
+                })
+            else:
+                count_ok = True
+                messages.append({
+                    "level": "INFO",
+                    "text": f"已成功上线 {len(device_ids)} 张卡, "
+                            f"设备号范围: {min(device_ids)}-{max(device_ids)}",
+                })
 
-        try:
-            device_ids = self._parse_namespace_node(namespace_path)
-        except Exception as exc:
-            self.log.fail(f"解析namespace_node文件失败: {exc}")
-            return False
+        if count_ok:
+            if not namespace_result.get("ok"):
+                message = str(namespace_result.get("stderr") or namespace_result.get("stdout") or
+                              namespace_result.get("error_type") or "读取失败").strip()
+                messages.append({
+                    "level": "FAIL",
+                    "text": f"无法读取 {namespace_path}: {message}",
+                })
+            else:
+                namespace_ids = parse_namespace_node(namespace_content)
+                if len(namespace_ids) != expected_count:
+                    messages.append({
+                        "level": "FAIL",
+                        "text": f"设备ID数量异常: 期望{expected_count}, 实际{len(namespace_ids)}",
+                    })
+                    messages.append({
+                        "level": "FAIL",
+                        "text": "namespace_node 设备数量与期望不符，请检查环境",
+                    })
+                elif not _validate_sequence(namespace_ids):
+                    messages.append({"level": "FAIL", "text": "设备上线顺序异常:"})
+                    messages.append({
+                        "level": "FAIL",
+                        "text": "设备上线顺序存在问题，请检查环境",
+                    })
+                else:
+                    sequence_ok = True
+                    messages.append({
+                        "level": "INFO",
+                        "text": f"设备上线顺序正常，连续区间: "
+                                f"{namespace_ids[0]}-{namespace_ids[-1]}",
+                    })
 
-        if len(device_ids) != self.config.expected_count:
-            self.log.fail(
-                f"设备ID数量异常: 期望{self.config.expected_count}, 实际{len(device_ids)}"
-            )
-            self._log_namespace_content(namespace_path)
-            self.log.fail("namespace_node 设备数量与期望不符，请检查环境")
-            return False
+        row_ok = count_ok and sequence_ok
+        all_ok = all_ok and row_ok
+        errors.extend(f"[{node}] {message['text']}" for message in messages
+                      if message["level"] == "FAIL")
+        rows.append({
+            "node": node,
+            "ok": row_ok,
+            "expected_count": expected_count,
+            "device_ids": device_ids,
+            "count_ok": count_ok,
+            "sequence_checked": count_ok,
+            "sequence_ok": sequence_ok,
+            "namespace_ids": namespace_ids,
+            "namespace_path": namespace_path,
+            "namespace_content": namespace_content if namespace_ids or not namespace_result.get("ok") else "",
+            "messages": messages,
+        })
 
-        if not self._validate_sequence(device_ids):
-            self.log.fail("设备上线顺序异常:")
-            self._log_namespace_content(namespace_path)
-            self.log.fail("设备上线顺序存在问题，请检查环境")
-            return False
-
-        self.log.info(
-            f"设备上线顺序正常，连续区间: {device_ids[0]}-{device_ids[-1]}"
-        )
-        return True
-
-    def _parse_namespace_node(self, namespace_path: Path) -> list[int]:
-        """
-        解析namespace_node文件，提取第一个namespace分组的设备ID列表
-        """
-        device_ids = []
-        content = namespace_path.read_text()
-
-        for line in content.splitlines():
-            match = NAMESPACE_DEVICE_LINE_PATTERN.match(line)
-            if match:
-                device_ids.append(int(match.group(2)))
-            elif device_ids:
-                # 第一个分组的数字行已结束（空行或下一个分组头），停止
-                break
-
-        return device_ids
-
-    def _validate_sequence(self, device_ids: list[int]) -> bool:
-        """
-        验证设备ID序列是否为合法范围内的连续递增区间
-        """
-        if not device_ids:
-            return False
-
-        for i, device_id in enumerate(device_ids):
-            if not MIN_DEVICE_ID <= device_id <= MAX_DEVICE_ID:
-                self.log.fail(
-                    f"设备号 {device_id} 超出合法范围 "
-                    f"{MIN_DEVICE_ID}-{MAX_DEVICE_ID}"
-                )
-                return False
-            if i > 0 and device_id != device_ids[i - 1] + 1:
-                return False
-
-        return True
-
-    def _log_namespace_content(self, namespace_path: Path):
-        """
-        输出namespace_node文件内容
-        """
-        try:
-            content = namespace_path.read_text()
-            for line in content.splitlines():
-                self.log.info(line)
-        except Exception:
-            pass
+    return RunResult(
+        feature=request.feature, ok=bool(rows) and all_ok,
+        data={"rows": rows}, targets=list(results), errors=errors)
 
 
 def device_online_check(args) -> int:
-    """
-    设备上线状态检查主入口函数
-    环境变量:
-        EXPECTED_COUNT: 期望设备数量，默认8
-        NAMESPACE_NODE_PATH: namespace_node文件路径
-    """
     log = RunLog(args, "device_online")
     print(f"日志目录: {log.path}")
-
-    expected_count = int(os.getenv("EXPECTED_COUNT", "8"))
-
-    config = DeviceOnlineConfig(
-        expected_count=expected_count,
-        namespace_node_path=os.getenv("NAMESPACE_NODE_PATH", "/proc/uda/namespace_node"),
-    )
-
-    checker = DeviceChecker(config, log)
-    success = checker.run_check()
-
-    if success:
-        return 0
-    else:
+    try:
+        request = _request_from_args(args)
+    except Exception as exc:
+        log.fail(str(exc))
+        log.finish_log_dir()
         return 1
+
+    expected = request.options.get("expected_count", DEFAULT_EXPECTED_COUNT)
+    log.info("=" * 40)
+    log.info("开始设备上线状态检查")
+    log.info(f"期望设备数量: {expected}")
+    log.info(
+        f"设备号区间不固定（合法范围: {MIN_DEVICE_ID}-{MAX_DEVICE_ID}，连续递增即可）")
+
+    result = run_feature(request, run_log=log)
+    rows = (result.data or {}).get("rows") or []
+    if not rows:
+        log.fail("; ".join(result.errors) or "执行失败")
+        log.finish_log_dir()
+        return 1
+
+    for row in rows:
+        if len(rows) > 1:
+            log.info(f"节点：{row['node']}")
+        for message in row.get("messages") or []:
+            if message["level"] == "FAIL":
+                log.fail(message["text"])
+            else:
+                log.info(message["text"])
+        if row.get("namespace_content"):
+            for line in str(row["namespace_content"]).splitlines():
+                log.info(line)
+    if result.ok:
+        log.info("设备上线状态检查通过，环境正常")
+    log.finish_log_dir()
+    return 0 if result.ok else 1

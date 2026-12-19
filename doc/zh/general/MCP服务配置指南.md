@@ -227,6 +227,10 @@ mcp__sprinkler__urma_cmd
 
 ## 7. 当前暴露的 39 个功能及 options
 
+`tools/list` 中的每个工具现在都有针对该功能的中文 `description`；
+`options` 下的字段也带 `type`/`enum`/`default` 和说明，`targets` 字段有
+host/port/user/password/name/kind 的语义说明。Agent 可以直接按返回的 schema 构造调用。
+
 | 功能 | options |
 | --- | --- |
 | `cpu_perf_query` | 无 |
@@ -253,6 +257,11 @@ mcp__sprinkler__urma_cmd
 | `cluster_nopass` | `all_p2p`、`fix_pub`、`node`；在请求 targets 上配置 SSH 免密及验证，仅支持远端 CPU OS 目标 |
 | `urma_bandwidth` | `urma_bandwidth` 位置参数数组，以及 `mode`、`rank`、`pair_spec`、`xboard_pair_spec`、`link_mode`、`d2d_mode`、`d2d_main`、`server_rank`、`urma_mode`、`urma_opts`、`duration`、`port_offset`、`numactl_m`、`single`、`machine_type`、`macros`、`bond_ip_map`、`uboe_port`、`uboe_opts`、`remote_plan` 等；targets 可为本地或远端 CPU OS |
 | `urma_cmd` | 使用与 `urma_bandwidth` 相同的规划 options（不含 `urma_bandwidth` 位置参数）；生成并返回 URMA 命令计划，targets 可为本地或远端 CPU OS |
+
+`urma_bandwidth` / `urma_cmd` / `pairs` / `ping_check` 的 targets 语义：
+省略或为空为本地单机模式；提供远端 CPU OS targets 时为控制机模式，每台 target
+各自用自己的 inventory 做本机单机规划/执行，不再把控制机当 server、对端当 client。
+`-mode uboe-xboard` 已从这些 URMA 工具移除，提示使用 `-cluster-bw`（当前暂不支持）。
 
 未迁移的功能目前没有 MCP 工具；不要通过修改 `mcp_adapter.py` 之外的方式伪造入口。
 后续每迁移一个功能，要先注册到 `sprinkler/execution.py` 的 `_FEATURE_MODULES`，再确认

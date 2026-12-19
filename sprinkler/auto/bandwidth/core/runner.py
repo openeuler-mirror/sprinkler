@@ -1,10 +1,17 @@
 """Run URMA bandwidth checks from planned EID pairs."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 from sprinkler.auto.bandwidth.report import BandwidthReport
 from sprinkler.auto.bandwidth.common import mode_list, xboard_link_mode, XBOARD_MODES, UBOE_MODES, UBOE_XBOARD_MODE, INTRA_MODES, unique_ints, tag_results, parse_pair_spec
-from sprinkler.auto.bandwidth.planning.eid_pairs import pair_ranks as plan_pair_ranks, partition_executable_pairs, plan_eid_pairs
+from sprinkler.auto.bandwidth.planning.eid_pairs import (
+    EidPairPlanContext,
+    collect_target_snapshot,
+    partition_executable_pairs,
+    plan_eid_pairs,
+    pair_ranks as plan_pair_ranks,
+)
 from sprinkler.auto.bandwidth.planning.ping_check import PingCheckRunner, PingPrecheck
 from sprinkler.auto.bandwidth.urma.results import UrmaBandwidthResultView
 from sprinkler.auto.bandwidth.urma.planner import UrmaTrafficRunner, log_summary_traffic_plan
@@ -12,9 +19,30 @@ from sprinkler.auto.health.config_hugepage import ensure_hugepages, hugepages_co
 from sprinkler.base.log import RunLog
 from sprinkler.base.ranges import parse_range
 from sprinkler.cli_adapter import option_passed, request_from_args
-from sprinkler.execution import RunResult, register_feature, run_feature
+from sprinkler.execution import RunResult, create_request_runner, register_feature, run_feature
 
 CHECK_ID = "urma_bandwidth"
+
+URMA_REQUEST_DEFAULTS = {
+    "mode": "all", "rank": "0-7", "pair_spec": "", "xboard_pair_spec": "",
+    "same_plane": False, "link_mode": "all", "d2d_mode": "many-to-one",
+    "d2d_main": None, "server_rank": None, "remote_plan": "", "local": "",
+    "urma_mode": "write_bw", "urma_opts": None, "duration": 30,
+    "port_offset": 0, "port_base": 52000, "numactl_m": "", "single": False,
+    "machine_type": None, "macros": "0-7", "bond_ip_map": "",
+    "uboe_port": 62600, "uboe_opts": None, "target": None, "udie": 0,
+}
+
+
+def _urma_settings(request):
+    values = dict(URMA_REQUEST_DEFAULTS)
+    values.update(request.options)
+    values["timeout"] = request.timeout
+    values["connect_timeout"] = request.connect_timeout
+    values["parallel"] = request.parallel
+    values["_rank_explicit"] = "rank" in request.options
+    values["_request"] = request
+    return SimpleNamespace(**values)
 
 
 def _rank_was_explicit(args):
@@ -23,6 +51,31 @@ def _rank_was_explicit(args):
         return bool(value)
     from sprinkler.utils.utils import argv_has_flag
     return argv_has_flag("-rank")
+
+
+def _plan_phase(args, run_log, **overrides):
+    values = dict(vars(args))
+    values.update(overrides)
+    snapshot = getattr(args, "_snapshot", None)
+    if snapshot is not None:
+        return EidPairPlanContext.from_snapshot(
+            snapshot, values, run_log=run_log).plan()
+    request = getattr(args, "_request", None)
+    if request is not None:
+        return EidPairPlanContext.from_request(
+            request, run_log, options=values).plan()
+    return plan_eid_pairs(SimpleNamespace(**values), run_log)
+
+
+def _ping_precheck(args, run_log, pairs):
+    request = getattr(args, "_request", None)
+    if request is None:
+        return PingPrecheck(args, run_log, PingCheckRunner).run(pairs)
+    return PingPrecheck(
+        args, run_log, PingCheckRunner,
+        targets=request.targets,
+        ssh_runner=create_request_runner(request, run_log),
+    ).run(pairs)
 
 
 class UrmaBandwidthRequest:
@@ -116,7 +169,9 @@ def run_urma_bandwidth(args, run_log):
         from sprinkler.auto.bandwidth.uboe.planner import (
             run_uboe_bandwidth, run_uboe_xboard_bandwidth)
         if getattr(args, "bandwidth_modes", [None])[0] == UBOE_XBOARD_MODE:
-            return run_uboe_xboard_bandwidth(args, run_log)
+            request = getattr(args, "_request", None)
+            return run_uboe_xboard_bandwidth(
+                args, run_log, targets=getattr(request, "targets", None))
         return run_uboe_bandwidth(args, run_log)
     has_machine_type = getattr(args, "machine_type", None) is not None
     if has_machine_type:
@@ -133,9 +188,9 @@ def run_urma_bandwidth(args, run_log):
         return run_local_xboard_bandwidth(args, run_log)
     ping_args = SimpleNamespace(**{**vars(args), "mode": "h2d"})
     ping_args.rank = ping_rank_spec(args)
-    _, ranks, pairs = plan_eid_pairs(ping_args, run_log)
+    _, ranks, pairs = _plan_phase(ping_args, run_log)
     run_log.info(f"ping_phase=h2d rank={','.join(str(rank) for rank in ranks)} pair_total={len(pairs)}")
-    passed_pairs, ping_failed = PingPrecheck(ping_args, run_log, PingCheckRunner).run(pairs)
+    passed_pairs, ping_failed = _ping_precheck(ping_args, run_log, pairs)
     tag_results(ping_failed, execution_status="ping_failed", bandwidth_phase="h2d", ping=False)
     passed_ranks = {rank for pair in passed_pairs for rank in plan_pair_ranks(pair) if rank is not None}
     passed_targets = {pair.get("target") for pair in passed_pairs if pair.get("target")}
@@ -150,7 +205,7 @@ def run_urma_bandwidth(args, run_log):
 
 def _prepare_intra_phase(args, run_log):
     intra_args = SimpleNamespace(**{**vars(args), "mode": "d2d"})
-    _, _, intra_pairs = plan_eid_pairs(intra_args, run_log)
+    _, _, intra_pairs = _plan_phase(intra_args, run_log)
     intra_pairs = [p for p in intra_pairs if p.get("ok", True)]
     run_log.info(f"mixed_intra_phase=d2d pair_spec={getattr(args, 'pair_spec', '')} pair_total={len(intra_pairs)}")
     return intra_pairs, intra_args
@@ -161,13 +216,13 @@ def _prepare_xboard_phase(args, run_log, xboard_mode):
     values["mode"] = xboard_mode
     values["pair_spec"] = ""
     xboard_args = SimpleNamespace(**values)
-    _, _, xboard_pairs = plan_eid_pairs(xboard_args, run_log)
+    _, _, xboard_pairs = _plan_phase(xboard_args, run_log)
     total_planned = len(xboard_pairs)
     xboard_pairs, skipped = partition_executable_pairs(xboard_pairs)
     xboard_pairs = [p for p in xboard_pairs if p.get("ok", True)]
     run_log.info(f"mixed_xboard_phase={xboard_mode} xboard_pair_spec={getattr(args, 'xboard_pair_spec', '')} "
                  f"pair_total={len(xboard_pairs)} planned={total_planned} skipped_no_topo_mapping={skipped}")
-    traffic_pairs, ping_failed = PingPrecheck(xboard_args, run_log, PingCheckRunner).run(xboard_pairs)
+    traffic_pairs, ping_failed = _ping_precheck(xboard_args, run_log, xboard_pairs)
     run_log.log("WARN" if ping_failed else "INFO",
                 f"mixed_xboard_{xboard_mode} ping_check={'failed' if ping_failed else 'passed'} total={len(traffic_pairs)}")
     return traffic_pairs, xboard_args
@@ -245,12 +300,12 @@ def run_mixed_bandwidth(args, run_log):
 def run_local_xboard_bandwidth(args, run_log):
     mode = getattr(args, "bandwidth_modes", ["xd2d"])[0]
     phase_args = SimpleNamespace(**{**vars(args), "mode": mode})
-    _, ranks, pairs = plan_eid_pairs(phase_args, run_log)
+    _, ranks, pairs = _plan_phase(phase_args, run_log)
     tag_results(pairs, pair_source="local_xboard_inventory")
     pairs, skipped = partition_executable_pairs(pairs)
     run_log.info(f"phase={mode} rank={','.join(str(rank) for rank in ranks)} pair_total={len(pairs)} "
                  f"skipped_no_topo_mapping={skipped}")
-    traffic_pairs, ping_failed = PingPrecheck(phase_args, run_log, PingCheckRunner).run(pairs)
+    traffic_pairs, ping_failed = _ping_precheck(phase_args, run_log, pairs)
     results = tag_results(ping_failed, execution_status="ping_failed", bandwidth_phase=mode, ping=False)
     traffic_results = UrmaTrafficRunner(args=phase_args, run_log=run_log).run(traffic_pairs) if traffic_pairs else []
     results += tag_results(traffic_results, bandwidth_phase=mode, ping=True)
@@ -276,10 +331,15 @@ def run_physical_port_bandwidth(args, run_log):
 
     pair_spec = str(getattr(args, "pair_spec", "") or "").strip()
     if pair_spec:
-        _, ranks, base_pairs = plan_eid_pairs(phase_args, run_log)
+        _, ranks, base_pairs = _plan_phase(phase_args, run_log)
         base_pairs, skipped = partition_executable_pairs(base_pairs)
     else:
-        base_pairs = auto_discover_pairs()
+        snapshot = getattr(args, "_snapshot", None)
+        base_pairs = auto_discover_pairs(
+            snapshot.host_device_pairs if snapshot is not None else None)
+        if snapshot is not None:
+            for pair in base_pairs:
+                pair["execution_host"] = snapshot.target.host
         ranks = sorted({p.get("client_rank") for p in base_pairs}
                        | {p.get("server_rank") for p in base_pairs})
         skipped = 0
@@ -334,10 +394,10 @@ def check_cpu_hugepages(run_log):
     ensure_hugepages(run_log)
 
 def run_urma_bandwidth_mode(args, run_log, mode, passed_ranks, passed_targets):
-    if mode in {"h2d", "d2h"}:
+    if mode in {"h2d", "d2h"} and getattr(args, "_snapshot", None) is None:
         check_cpu_hugepages(run_log)
     phase_args = SimpleNamespace(**{**vars(args), "mode": mode})
-    _, ranks, pairs = plan_eid_pairs(phase_args, run_log)
+    _, ranks, pairs = _plan_phase(phase_args, run_log)
     pairs, skipped = partition_executable_pairs(pairs)
     pairs = [pair for pair in pairs if pair_ping_passed(pair, passed_ranks, passed_targets)]
     run_log.info(f"phase={mode} rank={','.join(str(rank) for rank in ranks)} pair_total={len(pairs)} "
@@ -357,7 +417,7 @@ URMA_REQUEST_OPTIONS = (
     "d2d_mode", "same_plane", "link_mode", "urma_mode", "urma_opts", "duration",
     "port_offset", "port_base", "numactl_m", "server_rank", "bond_ip_map",
     "uboe_port", "uboe_opts", "machine_type", "macros", "single", "rank",
-    "remote_plan", "local",
+    "remote_plan", "local", "target", "udie",
 )
 
 
@@ -377,39 +437,57 @@ def _request_from_args(args, feature):
     return request_from_args(args, feature, options=options)
 
 
-def _args_from_request(request, feature):
-    from sprinkler.arguments import get_args_parser
-
-    args = get_args_parser().parse_args([])
-    for name in URMA_REQUEST_OPTIONS:
-        if name in request.options:
-            setattr(args, name, request.options[name])
-    args._rank_explicit = "rank" in request.options
-    args.parallel = request.parallel
-    args.timeout = request.timeout
-    args.connect_timeout = request.connect_timeout
-    if feature == "urma_bandwidth":
-        args.urma_bandwidth = list(request.options.get("urma_bandwidth") or [])
-    elif feature == "urma_cmd":
-        args.urma_cmd = True
-    targets = list(request.targets)
-    if any(not target.is_local for target in targets):
-        args.ip = ",".join(
-            f"{target.host}:{target.port}" if target.port != 22 else target.host
-            for target in targets)
-        args.user = ",".join(target.user or "root" for target in targets)
-        args.pwd = ",".join(target.password or "" for target in targets)
-    return args
+def _run_remote_control_bandwidth(request, settings, run_log):
+    target_results = []
+    all_results = []
+    errors = []
+    for target in request.targets:
+        target_errors = []
+        results = []
+        try:
+            snapshot = collect_target_snapshot(target, settings)
+            target_request = replace(request, targets=(target,))
+            target_settings = SimpleNamespace(**vars(settings))
+            target_settings._snapshot = snapshot
+            target_settings._request = target_request
+            results = run_urma_bandwidth(target_settings, run_log) or []
+        except Exception as exc:
+            target_errors.append(str(exc))
+        passed = sum(1 for result in results if run_log.formatter.result_ok(result))
+        total = len(results)
+        ok = bool(results) and passed == total and not target_errors
+        if not ok and not target_errors:
+            target_errors.append(f"{passed}/{total} results passed")
+        target_results.append({
+            "target": target.label(), "host": target.host, "port": target.port,
+            "user": target.user, "ok": ok, "passed": passed, "total": total,
+            "errors": list(target_errors),
+        })
+        all_results.extend(results)
+        errors.extend(f"{target.host}: {error}" for error in target_errors)
+    ok = bool(target_results) and all(item["ok"] for item in target_results)
+    return RunResult(
+        feature=request.feature, ok=ok, targets=all_results,
+        data={"target_results": target_results, "rc": 0 if ok else 1},
+        errors=errors,
+    )
 
 
 @register_feature(
     "urma_bandwidth", target_type="cpu_os", supports_local=True,
     option_names=URMA_REQUEST_OPTIONS, connection_type="ssh_os")
 def urma_bandwidth_request(request, run_log=None):
-    args = _args_from_request(request, "urma_bandwidth")
+    args = _urma_settings(request)
     if run_log is None:
         run_log = RunLog(args, default_check_id=CHECK_ID)
     try:
+        UrmaBandwidthRequest(args).apply()
+        if UBOE_XBOARD_MODE in args.bandwidth_modes:
+            return RunResult(
+                feature=request.feature, ok=False,
+                errors=["-mode uboe-xboard 已迁移到 -cluster-bw，当前暂不支持"])
+        if any(not target.is_local for target in request.targets):
+            return _run_remote_control_bandwidth(request, args, run_log)
         results = run_urma_bandwidth(args, run_log) or []
     except Exception as exc:
         return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
@@ -431,8 +509,7 @@ def urma_bandwidth_execute(args):
     if not result.targets and result.errors:
         return run_log.fail_error(CHECK_ID, RuntimeError("; ".join(result.errors)))
 
-    bw_args = _args_from_request(request, "urma_bandwidth")
-    bw_unit = bw_display_unit_for_args(bw_args)
+    bw_unit = bw_display_unit_for_args(_urma_settings(request))
     return run_log.finish_results(
         CHECK_ID, result.targets, UrmaBandwidthResultView(run_log.formatter, bw_unit=bw_unit),
         BandwidthReport(result.targets, unit=bw_unit))

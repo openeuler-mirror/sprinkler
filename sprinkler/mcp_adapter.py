@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping
 from typing import Any
 
@@ -14,6 +15,7 @@ from sprinkler.execution import (
     list_features,
     run_feature,
 )
+from sprinkler.mcp_schemas import FEATURE_DESCRIPTIONS, OPTION_SCHEMAS
 
 _TOP_LEVEL_FIELDS = {"targets", "options", "parallel", "timeout", "connect_timeout"}
 _TARGET_FIELDS = {"name", "host", "port", "user", "password", "kind"}
@@ -97,23 +99,30 @@ def tool_definitions() -> list[dict]:
     definitions = []
     for spec in list_features():
         option_names = list(spec.option_names)
+        local_hint = (
+            "省略 targets 或传 [] 表示本地执行。" if spec.supports_local
+            else "此工具仅支持远端 targets，不能省略。"
+        )
         definitions.append({
             "name": spec.name,
-            "description": f"Run sprinkler feature {spec.name} locally or on remote hosts.",
+            "description": FEATURE_DESCRIPTIONS.get(
+                spec.name, f"Run sprinkler feature {spec.name} locally or on remote hosts."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "targets": {
                         "type": "array",
-                        "description": "Remote targets; omit or pass [] to run locally.",
+                        "description": f"执行目标。{local_hint} 每个 target 的字段见 items。",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "host": {"type": "string"},
-                                "port": {"type": "integer", "minimum": 1, "maximum": 65535},
-                                "user": {"type": "string"},
-                                "password": {"type": "string"},
-                                "name": {"type": "string"},
+                                "host": {"type": "string", "description": "主机名或 IP。"},
+                                "port": {"type": "integer", "minimum": 1, "maximum": 65535,
+                                         "description": "SSH/Telnet 端口，默认 22。"},
+                                "user": {"type": "string", "description": "登录用户名，默认 root。"},
+                                "password": {"type": "string",
+                                             "description": "登录密码；可省略以使用 SSH key/agent。"},
+                                "name": {"type": "string", "description": "显示名称，默认等于 host。"},
                                 "kind": {
                                     "type": "string",
                                     "description": "目标类型（如 cpu_os、cpu_bmc、npu_bmc、roce_bmc）；缺省用工具默认类型",
@@ -125,12 +134,18 @@ def tool_definitions() -> list[dict]:
                     },
                     "options": {
                         "type": "object",
-                        "properties": {name: {} for name in option_names},
+                        "properties": {
+                            name: copy.deepcopy(OPTION_SCHEMAS.get(name, {}))
+                            for name in option_names
+                        },
                         "additionalProperties": False,
                     },
-                    "parallel": {"type": "integer", "minimum": 1, "default": 8},
-                    "timeout": {"type": "integer", "minimum": 1, "default": 60},
-                    "connect_timeout": {"type": "integer", "minimum": 1, "default": 4},
+                    "parallel": {"type": "integer", "minimum": 1, "default": 8,
+                                 "description": "并发 worker 数，默认 8。"},
+                    "timeout": {"type": "integer", "minimum": 1, "default": 60,
+                                "description": "命令/请求超时秒数，默认 60。"},
+                    "connect_timeout": {"type": "integer", "minimum": 1, "default": 4,
+                                        "description": "连接超时秒数，默认 4。"},
                 },
                 "additionalProperties": False,
             },

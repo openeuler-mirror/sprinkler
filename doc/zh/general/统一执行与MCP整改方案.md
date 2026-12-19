@@ -1,7 +1,8 @@
 # 本地/远程统一执行与 MCP 接入整改方案
 
-> 状态：第一阶段实施完成（统一请求/结果契约、本地/SSH 底座、CLI/MCP 适配、
-> 39 个功能迁移与测试已落地）；后续批次按第 13 节剩余清单继续。
+> 状态：统一请求/结果契约、本地/SSH 底座、CLI/MCP 适配、39 个功能迁移与测试
+> 已落地；连接模式、运行时检查、带宽功能和 URMA 语义整改见第 15 节阶段汇总。
+> 尚未迁移的功能按第 13 节剩余清单继续。
 
 ## 1. 背景与目标
 
@@ -426,9 +427,31 @@ MCP 接入前必须处理以下问题：
 - 迁移 `cluster_nopass`：目标来自 `request.targets`，`all_p2p`、`fix_pub` 等进入
   `options`，CLI 入口改为 `RunRequest`；目标仍会被转换成旧入口的 `ip/user/pwd` 参数。
 - 迁移 `urma_bandwidth` 和 `urma_cmd` 的入口和 MCP 工具：规划/流量参数进入请求
-  `options`，目标从 `request.targets` 转换；旧 `urma_bandwidth`/`urma_cmd` 执行函数
-  保持不变。`urma_cmd` 现在会返回命令计划的退出码；`urma_bandwidth` 仍通过临时
-  `args` 适配调用旧规划器和流量执行器。
+  `options`，目标从 `request.targets` 转换；`urma_cmd` 现在会返回命令计划的退出码。
+- 将 `urma_cmd` 和 `urma_bandwidth` 请求化：共享
+  `URMA_REQUEST_DEFAULTS`/`_urma_settings(request)` 提供显式默认值，不再调用
+  `get_args_parser()`；`UrmaCommandAction` 和 `UrmaBandwidthRequest` 直接消费
+  `RunRequest`，各阶段通过 `EidPairPlanContext.from_request()` 规划，也不再生成
+  `ip/user/pwd` 字符串。`PingPrecheck` 支持注入 request targets 和统一
+  `create_request_runner`。
+- 按确认后的语义整改 URMA：`-urma-bandwidth` 无远端 targets 时本地单机打流；
+  有远端 targets（`-ip/-node/-sp/-ca/-xlsx` 或 MCP `targets`）时，每台 target
+  独立读取自己的 inventory，本地由控制机拼接命令，经 target CPU OS → NPU OS
+  执行并回传结果；每台 target 的成败进入 `data.target_results`。`xd2d`/`ubg` 仍是
+  每台 target 内部的单机跨板打流，`uboe` 也按每台 target 的单机 UBOE 规划。
+  `urma_cmd`、`pairs` 同步为每台 target 各出一份本机结果；`ping_check` 维持
+  h2d/d2h/d2d，只沿用每台 target 各自本机检查的语义。`-mode uboe-xboard` 在
+  `urma-bandwidth`/`urma-cmd`/`pairs` 下报“已迁移至 `-cluster-bw`，暂不支持”，
+  `-cluster-bw -mode uboe-xboard` 也先报暂不支持。
+- 新增 `PairPlanSnapshot`/`collect_target_snapshot` 和
+  `EidPairPlanContext.from_snapshot()`：快照保存远端 target 的 topology、
+  host_device_pairs 和 inventory；snapshot 规划为 intra pair 写入
+  `execution_host`。`UrmaShowResolver` 对非 xboard 的远端 pair 也按
+  `execution_host` 走 SSH，`UrmaCommandExecutor` 从 request targets 取回用户/密码/
+  端口，使 MCP targets 的凭据可用于远端执行。
+- 补全 MCP 工具元数据：`mcp_schemas.py` 为 39 个 feature 提供中文专用描述，
+  50 个 options 提供类型、枚举/默认值和说明；`tools/list` 的 targets 字段也有
+  host/port/user/password/name/kind 说明。
 - 迁移 `config_hugepage`：删除本地 `Path` 读写的 `HugePageManager`，本地和
   远端都通过 `execute_commands` 读取、写入和验证大页数量；`HUGEPAGES_COUNT`
   进入请求 `options`，`ensure_hugepages()` 也改为构造本地请求。
@@ -464,21 +487,21 @@ MCP 接入前必须处理以下问题：
 - `-check-version`、`-ssh-check` 和全部 `CONNECTION_MODES`（含 npu_os、SMN）
   已在本轮迁移清单中完成。
 - PRBS 等功能对 `-ip`/`-user`/`-pwd` 的非目标语义（例如交换机地址）尚未改名。
-- MCP 工具定义目前只有 option 名称占位，还没有为各 option 提供完整的类型、枚举
-  和描述 schema。
 - 其余功能的直接 `print()`、`get_args()`、`sys.argv` 读取和交互式输入尚未清理；
   全功能本地/远端等价测试和真实 SSH 端到端验证仍待补。
 
-## 14. 下一批指定功能（待实施）
+## 14. 下一批指定功能（整改记录）
 
-以下 6 组功能已由用户确认进入下一批整改。它们不像命令类功能那样可以直接
-替换为 `execute_commands`，需要先拆开“目标解析 / 计划生成 / 执行”。
+以下 6 组功能已由用户确认进入下一批整改，并已完成入口迁移。它们不像命令类
+功能那样可以直接替换为 `execute_commands`，需要先拆开“目标解析 / 计划生成 /
+执行”；下表保留了各组当前的完成状态与后续限制。
 
 | 功能组 | 现有入口 | 主要耦合点 | 建议改法 |
 | --- | --- | --- | --- |
-| `-urma-bandwidth`、`-urma-cmd` | 已迁移入口（`RunRequest`/MCP）；内部经临时 `args` 适配复用旧规划器和执行器 | `EidPairPlanContext`、`UrmaCommandAction`、`UrmaTrafficRunner` 仍直接读临时 `args`；本地/远端目标转成 `ip/user/pwd` | 后续把规划与执行替换为直接接收 targets/options 的接口 |
+| `-urma-bandwidth` | 已完整请求化：直接使用 `request.targets`/`options`，规划走 `EidPairPlanContext.from_request` | 流量/命令执行器仍接受显式设置对象（`_urma_settings`）；真实流量验证缺失 | 真实硬件上的 URMA 流量解析验证尚未做 |
+| `-urma-cmd` | 已完整请求化：直接使用 `request.targets`/`options` | 命令构造/执行器内部仍接受设置对象（`URMA_CMD_DEFAULTS` 显式默认值），commands 生成不改 | 真实硬件上的 URMA show 解析验证尚未做 |
 | `-ping-check` | 已完整迁移：本地和远端 CPU OS 均可，请求化 planner + 可注入统一 SSH runner | 本地 host ping 仍走本机 subprocess，NPU 本地 ping 仍用 `npu_os_command` 生成的 system ssh | 真实硬件上的本地/远端等价验证尚未做 |
-| `-npu-ip`、`-pairs` | 已迁移入口（`RunRequest`/MCP）；内部仍复用 `EidPairPlanContext` | 规划器通过临时 `args` 选择目标和拓扑，输出为结构化 pair | 后续把临时 `args` 适配去掉，统一直接传 targets/options |
+| `-npu-ip`、`-pairs` | 已完整请求化：`EidPairPlanContext.from_request` 直接使用 request targets/options | 旧的 `plan_eid_pairs(args)` 路径保留给兼容调用；URMA 已改走 request 路径 | 旧的 args 入口可按需删除 |
 | `-pn-check` | 已迁移本地入口（`RunRequest`/MCP）；内部仍用 `get_host_and_device_pairs()` 和 system ssh | 当前仅支持本地目标，远端设备发现和 NPU OS 命令尚未接入统一执行器 | 后续补远端目标设计和设备发现桥接 |
 | `-execute-npu` | 已迁移本地入口（`RunRequest`/MCP）；内部仍用 system ssh 访问 `npu0..npu7` | 命令集路径通过 `command_file` 传入；远端目标暂不支持 | 后续把 NPU 别名发现和命令下发改为远端执行器 |
 | `-no-pass`、`-cluster-nopass` | 已迁移入口（`RunRequest`/MCP）；内部仍读写本机 `~/.ssh` 和远端 `authorized_keys` | `no_pass` 只支持本地目标，`cluster_nopass` 使用远端目标并转成 `ip/user/pwd`；仍含本机文件操作 | 后续把密钥和文件分发从命令执行层拆出 |
@@ -489,3 +512,74 @@ MCP 接入前必须处理以下问题：
 开始标准：每个功能先注册 `<feature>`、补 `request_from_args` 和
 `run_request`，再在 MCP `tools/list` 中可见；所有迁移过的功能共用
 `RunRequest -> RunFeature -> RunResult`，不得重新引入 CLI 专属分支。
+
+## 15. 阶段性汇总
+
+### 一、统一执行与 MCP 基础框架
+
+- 统一请求/结果模型 `RunRequest -> run_feature -> RunResult`。
+- 本地 `local_os` 执行器，解决本机与远端执行不一致的问题。
+- MCP adapter、stdio JSON-RPC MCP server 和 `sprinkler-mcp` console script。
+- CLI 和 MCP 的 target/options 统一转换到同一套请求模型。
+- `FeatureSpec` 记录 `target_type`、`supports_local`、`option_names`、
+  `connection_type`；功能注册表 `_FEATURE_MODULES` 当前提供 **39 个 MCP 工具**。
+
+### 二、已接入 MCP 和统一执行链路的功能
+
+- 第一批基础功能：`cpu_perf_query`、`check_board_id`、`flops`、
+  `npu_resource_check`、`npu_resource_kill`、`device_online`、`cluster_eth`、
+  `config_hugepage`、`stop_firewall`。
+- 全部连接模式（19 个）：CPU OS、CPU BMC、CPU 1213、NPU BMC、NPU 1213、
+  NPU OS、SFU BMC、SFU COM、RoCE BMC、RoCE COM、SMN OS、SMN BMC、
+  5808 前插面，以及 6 个 `*_smn` 串口模式。
+- 运行时检查、带宽和其他功能：`check_version`、`ssh_check`、`ping_check`、
+  `npu_ip`、`pairs`、`execute_npu`、`pn_check`、`no_pass`、`cluster_nopass`、
+  `urma_bandwidth`、`urma_cmd`。
+
+### 三、请求化与语义整改
+
+- `ping_check`：`EidPairPlanContext` 请求化，恢复本地/远端两条路径；
+  `PingCheckRunner` 可注入 `create_request_runner()` 创建的 SSH runner。
+- `urma_cmd` / `urma_bandwidth`：删除临时 args 适配，共享
+  `URMA_REQUEST_DEFAULTS`/`_urma_settings`，直接消费 `RunRequest`；
+  各阶段走 `EidPairPlanContext.from_request()`。
+- 新增 `PairPlanSnapshot`、`collect_target_snapshot()`、
+  `EidPairPlanContext.from_snapshot()`；远端 UBOE 和物理口模式也支持
+  snapshot 规划。
+- `PingPrecheck` 可注入 request targets 和统一 SSH runner；
+  `UrmaShowResolver` 支持非 xboard 远端 pair 走 SSH；`UrmaCommandExecutor`
+  从 request targets 取回 user/password/port。
+- URMA 语义：不带远端 targets 时为本地单机打流；带 `-ip/-node/-sp/-ca/-xlsx`
+  或 MCP `targets` 时为控制机模式，每台 target 各自执行自己的单机打流（含
+  `xd2d`/`ubg`、`uboe` 和物理口模式）。`urma_cmd`、`pairs` 同步为每台
+  target 各自规划；`ping_check` 保持 h2d/d2h/d2d。每台 target 的结果单独写入
+  `data.target_results`，全部成功才 `ok=true`。
+- `-mode uboe-xboard` 在 `urma_bandwidth`/`urma_cmd`/`pairs` 下报“已迁移到
+  `-cluster-bw`，当前暂不支持”；`-cluster-bw -mode uboe-xboard` 也先报暂不支持。
+- MCP 元数据：新增 `mcp_schemas.py`，为 39 个 feature 提供中文专用描述，为
+  50 个 options 补充类型、枚举、默认值和说明；targets 字段也有完整说明。
+
+### 四、验证与当前环境
+
+- 使用的环境：`/Users/pengzy1008/miniconda3/envs/sprinkler/bin/python`，
+  Python 3.12.16；`setup.py` 的 `install_requires` 已安装（openpyxl、paramiko、
+  telnetlib3、pandas 等），仓库没有 `requirements.txt`。
+- 全量测试：261 条，0 失败，3 个 PTA 脚本导入错误（`test_all2all.py`、
+  `test_allreduce.py`、`test_gpt.py` 依赖 `torch`/`torch_npu`，不是普通单元测试）。
+- 尚未做真实 SSH / 真实 NPU 端到端验证。
+
+### 五、尚未迁移的主要功能
+
+- 带宽/打流：`-cluster-bw`、`-svm-bandwidth`、`-cluster-mpi`、`-mpirun-bw`、
+  `-pta-*`、`-hixl-bandwidth`、`-uboe-env-check`。
+- PRBS/SerDes：`-prbs`。
+- 运行时检查：`-cpu-check`/`-npu-check`/`-sfu-check`/`-L1-check`/`-L2-check`、
+  `-bios-inspect`。
+- BMC/交换机/升级：`-version-query`、`-status-query`、`-upgrade-*`、
+  `-npu-sol*`、`-power-control`、`-podmanager-check`。
+- 日志及其他 OS 功能：`-plog*`、`-check-log`、`-collect-logs`、`-fault-match`、
+  `npu_set_device`、`rtc_sync`。
+- 配置类：`-superpod-conf`、`-sp-info`、`-modify-pwd`；`-query-path` 原本未实现。
+- 部分已迁移功能的限制仍在：`pn_check`、`execute_npu`、`no_pass` 仅本地；
+  `cluster_nopass` 仍把 targets 转成 `ip/user/pwd`；URMA 远端 snapshot 路径暂未
+  自动检查远端 hugepage。

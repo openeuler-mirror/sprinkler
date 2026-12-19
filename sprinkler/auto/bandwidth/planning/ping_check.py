@@ -267,10 +267,13 @@ class PingCheckRunner:
         return result
 
 class PingPrecheck:
-    def __init__(self, args=None, run_log=None, runner_cls=PingCheckRunner):
+    def __init__(self, args=None, run_log=None, runner_cls=PingCheckRunner,
+                 targets=None, ssh_runner=None):
         self.args = args
         self.run_log = run_log
         self.runner_cls = runner_cls
+        self.targets = targets
+        self.ssh_runner = ssh_runner
 
     def run(self, pairs, on_result=None):
         if self.run_log is not None:
@@ -282,7 +285,12 @@ class PingPrecheck:
             if on_result is not None:
                 on_result(result)
 
-        ping_results = self.runner_cls(args=self.args, run_log=self.run_log).run(pairs, on_result=_on_result)
+        kwargs = {"args": self.args, "run_log": self.run_log}
+        if self.targets is not None:
+            kwargs["targets"] = self.targets
+        if self.ssh_runner is not None:
+            kwargs["ssh_runner"] = self.ssh_runner
+        ping_results = self.runner_cls(**kwargs).run(pairs, on_result=_on_result)
         passed_pairs = []
         failed_results = []
         for pair, result in zip(pairs, ping_results):

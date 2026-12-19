@@ -193,7 +193,7 @@ def validate_phy_port_args(args):
 
 # ── auto NPU discovery and sequential pairing ───────────────────────────────
 
-def auto_discover_pairs():
+def auto_discover_pairs(host_device_pairs=None):
     """Discover all local NPUs and pair them sequentially: (0,1), (2,3), …
 
     Uses ``get_host_and_device_pairs()`` to enumerate available NPU ranks.
@@ -208,7 +208,7 @@ def auto_discover_pairs():
     """
     from sprinkler.config.host_device_pairs import get_host_and_device_pairs
 
-    host_pairs = get_host_and_device_pairs()
+    host_pairs = host_device_pairs if host_device_pairs is not None else get_host_and_device_pairs()
     ranks = sorted(host_pairs.keys())
     if len(ranks) % 2 != 0:
         ranks = ranks[:-1]

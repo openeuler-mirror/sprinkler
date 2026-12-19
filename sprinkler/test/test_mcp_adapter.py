@@ -79,6 +79,32 @@ class McpAdapterTest(unittest.TestCase):
         self.assertIn("targets", schema["properties"])
         self.assertEqual(schema["additionalProperties"], False)
 
+    def test_all_tools_have_descriptions_and_typed_option_schemas(self):
+        from sprinkler.execution import list_features
+
+        definitions = {item["name"]: item for item in tool_definitions()}
+        for spec in list_features():
+            with self.subTest(feature=spec.name):
+                definition = definitions[spec.name]
+                self.assertTrue(definition["description"])
+                self.assertNotIn("Run sprinkler feature", definition["description"])
+                properties = definition["inputSchema"]["properties"]["options"]["properties"]
+                for name in spec.option_names:
+                    schema = properties[name]
+                    self.assertTrue(schema.get("description"), name)
+                    self.assertTrue("type" in schema or "oneOf" in schema, name)
+
+    def test_urma_cmd_description_and_option_types_are_agent_friendly(self):
+        definitions = {item["name"]: item for item in tool_definitions()}
+        urma = definitions["urma_cmd"]
+        self.assertIn("URMA", urma["description"])
+        self.assertIn("不实际打流", urma["description"])
+        options = urma["inputSchema"]["properties"]["options"]["properties"]
+        self.assertIn("h2d", options["mode"]["enum"])
+        self.assertEqual(options["duration"]["type"], "integer")
+        self.assertIn("默认", options["duration"]["description"])
+        self.assertEqual(options["same_plane"]["type"], "boolean")
+
     def test_cli_and_mcp_arguments_produce_equivalent_requests(self):
         argv = ["sprinkler", "-cpu-perf-query", "-ip", "192.0.2.1,192.0.2.2",
                 "-user", "root,admin", "-pwd", "p1,p2", "-parallel", "3"]

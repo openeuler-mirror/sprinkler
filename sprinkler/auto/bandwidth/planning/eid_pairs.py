@@ -2,11 +2,14 @@
 
 import copy
 import json
+from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
 from sprinkler.auto.bandwidth.topology.inventory import ClusterInventoryBuilder, ClusterPairBuilder, ClusterInventoryCollector, remote_inventory_parts, local_xboard_pairs, local_xboard_pairs_from_inventory
 from sprinkler.auto.bandwidth.common import unique_ints, int_value, pair_result, xboard_pair_result, is_xboard_pair, display_reason, display_link, pair_flow_text, has_link_distinction, has_target_selector, args_mode_list, args_link_mode, selected_xboard_pairs, parse_pair_spec, DEFAULT_ROOTINFO, _is_ipv4, alltoall_enabled
+from sprinkler.auto.bandwidth.common import mode_list
 from sprinkler.auto.bandwidth.topology.rootinfo import RootInfoTopology
 from sprinkler.auto.bandwidth.common.route_conf import RouteConf
 from sprinkler.base.log import RunLog
@@ -137,9 +140,11 @@ def custom_d2d_eid_pairs(topology, custom_pairs, host_pairs=None):
                                  link=link, ok=ok, reason=reason, execution_status="skipped" if no_topo else "planned"))
     return pairs
 
-def custom_xboard_eid_pairs(topology, custom_pairs, link_mode="all", edge_strict=False):
-    host_pairs = get_host_and_device_pairs()
-    inventory = ClusterInventoryBuilder().from_topology(None, topology, host_pairs)
+def custom_xboard_eid_pairs(topology, custom_pairs, link_mode="all", edge_strict=False,
+                            inventory=None):
+    if inventory is None:
+        host_pairs = get_host_and_device_pairs()
+        inventory = ClusterInventoryBuilder().from_topology(None, topology, host_pairs)
     builder = ClusterPairBuilder(inventory, [inventory], edge_strict=edge_strict)
     pairs = []
     for client_rank, server_rank in custom_pairs:
@@ -196,6 +201,24 @@ def preview_line(pair):
     reason = display_reason(pair.get("reason"))
     return f"{line} reason={reason}" if reason else line
 
+@dataclass
+class PairPlanSnapshot:
+    topology: object
+    host_device_pairs: dict
+    inventory: dict
+    target: object = None
+
+
+def collect_target_snapshot(target, connection_args):
+    manager = SSHOSConnector(args=connection_args, result_processor=ResultProcessor())
+    collector = ClusterInventoryCollector(connection_args, manager)
+    with closing(manager.connect_client(target)) as client:
+        topology, host_device_pairs, inventory = collector.collect_host_with_client(
+            client, target, local_fallback=False)
+    return PairPlanSnapshot(topology=topology, host_device_pairs=host_device_pairs,
+                            inventory=inventory, target=target)
+
+
 class _RequestTargetContext:
     def __init__(self, targets):
         self._targets = list(targets)
@@ -211,6 +234,7 @@ class EidPairPlanContext:
         self.args = args
         self.request = None
         self.targets = None
+        self.snapshot = None
         self.run_log = run_log
         self.remote_selected = has_target_selector(args)
         self.local_selection = str(getattr(args, "local", "") or "").strip()
@@ -222,8 +246,22 @@ class EidPairPlanContext:
         self.args = SimpleNamespace(**dict(options if options is not None else request.options))
         self.request = request
         self.targets = tuple(request.targets)
+        self.snapshot = None
         self.run_log = run_log
         self.remote_selected = any(not target.is_local for target in self.targets)
+        self.local_selection = ""
+        self._init_fields()
+        return self
+
+    @classmethod
+    def from_snapshot(cls, snapshot, options, run_log=None):
+        self = cls.__new__(cls)
+        self.args = SimpleNamespace(**dict(options or {}))
+        self.request = None
+        self.targets = None
+        self.snapshot = snapshot
+        self.run_log = run_log
+        self.remote_selected = False
         self.local_selection = ""
         self._init_fields()
         return self
@@ -242,6 +280,11 @@ class EidPairPlanContext:
             return _RequestTargetContext(self.targets)
         return TargetContext(self.args)
 
+    def _local_topology(self):
+        if self.snapshot is not None:
+            return self.snapshot.topology
+        return RootInfoTopology.load(Path(DEFAULT_ROOTINFO).expanduser())
+
     def _init_fields(self):
         self.mode_values = args_mode_list(self.args)
         self.mode_label = ",".join(self.mode_values)
@@ -252,6 +295,14 @@ class EidPairPlanContext:
         self.server_rank_spec = str(getattr(self.args, "server_rank", "") or "").strip()
 
     def plan(self):
+        result = self._plan_impl()
+        if self.snapshot is not None and self.snapshot.target is not None:
+            for pair in result[2]:
+                if not is_xboard_pair(pair):
+                    pair["execution_host"] = self.snapshot.target.host
+        return result
+
+    def _plan_impl(self):
         remote_plan = self.load_remote_plan()
         d2d_xboard = (self.mode_values == ["d2d"]
                       and str(getattr(self.args, "xboard_pair_spec", "") or "").strip()
@@ -264,8 +315,13 @@ class EidPairPlanContext:
             ranks = self.ranks(remote_plan=remote_plan, pairs=pairs)
             return None, ranks, pairs
 
-        host_pairs = get_host_and_device_pairs() if {"h2d", "d2h", "d2d"} & set(self.mode_values) else {}
-        topology = RootInfoTopology.load(Path(DEFAULT_ROOTINFO).expanduser()) if "d2d" in self.mode_values else None
+        if self.snapshot is not None:
+            host_pairs = (self.snapshot.host_device_pairs
+                          if {"h2d", "d2h", "d2d"} & set(self.mode_values) else {})
+            topology = self.snapshot.topology if "d2d" in self.mode_values else None
+        else:
+            host_pairs = get_host_and_device_pairs() if {"h2d", "d2h", "d2d"} & set(self.mode_values) else {}
+            topology = RootInfoTopology.load(Path(DEFAULT_ROOTINFO).expanduser()) if "d2d" in self.mode_values else None
         ranks = self.ranks(topology=topology, host_pairs=host_pairs)
         pairs = []
         for mode in self.mode_values:
@@ -277,7 +333,8 @@ class EidPairPlanContext:
                     custom_pairs = parse_pair_spec(pair_spec)
                     pairs += custom_d2d_eid_pairs(topology, custom_pairs, host_pairs)
                 else:
-                    inventory = ClusterInventoryBuilder().from_topology(None, topology, host_pairs)
+                    inventory = (self.snapshot.inventory if self.snapshot is not None else
+                                 ClusterInventoryBuilder().from_topology(None, topology, host_pairs))
                     pairs += local_xboard_pairs_from_inventory(topology, inventory, ranks, link_mode="all",
                                                                d2d_mode=getattr(self.args, "d2d_mode", "one-to-many"),
                                                                master_rank=getattr(self.args, "d2d_main", None))
@@ -294,9 +351,10 @@ class EidPairPlanContext:
             if self.remote_selected:
                 pairs = self._xboard_pairs_from_remote_inventory(custom_pairs)
             else:
-                topology = RootInfoTopology.load(Path(DEFAULT_ROOTINFO).expanduser())
+                topology = self._local_topology()
                 pairs = custom_xboard_eid_pairs(topology, custom_pairs, self.link_mode,
-                                                edge_strict=edge_strict)
+                                                edge_strict=edge_strict,
+                                                inventory=(self.snapshot.inventory if self.snapshot else None))
             from sprinkler.auto.bandwidth.common import validate_xboard_pairs
             validate_xboard_pairs(pairs)
             return None, ranks_from_pairs(pairs), pairs
@@ -304,20 +362,29 @@ class EidPairPlanContext:
         if not remote_plan:
             if not self.remote_selected and not self.local_selection:
                 pair_spec = str(getattr(self.args, "pair_spec", "") or "").strip()
-                topology = RootInfoTopology.load(Path(DEFAULT_ROOTINFO).expanduser())
+                topology = self._local_topology()
                 if pair_spec:
                     custom_pairs = parse_pair_spec(pair_spec)
                     pairs = custom_xboard_eid_pairs(topology, custom_pairs, self.link_mode,
-                                                    edge_strict=(self.mode_values == ["d2d"]))
+                                                    edge_strict=(self.mode_values == ["d2d"]),
+                                                    inventory=(self.snapshot.inventory if self.snapshot else None))
                     from sprinkler.auto.bandwidth.common import validate_xboard_pairs
                     validate_xboard_pairs(pairs)
                     return None, ranks_from_pairs(pairs), pairs
                 ranks = parse_range(self.rank_spec) if self.rank_spec else []
                 server_ranks = parse_range(self.server_rank_spec) if self.server_rank_spec else None
-                pairs = local_xboard_pairs(ranks, self.link_mode, self.same_plane, self.all2all,
-                                           getattr(self.args, "d2d_mode", "one-to-many"),
-                                           getattr(self.args, "d2d_main", None), server_ranks,
-                                           force_xboard=True)
+                if self.snapshot is not None:
+                    pairs = local_xboard_pairs_from_inventory(
+                        self.snapshot.topology, self.snapshot.inventory, ranks,
+                        self.link_mode, self.same_plane, self.all2all,
+                        getattr(self.args, "d2d_mode", "one-to-many"),
+                        getattr(self.args, "d2d_main", None), server_ranks,
+                        force_xboard=True)
+                else:
+                    pairs = local_xboard_pairs(ranks, self.link_mode, self.same_plane, self.all2all,
+                                               getattr(self.args, "d2d_mode", "one-to-many"),
+                                               getattr(self.args, "d2d_main", None), server_ranks,
+                                               force_xboard=True)
                 from sprinkler.auto.bandwidth.common import validate_xboard_pairs
                 validate_xboard_pairs(pairs)
                 return None, ranks or ranks_from_pairs(pairs), pairs
@@ -513,18 +580,26 @@ def _plan_and_format_eid_pairs(args, run_log):
     return ranks, pairs
 
 
-def _plan_and_format_eid_pairs_request(request, run_log):
+def _pair_request_options(request):
     options = dict(request.options)
     options["d2d_mode"] = "alltoall"
     if request.feature == "npu_ip":
         options["mode"] = "h2d"
-    _, ranks, pairs = EidPairPlanContext.from_request(
-        request, run_log, options=options).plan()
+    return options
+
+
+def _format_eid_pairs(pairs):
     pairs = deduplicate_d2d_pairs(pairs)
-    pairs = sorted(pairs, key=lambda item: (
+    return sorted(pairs, key=lambda item: (
         str(item.get("kind") or ""), str(display_link(item.get("link"))),
         int_value(item.get("client_rank"), 0), int_value(item.get("server_rank"), 0)))
-    return ranks, pairs
+
+
+def _plan_and_format_eid_pairs_request(request, run_log, options=None):
+    options = options if options is not None else _pair_request_options(request)
+    _, ranks, pairs = EidPairPlanContext.from_request(
+        request, run_log, options=options).plan()
+    return ranks, _format_eid_pairs(pairs)
 
 
 def _emit_eid_pairs_results(run_log, ranks, pairs):
@@ -547,17 +622,69 @@ def _emit_eid_pairs_results(run_log, ranks, pairs):
     return failed
 
 
+def _failed_pair_count(pairs, run_log):
+    runnable_pairs, _ = partition_executable_pairs(pairs)
+    if run_log is not None:
+        return sum(1 for pair in runnable_pairs if not run_log.formatter.result_ok(pair))
+    return sum(1 for pair in runnable_pairs if not pair.get("ok", True))
+
+
+def _run_eid_pairs_remote_control(request, run_log, options):
+    all_ranks = []
+    all_pairs = []
+    target_results = []
+    errors = []
+    for target in request.targets:
+        target_errors = []
+        try:
+            snapshot = collect_target_snapshot(target, request)
+            _, ranks, pairs = EidPairPlanContext.from_snapshot(
+                snapshot, options, run_log=run_log).plan()
+            pairs = _format_eid_pairs(pairs)
+        except Exception as exc:
+            ranks, pairs = [], []
+            target_errors.append(str(exc))
+        failed = _failed_pair_count(pairs, run_log) if pairs else 0
+        ok = not target_errors and failed == 0
+        target_results.append({
+            "target": target.label(), "host": target.host, "port": target.port,
+            "ok": ok, "pair_total": len(pairs), "failed": failed,
+            "ranks": list(ranks), "errors": list(target_errors),
+        })
+        all_ranks.extend(ranks)
+        all_pairs.extend(pairs)
+        errors.extend(f"{target.host}: {error}" for error in target_errors)
+    ranks = unique_ints(all_ranks)
+    if run_log is not None:
+        _emit_eid_pairs_results(run_log, ranks, all_pairs)
+    if not errors:
+        errors = [preview_line(pair) for pair in all_pairs if not pair.get("ok", True)]
+    ok = bool(target_results) and all(item["ok"] for item in target_results)
+    return RunResult(
+        feature=request.feature, ok=ok,
+        data={"ranks": ranks, "pairs": all_pairs, "target_results": target_results},
+        errors=errors,
+    )
+
+
 def _run_eid_pairs_request(request, run_log=None):
     try:
-        ranks, pairs = _plan_and_format_eid_pairs_request(request, run_log)
+        options = _pair_request_options(request)
+        if "uboe-xboard" in mode_list(str(options.get("mode") or "")):
+            return RunResult(
+                feature=request.feature, ok=False,
+                errors=["-mode uboe-xboard 已迁移到 -cluster-bw，当前暂不支持"])
+        if any(not target.is_local for target in request.targets):
+            return _run_eid_pairs_remote_control(request, run_log, options)
+        ranks, pairs = _plan_and_format_eid_pairs_request(
+            request, run_log, options=options)
     except Exception as exc:
         return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
     failed = 0
     if run_log is not None:
         failed = _emit_eid_pairs_results(run_log, ranks, pairs)
     else:
-        runnable_pairs, _ = partition_executable_pairs(pairs)
-        failed = sum(1 for pair in runnable_pairs if not pair.get("ok", True))
+        failed = _failed_pair_count(pairs, run_log)
     errors = [
         preview_line(pair) for pair in pairs if not pair.get("ok", True)
     ] if failed else []

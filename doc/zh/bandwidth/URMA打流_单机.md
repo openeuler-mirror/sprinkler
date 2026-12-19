@@ -1,5 +1,10 @@
 # URMA 打流（单机）
 
+> 注意：当前 MCP 整改分支中，不带 `-ip/-node/-sp/-ca/-xlsx` 或 MCP `targets`
+> 时就是本机单机打流；带远端 targets 时是控制机模式，每台 target 各自执行自己的
+> 单机打流（每台单独返回结果）。`xd2d`/`ubg` 的单机跨板用法保留；`uboe-xboard`
+> 请改用 `-cluster-bw`，当前暂不支持。
+
 在本机范围内，通过 `urma_perftest` 测试 CPU↔NPU、NPU↔NPU 的 URMA 带宽/时延。工具自动完成 EID 对规划、ping 预检、并发打流、结果统计与报表生成。
 
 ## 测试模式

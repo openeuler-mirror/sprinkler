@@ -46,9 +46,10 @@ def build_uboe_pair(client_rank, server_rank, targets):
                             execution_status="planned" if ok else "skipped")
 
 
-def plan_uboe_pairs(args):
+def plan_uboe_pairs(args, targets=None):
     """Return (ranks, pairs) for a UBOE run. Only npu ranks need to be specified."""
-    targets = collect_uboe_targets(args)
+    if targets is None:
+        targets = collect_uboe_targets(args)
     if not targets:
         raise ValueError("-urma-bandwidth -mode uboe: no UBOE targets discovered "
                          "(auto-discover needs the on-host card info; -bond-ip can override)")
@@ -75,8 +76,10 @@ def plan_uboe_pairs(args):
     return unique_ints(ranks), pairs
 
 
-def peer_cpu_targets(args):
+def peer_cpu_targets(args, targets=None):
     """Remote cpu OS targets from -ip / -node (`-mode uboe-xboard` requires -ip)."""
+    if targets is not None:
+        return list(targets)
     from sprinkler.connect.targets import TargetContext
     context = TargetContext(args)
     return list(context.get_targets("cpu_os"))
@@ -100,7 +103,7 @@ def build_uboe_xboard_pair(client_rank, server_rank, client_target, server_targe
                             execution_status="planned" if ok else "skipped")
 
 
-def plan_uboe_xboard_pairs(args):
+def plan_uboe_xboard_pairs(args, targets=None):
     """Plan (ranks, pairs) for `-urma-bandwidth -mode uboe-xboard`.
 
     Local cards are the server side; the peer machines (-ip) host the clients. Peer card
@@ -119,7 +122,7 @@ def plan_uboe_xboard_pairs(args):
     from sprinkler.auto.bandwidth.uboe.remote import RemoteDeviceExecutor
     from sprinkler.auto.bandwidth.uboe.discovery import collect_remote_uboe_targets
 
-    peer_targets = peer_cpu_targets(args)
+    peer_targets = peer_cpu_targets(args, targets=targets)
     if not peer_targets:
         raise ValueError("-urma-bandwidth -mode uboe-xboard requires -ip <peer cpu ip>")
     manager = SSHOSConnector(args=args, result_processor=ResultProcessor())

@@ -352,6 +352,12 @@ class UrmaCommandExecutor:
         values["timeout"] = self.command_timeout
         self.args = SimpleNamespace(**values)
         self.connector = SSHOSConnector(args=self.args, run_log=None)
+        request = getattr(args, "_request", None)
+        self.targets_by_host = {
+            str(target.host).strip(): target
+            for target in getattr(request, "targets", ()) or ()
+            if not target.is_local and str(target.host).strip()
+        }
     def run(self, side, command, timeout=None):
         if side.get("error"):
             return command_result(target=side.get("label") or "npu", host=side.get("host") or "",
@@ -360,8 +366,15 @@ class UrmaCommandExecutor:
         if side.get("kind") == "local":
             return self.run_local(side, actual_command, display_command=command, timeout=timeout)
         meta = {"kind": "npu_os", "rank": side.get("rank"), "subsystem": "npu_os"}
-        target = ConnectionTarget(name=side.get("label") or side.get("host") or "npu",
-                                  host=side.get("host") or "", meta=meta)
+        source = self.targets_by_host.get(str(side.get("host") or "").strip())
+        if source is not None:
+            target = ConnectionTarget(
+                name=side.get("label") or source.name or source.host,
+                host=source.host, port=source.port, user=source.user,
+                password=source.password, meta=meta)
+        else:
+            target = ConnectionTarget(name=side.get("label") or side.get("host") or "npu",
+                                      host=side.get("host") or "", meta=meta)
         result = self._connector(timeout).run_target(target, [actual_command])[0]
         if actual_command != command:
             result["raw_cmd"] = result.get("cmd", "")

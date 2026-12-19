@@ -1,5 +1,6 @@
 """Run URMA bandwidth checks from planned EID pairs."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -438,10 +439,7 @@ def _request_from_args(args, feature):
 
 
 def _run_remote_control_bandwidth(request, settings, run_log):
-    target_results = []
-    all_results = []
-    errors = []
-    for target in request.targets:
+    def run_one(target):
         target_errors = []
         results = []
         try:
@@ -458,13 +456,24 @@ def _run_remote_control_bandwidth(request, settings, run_log):
         ok = bool(results) and passed == total and not target_errors
         if not ok and not target_errors:
             target_errors.append(f"{passed}/{total} results passed")
-        target_results.append({
+        summary = {
             "target": target.label(), "host": target.host, "port": target.port,
             "user": target.user, "ok": ok, "passed": passed, "total": total,
             "errors": list(target_errors),
-        })
-        all_results.extend(results)
-        errors.extend(f"{target.host}: {error}" for error in target_errors)
+        }
+        return summary, results, target_errors
+
+    targets = list(request.targets)
+    if len(targets) == 1:
+        outcomes = [run_one(targets[0])]
+    else:
+        workers = max(1, min(int(getattr(settings, "parallel", 1) or 1), len(targets)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            outcomes = list(pool.map(run_one, targets))
+    target_results = [summary for summary, _, _ in outcomes]
+    all_results = [result for _, results, _ in outcomes for result in results]
+    errors = [f"{summary['host']}: {error}"
+              for summary, _, target_errors in outcomes for error in target_errors]
     ok = bool(target_results) and all(item["ok"] for item in target_results)
     return RunResult(
         feature=request.feature, ok=ok, targets=all_results,

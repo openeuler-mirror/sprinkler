@@ -540,6 +540,8 @@ MCP 接入前必须处理以下问题：
 
 - `ping_check`：`EidPairPlanContext` 请求化，恢复本地/远端两条路径；
   `PingCheckRunner` 可注入 `create_request_runner()` 创建的 SSH runner。
+  远端按 target 捕获规划错误（例如本机缺少请求的 rank），单台失败只写入该
+  target 的 `data.target_results`，其他 target 继续执行。
 - `urma_cmd` / `urma_bandwidth`：删除临时 args 适配，共享
   `URMA_REQUEST_DEFAULTS`/`_urma_settings`，直接消费 `RunRequest`；
   各阶段走 `EidPairPlanContext.from_request()`。
@@ -554,6 +556,10 @@ MCP 接入前必须处理以下问题：
   `xd2d`/`ubg`、`uboe` 和物理口模式）。`urma_cmd`、`pairs` 同步为每台
   target 各自规划；`ping_check` 保持 h2d/d2h/d2d。每台 target 的结果单独写入
   `data.target_results`，全部成功才 `ok=true`。
+- 远程多 target 并发：URMA 的 `urma_bandwidth`、`urma_cmd`、`pairs` 逐 target
+  的 snapshot/规划循环和 `ping_check` 的远端 inventory 收集都用
+  `ThreadPoolExecutor` 并发，worker 数为
+  `min(request.parallel, len(targets))`（`parallel` 默认 8）。
 - `-mode uboe-xboard` 在 `urma_bandwidth`/`urma_cmd`/`pairs` 下报“已迁移到
   `-cluster-bw`，当前暂不支持”；`-cluster-bw -mode uboe-xboard` 也先报暂不支持。
 - MCP 元数据：新增 `mcp_schemas.py`，为 39 个 feature 提供中文专用描述，为
@@ -564,7 +570,7 @@ MCP 接入前必须处理以下问题：
 - 使用的环境：`/Users/pengzy1008/miniconda3/envs/sprinkler/bin/python`，
   Python 3.12.16；`setup.py` 的 `install_requires` 已安装（openpyxl、paramiko、
   telnetlib3、pandas 等），仓库没有 `requirements.txt`。
-- 全量测试：261 条，0 失败，3 个 PTA 脚本导入错误（`test_all2all.py`、
+- 全量测试：264 条，0 失败，3 个 PTA 脚本导入错误（`test_all2all.py`、
   `test_allreduce.py`、`test_gpt.py` 依赖 `torch`/`torch_npu`，不是普通单元测试）。
 - 尚未做真实 SSH / 真实 NPU 端到端验证。
 
@@ -671,7 +677,8 @@ MCP 接入前必须处理以下问题：
     `subprocess` ping，NPU 侧用本机 `npu_os_command`（system ssh）ping；远端：
     每个 CPU OS target 通过 SSH 读取自己的 inventory，分别规划并执行该 target
     本机的 h2d/d2h/d2d ping，host ping 走 SSH 到目标 CPU OS，NPU ping 经目标
-    CPU OS 再 SSH 到 NPU OS。
+    CPU OS 再 SSH 到 NPU OS；缺少 rank 等规划错误只写入对应 target 的
+    `data.target_results`，其他 target 继续。
 34. **`execute_npu`** — 本地：读取 `command_file`，探测本机 `npu0..npu7` SSH
     别名，按行在可达 NPU 上执行命令并汇总结果；远端：不支持。
 35. **`pn_check`** — 本地：读取本机 host/device 对，按 `rank`、`udie`、

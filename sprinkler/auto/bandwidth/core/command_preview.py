@@ -1,5 +1,6 @@
 """URMA command preview action."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -121,7 +122,8 @@ class UrmaCommandAction:
         return builder.plan_commands(pairs), ranks, pairs
 
     def _emit(self, commands, ranks, pairs):
-        self.run_log.write_results(commands)
+        if getattr(self.args, "_snapshot", None) is None:
+            self.run_log.write_results(commands)
         pair_text = ",".join(dict.fromkeys(str(pair.get("kind") or "") for pair in pairs if pair.get("kind")))
         host_text = ",".join(dict.fromkeys(execution_host(pair) for pair in pairs)) or "local"
         self.run_log.info(f"pair={pair_text or 'unknown'} host={host_text} "
@@ -186,10 +188,7 @@ def urma_cmd_request(request, run_log=None):
 
 
 def _run_remote_control_command(request, settings, run_log):
-    all_commands = []
-    target_results = []
-    errors = []
-    for target in request.targets:
+    def run_one(target):
         target_errors = []
         commands = []
         try:
@@ -205,13 +204,26 @@ def _run_remote_control_command(request, settings, run_log):
         except Exception as exc:
             rc = 1
             target_errors.append(str(exc))
-        target_results.append({
+        summary = {
             "target": target.label(), "host": target.host, "port": target.port,
             "ok": rc == 0 and not target_errors,
             "command_total": len(commands), "errors": list(target_errors),
-        })
-        all_commands.extend(commands)
-        errors.extend(f"{target.host}: {error}" for error in target_errors)
+        }
+        return summary, commands, target_errors
+
+    targets = list(request.targets)
+    if len(targets) == 1:
+        outcomes = [run_one(targets[0])]
+    else:
+        workers = max(1, min(int(getattr(settings, "parallel", 1) or 1), len(targets)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            outcomes = list(pool.map(run_one, targets))
+    target_results = [summary for summary, _, _ in outcomes]
+    all_commands = [command for _, commands, _ in outcomes for command in commands]
+    errors = [f"{summary['host']}: {error}"
+              for summary, _, target_errors in outcomes for error in target_errors]
+    if run_log is not None:
+        run_log.write_results(all_commands)
     ok = bool(target_results) and all(item["ok"] for item in target_results)
     return RunResult(
         feature=request.feature, ok=ok, targets=all_commands,

@@ -2,6 +2,7 @@
 
 import copy
 import json
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -630,11 +631,7 @@ def _failed_pair_count(pairs, run_log):
 
 
 def _run_eid_pairs_remote_control(request, run_log, options):
-    all_ranks = []
-    all_pairs = []
-    target_results = []
-    errors = []
-    for target in request.targets:
+    def plan_one(target):
         target_errors = []
         try:
             snapshot = collect_target_snapshot(target, request)
@@ -646,14 +643,25 @@ def _run_eid_pairs_remote_control(request, run_log, options):
             target_errors.append(str(exc))
         failed = _failed_pair_count(pairs, run_log) if pairs else 0
         ok = not target_errors and failed == 0
-        target_results.append({
+        summary = {
             "target": target.label(), "host": target.host, "port": target.port,
             "ok": ok, "pair_total": len(pairs), "failed": failed,
             "ranks": list(ranks), "errors": list(target_errors),
-        })
-        all_ranks.extend(ranks)
-        all_pairs.extend(pairs)
-        errors.extend(f"{target.host}: {error}" for error in target_errors)
+        }
+        return summary, ranks, pairs, target_errors
+
+    targets = list(request.targets)
+    if len(targets) == 1:
+        outcomes = [plan_one(targets[0])]
+    else:
+        workers = max(1, min(int(getattr(request, "parallel", 1) or 1), len(targets)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            outcomes = list(pool.map(plan_one, targets))
+    target_results = [summary for summary, _, _, _ in outcomes]
+    all_ranks = [rank for _, ranks, _, _ in outcomes for rank in ranks]
+    all_pairs = [pair for _, _, pairs, _ in outcomes for pair in pairs]
+    errors = [f"{summary['host']}: {error}"
+              for summary, _, _, target_errors in outcomes for error in target_errors]
     ranks = unique_ints(all_ranks)
     if run_log is not None:
         _emit_eid_pairs_results(run_log, ranks, all_pairs)

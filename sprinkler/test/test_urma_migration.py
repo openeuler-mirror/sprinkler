@@ -1,5 +1,6 @@
 import io
 import os
+import threading
 import unittest
 from contextlib import redirect_stdout
 from types import SimpleNamespace
@@ -113,8 +114,9 @@ class UrmaMigrationTest(unittest.TestCase):
         calls = []
 
         def fake_run(settings, run_log):
+            target = settings._request.targets[0]
             calls.append(settings)
-            return [{"ok": True, "target": f"node-{len(calls)}"}]
+            return [{"ok": True, "host": target.host, "target": target.name}]
 
         with patch.dict(os.environ, {"SPRINKLER_STDOUT_LOG_ONLY": "1"}, clear=True), \
              patch.object(runner_module, "collect_target_snapshot",
@@ -127,18 +129,25 @@ class UrmaMigrationTest(unittest.TestCase):
         self.assertEqual(result.data["target_results"][0]["host"], "10.0.0.1")
         self.assertEqual(result.data["target_results"][1]["host"], "10.0.0.2")
         self.assertTrue(all(item["ok"] for item in result.data["target_results"]))
-        self.assertEqual(calls[0]._request.targets, (targets[0],))
-        self.assertEqual(calls[1]._request.targets, (targets[1],))
-        self.assertIsNotNone(calls[0]._snapshot)
+        by_host = {settings._request.targets[0].host: settings for settings in calls}
+        self.assertEqual(by_host["10.0.0.1"]._request.targets, (targets[0],))
+        self.assertEqual(by_host["10.0.0.2"]._request.targets, (targets[1],))
+        self.assertIsNotNone(by_host["10.0.0.1"]._snapshot)
 
     def test_remote_bandwidth_isolates_target_failure(self):
         targets = self._remote_targets()
         request = RunRequest(
             feature="urma_bandwidth", targets=targets,
             options={"mode": "h2d", "rank": "0"})
+
+        def collect_one(target, settings):
+            if target.host == "10.0.0.1":
+                raise RuntimeError("ssh failed")
+            return object()
+
         with patch.dict(os.environ, {"SPRINKLER_STDOUT_LOG_ONLY": "1"}, clear=True), \
              patch.object(runner_module, "collect_target_snapshot",
-                          side_effect=[RuntimeError("ssh failed"), object()]), \
+                          side_effect=collect_one), \
              patch.object(runner_module, "run_urma_bandwidth",
                           return_value=[{"ok": True}]) as run:
             result = run_feature(request)
@@ -167,10 +176,14 @@ class UrmaMigrationTest(unittest.TestCase):
         action = MagicMock()
         action.run.return_value = 0
         action.commands = [{"ok": True, "ready": True}]
-        snapshots = [object(), object()]
+        snapshots = {"10.0.0.1": object(), "10.0.0.2": object()}
+
+        def snapshot_for(target, settings):
+            return snapshots[target.host]
+
         with patch.dict(os.environ, {"SPRINKLER_STDOUT_LOG_ONLY": "1"}, clear=True), \
              patch.object(preview_module, "collect_target_snapshot",
-                          side_effect=snapshots), \
+                          side_effect=snapshot_for), \
              patch.object(preview_module, "UrmaCommandAction",
                           return_value=action) as action_cls:
             result = run_feature(request)
@@ -178,8 +191,32 @@ class UrmaMigrationTest(unittest.TestCase):
         self.assertEqual(action_cls.call_count, 2)
         self.assertEqual(len(result.data["target_results"]), 2)
         self.assertEqual(len(result.targets), 2)
-        self.assertEqual(action_cls.call_args.kwargs["request"].targets, (targets[1],))
-        self.assertIs(action_cls.call_args.kwargs["snapshot"], snapshots[1])
+        action_hosts = set()
+        for call in action_cls.call_args_list:
+            action_target = call.kwargs["request"].targets[0]
+            action_hosts.add(action_target.host)
+            self.assertIs(call.kwargs["snapshot"], snapshots[action_target.host])
+        self.assertEqual(action_hosts, {"10.0.0.1", "10.0.0.2"})
+
+    def test_remote_bandwidth_runs_targets_concurrently(self):
+        targets = self._remote_targets()
+        request = RunRequest(
+            feature="urma_bandwidth", targets=targets, parallel=2,
+            options={"mode": "h2d", "rank": "0"})
+        barrier = threading.Barrier(2)
+
+        def blocking_snapshot(target, settings):
+            barrier.wait(timeout=2)
+            return object()
+
+        with patch.dict(os.environ, {"SPRINKLER_STDOUT_LOG_ONLY": "1"}, clear=True), \
+             patch.object(runner_module, "collect_target_snapshot",
+                          side_effect=blocking_snapshot), \
+             patch.object(runner_module, "run_urma_bandwidth",
+                          return_value=[{"ok": True}]):
+            result = run_feature(request)
+        self.assertTrue(result.ok)
+        self.assertEqual(len(result.data["target_results"]), 2)
 
     def test_remote_pairs_plans_each_target_locally(self):
         targets = self._remote_targets()

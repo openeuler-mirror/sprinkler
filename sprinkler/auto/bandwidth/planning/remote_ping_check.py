@@ -1,5 +1,6 @@
 """Remote ping-check planning and execution without agents on targets."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from types import SimpleNamespace
 
@@ -141,8 +142,19 @@ def run_ping_check_request(request, run_log=None):
             _, ranks, pairs = EidPairPlanContext.from_request(
                 request, run_log, options=options).plan()
             pairs, skipped = partition_executable_pairs(pairs)
+            planned = None
         else:
-            pairs = collect_remote_ping_pairs(settings, targets, ranks, modes)
+            def plan_one(target):
+                try:
+                    return target, collect_remote_ping_pairs(
+                        settings, [target], ranks, modes), ""
+                except Exception as exc:
+                    return target, [], str(exc)
+
+            with ThreadPoolExecutor(
+                    max_workers=min(request.parallel, len(targets))) as pool:
+                planned = list(pool.map(plan_one, targets))
+            pairs = [pair for _, target_pairs, _ in planned for pair in target_pairs]
             skipped = 0
         if run_log is not None:
             run_log.info(
@@ -155,13 +167,36 @@ def run_ping_check_request(request, run_log=None):
         results = runner.run(pairs)
     except Exception as exc:
         return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
+    errors = [
+        str(result.get("reason") or result.get("error_type") or "ping failed")
+        for result in results if not result.get("ok")
+    ]
+    data = {"ranks": ranks, "modes": modes, "pairs": pairs}
+    if planned is not None:
+        by_host = {}
+        for result in results:
+            by_host.setdefault(str(result.get("host") or ""), []).append(result)
+        target_results = []
+        for target, target_pairs, plan_error in planned:
+            target_hits = by_host.get(target.host, [])
+            target_errors = [plan_error] if plan_error else []
+            if not plan_error and not target_hits:
+                target_errors.append("no ping results for target")
+            passed = sum(1 for result in target_hits if result.get("ok"))
+            ok = not target_errors and bool(target_hits) and passed == len(target_hits)
+            if not ok and not target_errors:
+                target_errors.append(f"{passed}/{len(target_hits)} ping results passed")
+            target_results.append({
+                "target": target.label(), "host": target.host, "port": target.port,
+                "ok": ok, "passed": passed, "total": len(target_hits),
+                "errors": target_errors,
+            })
+            errors.extend(f"{target.host}: {error}" for error in target_errors)
+        data["target_results"] = target_results
+        ok = bool(target_results) and all(item["ok"] for item in target_results)
+    else:
+        ok = bool(results) and all(result.get("ok") for result in results)
     return RunResult(
-        feature=request.feature,
-        ok=bool(results) and all(result.get("ok") for result in results),
-        data={"ranks": ranks, "modes": modes, "pairs": pairs},
-        targets=list(results),
-        errors=[
-            str(result.get("reason") or result.get("error_type") or "ping failed")
-            for result in results if not result.get("ok")
-        ],
+        feature=request.feature, ok=ok, data=data,
+        targets=list(results), errors=errors,
     )

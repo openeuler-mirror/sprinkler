@@ -1,5 +1,6 @@
 import io
 import os
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -9,7 +10,7 @@ from sprinkler.auto.health.config_hugepage import (
     config_hugepage_check,
     ensure_hugepages,
 )
-from sprinkler.connect.targets import local_target
+from sprinkler.connect.targets import ConnectionTarget, local_target
 from sprinkler.execution import RunRequest, run_feature
 
 
@@ -75,6 +76,30 @@ class ConfigHugepageTest(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("permission denied", " ".join(result.errors))
         self.assertFalse(result.data["rows"][0]["ok"])
+
+    def test_remote_write_phase_runs_targets_concurrently(self):
+        targets = (
+            ConnectionTarget(name="node-a", host="10.0.0.1", meta={"kind": "cpu_os"}),
+            ConnectionTarget(name="node-b", host="10.0.0.2", meta={"kind": "cpu_os"}),
+        )
+        request = RunRequest(
+            feature="config_hugepage", targets=targets, parallel=2,
+            options={"hugepages_count": 1024})
+        barrier = threading.Barrier(2)
+        mem_before = "MemTotal: 1000 kB\nHugePages_Total: 0\n"
+        mem_after = "MemTotal: 1000 kB\nHugePages_Total: 1024\n"
+
+        def fake_execute(req, commands, run_log=None):
+            if len(req.targets) == 2:
+                return [_result("0\n"), _result("0\n")]
+            barrier.wait(timeout=2)
+            return [_result(mem_before), _result(), _result("1024\n"), _result(mem_after)]
+
+        with patch("sprinkler.auto.health.config_hugepage.execute_commands",
+                   side_effect=fake_execute):
+            result = run_feature(request)
+        self.assertTrue(result.ok)
+        self.assertEqual(len(result.data["rows"]), 2)
 
     def test_ensure_hugepages_uses_local_request(self):
         with patch("sprinkler.auto.health.config_hugepage.execute_commands",

@@ -53,6 +53,7 @@ class PingCheckRequestTest(unittest.TestCase):
         self.assertEqual(collect.call_args.args[1], [target])
         runner = runner_cls.call_args.kwargs
         self.assertIs(runner["ssh_runner"], sentinel)
+        self.assertEqual(runner["args"].parallel, request.parallel)
         settings = collect.call_args.args[0]
         self.assertEqual(settings.parallel, request.parallel)
         self.assertEqual(settings.d2d_mode, "many-to-one")

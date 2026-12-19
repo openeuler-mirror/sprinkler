@@ -1,5 +1,6 @@
 import io
 import os
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -8,7 +9,7 @@ from sprinkler.auto.health.stop_firewall import (
     _request_from_args,
     stop_firewall_check,
 )
-from sprinkler.connect.targets import local_target
+from sprinkler.connect.targets import ConnectionTarget, local_target
 from sprinkler.execution import RunRequest, run_feature
 
 ACTIVE = "   Active: active (running)\n"
@@ -73,6 +74,31 @@ class StopFirewallTest(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertFalse(result.data["rows"][0]["stopped"])
         self.assertTrue(result.errors)
+
+    def test_remote_stop_phase_runs_targets_concurrently(self):
+        targets = (
+            ConnectionTarget(name="node-a", host="10.0.0.1", meta={"kind": "cpu_os"}),
+            ConnectionTarget(name="node-b", host="10.0.0.2", meta={"kind": "cpu_os"}),
+        )
+        request = RunRequest(
+            feature="stop_firewall", targets=targets, parallel=2,
+            options={"stop": True})
+        barrier = threading.Barrier(2)
+
+        def fake_execute(req, commands, run_log=None):
+            if len(req.targets) == 2:
+                return [_status(ACTIVE), _status(INACTIVE),
+                        _status(ACTIVE), _status(INACTIVE)]
+            if len(commands) == 3:
+                barrier.wait(timeout=2)
+                return [_status("", rc=0), _status("", rc=0), _status("", rc=0)]
+            return [_status(INACTIVE), _status(INACTIVE)]
+
+        with patch("sprinkler.auto.health.stop_firewall.execute_commands",
+                   side_effect=fake_execute):
+            result = run_feature(request)
+        self.assertTrue(result.ok)
+        self.assertEqual(len(result.data["rows"]), 2)
 
     def test_cli_prompts_and_stops(self):
         args = get_args_parser().parse_args(["-check-firewall"])

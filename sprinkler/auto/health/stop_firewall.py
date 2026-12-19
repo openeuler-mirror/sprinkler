@@ -3,6 +3,7 @@
 功能: 检测 firewalld/iptables 状态，如果检测到未关闭则提示用户选择是否关闭
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import sys
 from dataclasses import replace
 
@@ -86,12 +87,8 @@ def _run_request(request, run_log=None):
             feature=request.feature, ok=False,
             errors=[f"执行结果数量异常: 期望 {expected}，实际 {len(check_results)}"])
 
-    all_results = list(check_results)
-    rows = []
-    errors = []
-    all_ok = True
+    statuses = []
     for index, target in enumerate(request.targets):
-        node = _node_label(target)
         batch = check_results[index * len(check_commands):(index + 1) * len(check_commands)]
         services = []
         for name, result in zip(SERVICES, batch):
@@ -100,6 +97,47 @@ def _run_request(request, run_log=None):
                 services.append(status)
         any_active = any(service["enabled"] for service in services)
         all_inactive = all(not service["enabled"] for service in services)
+        statuses.append((services, any_active, all_inactive))
+
+    pending = [index for index, (_, any_active, _) in enumerate(statuses)
+               if do_stop and any_active]
+    stop_outcomes = {}
+    if pending:
+        stop_commands = [command for command, _ in STOP_COMMANDS]
+
+        def stop_one(index):
+            target = request.targets[index]
+            sub_request = replace(request, targets=(target,), parallel=1)
+            try:
+                stop_results = execute_commands(
+                    sub_request, stop_commands, run_log=run_log) or []
+            except Exception as exc:
+                return index, {"error": str(exc)}
+            if len(stop_results) != len(STOP_COMMANDS):
+                return index, {"count_error": True}
+            try:
+                after_results = execute_commands(
+                    sub_request, check_commands, run_log=run_log) or []
+                after_error = ""
+            except Exception as exc:
+                after_results = []
+                after_error = str(exc)
+            return index, {"stop_results": stop_results,
+                           "after_results": after_results,
+                           "after_error": after_error}
+
+        with ThreadPoolExecutor(
+                max_workers=min(request.parallel, len(pending))) as pool:
+            for index, outcome in pool.map(stop_one, pending):
+                stop_outcomes[index] = outcome
+
+    all_results = list(check_results)
+    rows = []
+    errors = []
+    all_ok = True
+    for index, target in enumerate(request.targets):
+        node = _node_label(target)
+        services, any_active, all_inactive = statuses[index]
         row = {
             "node": node,
             "services": services,
@@ -111,24 +149,21 @@ def _run_request(request, run_log=None):
         }
 
         if do_stop and any_active:
-            sub_request = replace(request, targets=(target,), parallel=1)
-            stop_commands = [command for command, _ in STOP_COMMANDS]
-            try:
-                stop_results = execute_commands(
-                    sub_request, stop_commands, run_log=run_log) or []
-            except Exception as exc:
-                stop_results = []
-                rows.append({**row, "ok": False, "error": str(exc)})
-                errors.append(f"[{node}] 关闭防火墙异常: {exc}")
+            outcome = stop_outcomes[index]
+            if "error" in outcome:
+                error = outcome["error"]
+                rows.append({**row, "ok": False, "error": error})
+                errors.append(f"[{node}] 关闭防火墙异常: {error}")
                 all_ok = False
                 continue
-            if len(stop_results) != len(STOP_COMMANDS):
+            if outcome.get("count_error"):
                 row["error"] = "关闭防火墙命令结果数量异常"
                 row["ok"] = False
                 rows.append(row)
                 errors.append(f"[{node}] 关闭防火墙命令结果数量异常")
                 all_ok = False
                 continue
+            stop_results = outcome["stop_results"]
             all_results.extend(stop_results)
             for (command, description), result in zip(STOP_COMMANDS, stop_results):
                 row["stop_results"].append({
@@ -141,12 +176,9 @@ def _run_request(request, run_log=None):
                     errors.append(f"[{node}] {command}: "
                                   f"{row['stop_results'][-1]['error'] or '执行失败'}")
 
-            try:
-                after_results = execute_commands(
-                    sub_request, check_commands, run_log=run_log) or []
-            except Exception as exc:
-                after_results = []
-                errors.append(f"[{node}] 复查防火墙状态失败: {exc}")
+            after_results = outcome["after_results"]
+            if outcome["after_error"]:
+                errors.append(f"[{node}] 复查防火墙状态失败: {outcome['after_error']}")
             all_results.extend(after_results)
             after_services = []
             if len(after_results) == len(check_commands):

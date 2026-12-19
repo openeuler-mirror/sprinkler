@@ -162,7 +162,7 @@ def run_ping_check_request(request, run_log=None):
                 f"modes={','.join(modes)} pair_total={len(pairs)} "
                 f"skipped_no_topo_mapping={skipped}")
         runner = PingCheckRunner(
-            run_log=run_log, targets=targets,
+            args=settings, run_log=run_log, targets=targets,
             ssh_runner=create_request_runner(request, run_log))
         results = runner.run(pairs)
     except Exception as exc:

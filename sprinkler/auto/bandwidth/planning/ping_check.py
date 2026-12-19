@@ -100,7 +100,8 @@ class PingCheckRunner:
             if len(lanes) == 1:
                 self.run_lane(lanes[0], emit)
             elif lanes:
-                with ThreadPoolExecutor(max_workers=min(PING_BLOCK_WORKERS, len(lanes))) as pool:
+                parallel = int(getattr(self.args, "parallel", None) or PING_BLOCK_WORKERS)
+                with ThreadPoolExecutor(max_workers=min(parallel, len(lanes))) as pool:
                     list(pool.map(lambda lane: self.run_lane(lane, emit), lanes))
             for index, pair in block:
                 if results[index] is None:

@@ -3,6 +3,7 @@
 功能: 开启CPU大页内存(HugePages), 不配置寄存器
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 import shlex
 from dataclasses import replace
@@ -97,12 +98,32 @@ def _run_request(request, run_log=None):
             feature=request.feature, ok=False,
             errors=[f"执行结果数量异常: 期望 {len(request.targets)}，实际 {len(initial)}"])
 
+    current_counts = [_parse_count(result.get("stdout")) for result in initial]
+    pending = [index for index, current in enumerate(current_counts)
+               if current is None or current < count]
+    write_command = _write_hugepages_command(count, nr_path)
+    write_commands = [read_mem_command, write_command, read_nr_command, read_mem_command]
+    write_results = {}
+    if pending:
+        def write_one(index):
+            sub_request = replace(request, targets=(request.targets[index],), parallel=1)
+            try:
+                return index, execute_commands(
+                    sub_request, write_commands, run_log=run_log) or [], None
+            except Exception as exc:
+                return index, [], exc
+
+        with ThreadPoolExecutor(
+                max_workers=min(request.parallel, len(pending))) as pool:
+            for index, sub_results, error in pool.map(write_one, pending):
+                write_results[index] = (sub_results, error)
+
     rows = []
     all_results = list(initial)
     all_ok = True
     for index, target in enumerate(request.targets):
         node = _node_label(target)
-        current = _parse_count(initial[index].get("stdout"))
+        current = current_counts[index]
         messages = []
         if current is not None and current >= count:
             messages.append({
@@ -118,22 +139,18 @@ def _run_request(request, run_log=None):
             })
             continue
 
-        sub_request = replace(request, targets=(target,), parallel=1)
-        write_command = _write_hugepages_command(count, nr_path)
-        commands = [read_mem_command, write_command, read_nr_command, read_mem_command]
-        try:
-            sub_results = execute_commands(sub_request, commands, run_log=run_log) or []
-        except Exception as exc:
+        sub_results, error = write_results[index]
+        if error is not None:
             rows.append({
                 "node": node, "ok": False, "hugepages_count": count,
                 "before": current, "after": None, "skipped": False,
                 "meminfo_before_lines": [], "meminfo_after_lines": [],
-                "messages": [{"level": "FAIL", "text": str(exc)}],
+                "messages": [{"level": "FAIL", "text": str(error)}],
             })
             all_ok = False
             continue
         all_results.extend(sub_results)
-        if len(sub_results) < len(commands):
+        if len(sub_results) < len(write_commands):
             messages = [{"level": "FAIL", "text": "配置命令执行结果不完整"}]
             rows.append({
                 "node": node, "ok": False, "hugepages_count": count,

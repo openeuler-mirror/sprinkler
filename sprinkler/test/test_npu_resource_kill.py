@@ -1,5 +1,6 @@
 import io
 import os
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -9,7 +10,7 @@ from sprinkler.auto.health.npu_resource_kill import (
     npu_resource_kill,
     parse_npu_processes,
 )
-from sprinkler.connect.targets import local_target
+from sprinkler.connect.targets import ConnectionTarget, local_target
 from sprinkler.execution import RunRequest, run_feature
 
 NPU_SMI_OUTPUT = "\n".join([
@@ -68,6 +69,26 @@ class NpuResourceKillTest(unittest.TestCase):
         self.assertTrue(result.ok)
         self.assertEqual(result.data["killed_count"], 0)
         self.assertEqual(run.call_count, 1)
+
+    def test_remote_kill_phase_runs_targets_concurrently(self):
+        targets = (
+            ConnectionTarget(name="node-a", host="10.0.0.1", meta={"kind": "cpu_os"}),
+            ConnectionTarget(name="node-b", host="10.0.0.2", meta={"kind": "cpu_os"}),
+        )
+        request = RunRequest(feature="npu_resource_kill", targets=targets, parallel=2)
+        barrier = threading.Barrier(2)
+
+        def fake_execute(req, commands, run_log=None):
+            if len(req.targets) == 2:
+                return [_query_result(), _query_result()]
+            barrier.wait(timeout=2)
+            return [_kill_result(), _kill_result()]
+
+        with patch("sprinkler.auto.health.npu_resource_kill.execute_commands",
+                   side_effect=fake_execute):
+            result = run_feature(request)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.data["killed_count"], 4)
 
     def test_query_failure_is_structured(self):
         request = RunRequest(

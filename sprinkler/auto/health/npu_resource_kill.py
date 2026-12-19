@@ -2,6 +2,7 @@
 Kill all processes that are occupying the NPU.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import re
 from collections import defaultdict
 from dataclasses import replace
@@ -83,46 +84,78 @@ def _run_request(request, run_log=None):
         return RunResult(feature=request.feature, ok=False,
                          errors=[f"执行npu-smi info失败: {exc}"])
 
-    all_results = list(query_results)
-    rows = []
-    errors = []
-    all_ok = True
-    for target, result in zip(request.targets, query_results):
+    prepared = []
+    kill_tasks = []
+    for index, (target, result) in enumerate(zip(request.targets, query_results)):
         node = _node_label(target)
         if not result.get("ok"):
             message = str(result.get("stderr") or result.get("stdout") or
                           result.get("error_type") or "执行失败").strip()
-            rows.append({"node": node, "ok": False, "error": message,
-                         "processes": [], "groups": [], "killed": [], "failed": []})
-            errors.append(f"[{node}] 获取NPU进程列表失败: {message}")
-            all_ok = False
+            prepared.append({"node": node, "error": message,
+                             "error_prefix": "获取NPU进程列表失败"})
             continue
 
         try:
             processes = parse_npu_processes(str(result.get("stdout") or ""))
         except Exception as exc:
-            rows.append({"node": node, "ok": False, "error": str(exc),
-                         "processes": [], "groups": [], "killed": [], "failed": []})
-            errors.append(f"[{node}] 解析NPU进程列表失败: {exc}")
-            all_ok = False
+            prepared.append({"node": node, "error": str(exc),
+                             "error_prefix": "解析NPU进程列表失败"})
             continue
 
         unique, groups = _unique_processes(processes)
         if not unique:
+            prepared.append({"node": node, "processes": [], "groups": [],
+                             "killed": [], "failed": [], "ok": True, "error": ""})
+            continue
+
+        item = {"node": node, "processes": unique, "groups": groups}
+        prepared.append(item)
+        kill_tasks.append((index, target, unique, item))
+
+    kill_outcomes = {}
+    if kill_tasks:
+        def kill_one(task):
+            index, target, unique, _item = task
+            kill_request = replace(request, targets=(target,), parallel=1)
+            commands = [f"kill -9 {process['pid']}" for process in unique]
+            try:
+                return index, execute_commands(
+                    kill_request, commands, run_log=run_log) or [], None
+            except Exception as exc:
+                return index, [], exc
+
+        with ThreadPoolExecutor(
+                max_workers=min(request.parallel, len(kill_tasks))) as pool:
+            for index, kill_results, error in pool.map(kill_one, kill_tasks):
+                kill_outcomes[index] = (kill_results, error)
+
+    all_results = list(query_results)
+    rows = []
+    errors = []
+    all_ok = True
+    for index, item in enumerate(prepared):
+        node = item["node"]
+        if item.get("error_prefix"):
+            message = item["error"]
+            rows.append({"node": node, "ok": False, "error": message,
+                         "processes": [], "groups": [], "killed": [], "failed": []})
+            errors.append(f"[{node}] {item['error_prefix']}: {message}")
+            all_ok = False
+            continue
+        if index not in kill_outcomes:
             rows.append({"node": node, "ok": True, "error": "",
                          "processes": [], "groups": [], "killed": [], "failed": []})
             continue
-
-        kill_request = replace(request, targets=(target,), parallel=1)
-        commands = [f"kill -9 {process['pid']}" for process in unique]
-        try:
-            kill_results = execute_commands(kill_request, commands, run_log=run_log) or []
-        except Exception as exc:
-            rows.append({"node": node, "ok": False, "error": str(exc),
-                         "processes": unique, "groups": groups, "killed": [], "failed": []})
-            errors.append(f"[{node}] 终止NPU进程失败: {exc}")
+        kill_results, error = kill_outcomes[index]
+        if error is not None:
+            rows.append({"node": node, "ok": False, "error": str(error),
+                         "processes": item["processes"], "groups": item["groups"],
+                         "killed": [], "failed": []})
+            errors.append(f"[{node}] 终止NPU进程失败: {error}")
             all_ok = False
             continue
+        unique = item["processes"]
+        groups = item["groups"]
         all_results.extend(kill_results)
 
         killed = []

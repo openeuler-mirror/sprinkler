@@ -556,10 +556,13 @@ MCP 接入前必须处理以下问题：
   `xd2d`/`ubg`、`uboe` 和物理口模式）。`urma_cmd`、`pairs` 同步为每台
   target 各自规划；`ping_check` 保持 h2d/d2h/d2d。每台 target 的结果单独写入
   `data.target_results`，全部成功才 `ok=true`。
-- 远程多 target 并发：URMA 的 `urma_bandwidth`、`urma_cmd`、`pairs` 逐 target
-  的 snapshot/规划循环和 `ping_check` 的远端 inventory 收集都用
-  `ThreadPoolExecutor` 并发，worker 数为
-  `min(request.parallel, len(targets))`（`parallel` 默认 8）。
+- 远程多 target 并发：命令类功能统一通过 `ConnectionRunner` 按
+  `request.parallel`（默认 8）并发；`ssh_check`、`cluster_nopass`、
+  SMN 串口以及 URMA 的 `urma_bandwidth`、`urma_cmd`、`pairs`、`ping_check`
+  也都按 target 并发。`npu_resource_kill` 的 kill 阶段、`config_hugepage`
+  的写入/复查阶段、`stop_firewall` 的停止/复查阶段会并发取得每个 target 的
+  结果再汇总，不再逐台串行；`ping_check` 的 ping lane 并发数也遵循
+  `request.parallel`。
 - `-mode uboe-xboard` 在 `urma_bandwidth`/`urma_cmd`/`pairs` 下报“已迁移到
   `-cluster-bw`，当前暂不支持”；`-cluster-bw -mode uboe-xboard` 也先报暂不支持。
 - MCP 元数据：新增 `mcp_schemas.py`，为 39 个 feature 提供中文专用描述，为
@@ -570,7 +573,7 @@ MCP 接入前必须处理以下问题：
 - 使用的环境：`/Users/pengzy1008/miniconda3/envs/sprinkler/bin/python`，
   Python 3.12.16；`setup.py` 的 `install_requires` 已安装（openpyxl、paramiko、
   telnetlib3、pandas 等），仓库没有 `requirements.txt`。
-- 全量测试：264 条，0 失败，3 个 PTA 脚本导入错误（`test_all2all.py`、
+- 全量测试：267 条，0 失败，3 个 PTA 脚本导入错误（`test_all2all.py`、
   `test_allreduce.py`、`test_gpt.py` 依赖 `torch`/`torch_npu`，不是普通单元测试）。
 - 尚未做真实 SSH / 真实 NPU 端到端验证。
 

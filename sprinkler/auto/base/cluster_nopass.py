@@ -30,7 +30,9 @@ except ImportError:
     paramiko = None
 
 from sprinkler.base.log import RunLog
+from sprinkler.cli_adapter import request_from_args
 from sprinkler.connect.targets import TargetContext
+from sprinkler.execution import RunResult, register_feature, run_feature
 from sprinkler.utils.ssh_probe import SSH_PROBE_OPTIONS, last_line
 
 
@@ -781,3 +783,54 @@ def cluster_nopass(args: Any) -> int:
         return 1
     run_log.ok("[DONE] 批量SSH免密配置与验证完成")
     return 0
+
+
+CLUSTER_NOPASS_OPTIONS = ("all_p2p", "fix_pub", "node")
+
+
+def _request_from_args(args):
+    return request_from_args(args, "cluster_nopass", options={
+        name: getattr(args, name) for name in CLUSTER_NOPASS_OPTIONS
+        if hasattr(args, name)
+    })
+
+
+def _args_from_request(request):
+    from sprinkler.arguments import get_args_parser
+
+    args = get_args_parser().parse_args([])
+    for name in CLUSTER_NOPASS_OPTIONS:
+        if name in request.options:
+            setattr(args, name, request.options[name])
+    args.parallel = request.parallel
+    args.ip = ",".join(
+        f"{target.host}:{target.port}" if target.port != 22 else target.host
+        for target in request.targets)
+    args.user = ",".join(target.user or "root" for target in request.targets)
+    args.pwd = ",".join(target.password or "" for target in request.targets)
+    return args
+
+
+@register_feature(
+    "cluster_nopass", target_type="cpu_os", supports_local=False,
+    option_names=CLUSTER_NOPASS_OPTIONS, connection_type="ssh_os")
+def _cluster_nopass_request(request, run_log=None):
+    try:
+        rc = cluster_nopass(_args_from_request(request))
+    except Exception as exc:
+        return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
+    return RunResult(
+        feature=request.feature, ok=rc == 0, data={"rc": rc},
+        errors=[] if rc == 0 else [f"cluster_nopass exited with {rc}"],
+    )
+
+
+def cluster_nopass_request_execute(args):
+    try:
+        request = _request_from_args(args)
+    except Exception as exc:
+        run_log = RunLog(args, "cluster_nopass")
+        run_log.fail(f"error: {exc}")
+        return 2
+    result = run_feature(request)
+    return int(result.data.get("rc", 0 if result.ok else 1))

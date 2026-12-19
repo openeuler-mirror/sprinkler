@@ -2,7 +2,7 @@
 
 本文说明如何把 sprinkler 的 MCP 服务接入 DeepSeek Harness（DSH），以及在 DSH 中调用 sprinkler 工具。
 
-> 当前 MCP 服务只暴露已经迁移到 `RunRequest` 执行链路的 30 个功能，见第 7 节。
+> 当前 MCP 服务只暴露已经迁移到 `RunRequest` 执行链路的 39 个功能，见第 7 节。
 > 尚未迁移的功能不会出现在 `tools/list` 中。
 
 ## 1. 实现组成
@@ -138,6 +138,15 @@ mcp__sprinkler__npu_bmc_smn_connect
 mcp__sprinkler__sfu_bmc_smn_connect
 mcp__sprinkler__check_version
 mcp__sprinkler__ssh_check
+mcp__sprinkler__ping_check
+mcp__sprinkler__npu_ip
+mcp__sprinkler__pairs
+mcp__sprinkler__execute_npu
+mcp__sprinkler__pn_check
+mcp__sprinkler__no_pass
+mcp__sprinkler__cluster_nopass
+mcp__sprinkler__urma_bandwidth
+mcp__sprinkler__urma_cmd
 ```
 
 注意：直接给 `sprinkler.mcp_server` 发 JSON-RPC 时，`tools/call` 的 `params.name` 是
@@ -216,7 +225,7 @@ mcp__sprinkler__ssh_check
 - `config_hugepage` 需要写 `/proc/sys/vm/nr_hugepages` 的权限；写失败会尝试
   `sudo -n`，不会等待交互密码。
 
-## 7. 当前暴露的 30 个功能及 options
+## 7. 当前暴露的 39 个功能及 options
 
 | 功能 | options |
 | --- | --- |
@@ -235,6 +244,15 @@ mcp__sprinkler__ssh_check
 | `*_smn_connect`（6 个） | `command`：串口命令字符串；`indexes`：槽位编号数组或范围；`targets` 必须是远端 PodManager |
 | `check_version` | 无；对 `-ip`/xlsx 中的 CPU/NPU/SFU/RoCE BMC 目标执行版本查询，仅支持远端 BMC |
 | `ssh_check` | 无；按每个 target 的 `kind` 选择 SSH/Telnet/BMC 连接器做连通性验证，仅支持远端 |
+| `ping_check` | `rank`、`mode`（可省略）、`same_plane`、`pair_spec`、`xboard_pair_spec`、`link_mode`、`d2d_mode`、`d2d_main`、`server_rank`、`remote_plan`；`targets` 缺省表示本地，远端目标必须是 CPU OS |
+| `npu_ip` | 同 `pairs` 的规划 options；固定使用 h2d 模式，可用本地或远端 CPU OS 目标 |
+| `pairs` | `mode`、`rank`、`pair_spec`、`xboard_pair_spec`、`link_mode`、`same_plane`、`d2d_mode`、`d2d_main`、`server_rank`、`remote_plan` |
+| `execute_npu` | `command_file`：命令集路径；缺省时非交互环境会直接失败。当前仅支持本地 CPU OS 目标 |
+| `pn_check` | `rank`、`udie`（0/1）、`port_mode`（x2/x4）、`pn_ports`；当前仅支持本地 CPU OS 目标 |
+| `no_pass` | `hwpw`、`rtpw`、`showpw`、`jobs`；配置本机到本地 NPU 的 SSH 免密，仅支持本地目标 |
+| `cluster_nopass` | `all_p2p`、`fix_pub`、`node`；在请求 targets 上配置 SSH 免密及验证，仅支持远端 CPU OS 目标 |
+| `urma_bandwidth` | `urma_bandwidth` 位置参数数组，以及 `mode`、`rank`、`pair_spec`、`xboard_pair_spec`、`link_mode`、`d2d_mode`、`d2d_main`、`server_rank`、`urma_mode`、`urma_opts`、`duration`、`port_offset`、`numactl_m`、`single`、`machine_type`、`macros`、`bond_ip_map`、`uboe_port`、`uboe_opts`、`remote_plan` 等；targets 可为本地或远端 CPU OS |
+| `urma_cmd` | 使用与 `urma_bandwidth` 相同的规划 options（不含 `urma_bandwidth` 位置参数）；生成并返回 URMA 命令计划，targets 可为本地或远端 CPU OS |
 
 未迁移的功能目前没有 MCP 工具；不要通过修改 `mcp_adapter.py` 之外的方式伪造入口。
 后续每迁移一个功能，要先注册到 `sprinkler/execution.py` 的 `_FEATURE_MODULES`，再确认
@@ -259,5 +277,5 @@ mcp__sprinkler__ssh_check
 3. 确认 `command` 指向的解释器能 `import sprinkler.mcp_server`，路径为绝对路径。
 4. 只在 `mcp-manager.config.servers` 下增加/更新 `sprinkler`，保留同 map 下其它 server。
 5. 不要复制或打印用户密码；不在非交互场景触发 CLI 的 `input()`/`getpass`。
-6. 修改后验证 `tools/list` 有 30 个原始工具名，或在 DSH 新会话确认 30 个
+6. 修改后验证 `tools/list` 有 39 个原始工具名，或在 DSH 新会话确认 39 个
    `mcp__sprinkler__*` 名称。

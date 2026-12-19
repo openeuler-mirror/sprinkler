@@ -11,8 +11,19 @@ from sprinkler.auto.bandwidth.urma.planner import UrmaTrafficRunner, log_summary
 from sprinkler.auto.health.config_hugepage import ensure_hugepages, hugepages_configured
 from sprinkler.base.log import RunLog
 from sprinkler.base.ranges import parse_range
+from sprinkler.cli_adapter import option_passed, request_from_args
+from sprinkler.execution import RunResult, register_feature, run_feature
 
 CHECK_ID = "urma_bandwidth"
+
+
+def _rank_was_explicit(args):
+    value = getattr(args, "_rank_explicit", None)
+    if value is not None:
+        return bool(value)
+    from sprinkler.utils.utils import argv_has_flag
+    return argv_has_flag("-rank")
+
 
 class UrmaBandwidthRequest:
     def __init__(self, args):
@@ -35,8 +46,7 @@ class UrmaBandwidthRequest:
         # 由于 argparse 默认值也是 "0-7"，无法通过值本身区分"用户传了"和"默认值"，
         # 改用扫描 sys.argv 的方式判断。
         if self.modes[0] in {*XBOARD_MODES, UBOE_XBOARD_MODE} and not self.rank:
-            from sprinkler.utils.utils import argv_has_flag
-            if not argv_has_flag("-rank"):
+            if not _rank_was_explicit(self.args):
                 arg_rank = ""
         self.rank = self.rank or arg_rank or ("" if self.modes[0] in {*XBOARD_MODES, UBOE_XBOARD_MODE} else "0-7")
         if any(mode not in {*INTRA_MODES, *XBOARD_MODES, *UBOE_MODES} for mode in self.modes):
@@ -73,8 +83,7 @@ class UrmaBandwidthRequest:
     def set_arg(self, name, value, label):
         current = getattr(self.args, name, None)
         if name == "rank" and current == "0-7":
-            from sprinkler.utils.utils import argv_has_flag
-            if not argv_has_flag("-rank"):
+            if not _rank_was_explicit(self.args):
                 current = ""
         if current not in ("", None) and current != value:
             raise ValueError(f"{label} conflicts with -urma-bandwidth positional value: {value}")
@@ -92,8 +101,7 @@ def ping_rank_spec(args):
     pair_spec = str(getattr(args, "pair_spec", "") or "").strip()
     if not pair_spec or list(getattr(args, "bandwidth_modes", None) or []) != ["d2d"]:
         return rank_spec
-    from sprinkler.utils.utils import argv_has_flag
-    if argv_has_flag("-rank") or rank_spec not in ("", "0-7"):
+    if _rank_was_explicit(args) or rank_spec not in ("", "0-7"):
         return rank_spec
     ranks = unique_ints(rank for pair in parse_pair_spec(pair_spec) for rank in pair)
     return ",".join(str(rank) for rank in ranks)
@@ -343,16 +351,88 @@ def pair_ping_passed(pair, passed_ranks, passed_targets):
     target = pair.get("target")
     return all(rank in passed_ranks for rank in ranks) if ranks else not target or target in passed_targets
 
+
+URMA_REQUEST_OPTIONS = (
+    "urma_bandwidth", "pair_spec", "xboard_pair_spec", "mode", "d2d_main",
+    "d2d_mode", "same_plane", "link_mode", "urma_mode", "urma_opts", "duration",
+    "port_offset", "port_base", "numactl_m", "server_rank", "bond_ip_map",
+    "uboe_port", "uboe_opts", "machine_type", "macros", "single", "rank",
+    "remote_plan", "local",
+)
+
+
+def _request_from_args(args, feature):
+    options = {}
+    for name in URMA_REQUEST_OPTIONS:
+        if name == "urma_bandwidth":
+            if feature == "urma_bandwidth":
+                options[name] = list(getattr(args, name, None) or [])
+            continue
+        if not hasattr(args, name):
+            continue
+        value = getattr(args, name)
+        if name == "rank" and value == "0-7" and not option_passed("-rank"):
+            continue
+        options[name] = value
+    return request_from_args(args, feature, options=options)
+
+
+def _args_from_request(request, feature):
+    from sprinkler.arguments import get_args_parser
+
+    args = get_args_parser().parse_args([])
+    for name in URMA_REQUEST_OPTIONS:
+        if name in request.options:
+            setattr(args, name, request.options[name])
+    args._rank_explicit = "rank" in request.options
+    args.parallel = request.parallel
+    args.timeout = request.timeout
+    args.connect_timeout = request.connect_timeout
+    if feature == "urma_bandwidth":
+        args.urma_bandwidth = list(request.options.get("urma_bandwidth") or [])
+    elif feature == "urma_cmd":
+        args.urma_cmd = True
+    targets = list(request.targets)
+    if any(not target.is_local for target in targets):
+        args.ip = ",".join(
+            f"{target.host}:{target.port}" if target.port != 22 else target.host
+            for target in targets)
+        args.user = ",".join(target.user or "root" for target in targets)
+        args.pwd = ",".join(target.password or "" for target in targets)
+    return args
+
+
+@register_feature(
+    "urma_bandwidth", target_type="cpu_os", supports_local=True,
+    option_names=URMA_REQUEST_OPTIONS, connection_type="ssh_os")
+def urma_bandwidth_request(request, run_log=None):
+    args = _args_from_request(request, "urma_bandwidth")
+    if run_log is None:
+        run_log = RunLog(args, default_check_id=CHECK_ID)
+    try:
+        results = run_urma_bandwidth(args, run_log) or []
+    except Exception as exc:
+        return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
+    ok = bool(results) and all(run_log.formatter.result_ok(result) for result in results)
+    return RunResult(feature=request.feature, ok=ok, targets=list(results),
+                     data={"rc": 0 if ok else 1})
+
+
 def urma_bandwidth_execute(args):
     from sprinkler.auto.bandwidth.urma.results import bw_display_unit_for_args
 
     run_log = RunLog(args, default_check_id=CHECK_ID)
     run_log.info(f"log_dir={run_log.path}")
     try:
-        results = run_urma_bandwidth(args, run_log)
+        request = _request_from_args(args, "urma_bandwidth")
+        result = run_feature(request, run_log=run_log)
     except Exception as exc:
         return run_log.fail_error(CHECK_ID, exc)
+    if not result.targets and result.errors:
+        return run_log.fail_error(CHECK_ID, RuntimeError("; ".join(result.errors)))
 
-    bw_unit = bw_display_unit_for_args(args)
-    return run_log.finish_results(CHECK_ID, results, UrmaBandwidthResultView(run_log.formatter, bw_unit=bw_unit),
-                                  BandwidthReport(results, unit=bw_unit))
+    bw_args = _args_from_request(request, "urma_bandwidth")
+    bw_unit = bw_display_unit_for_args(bw_args)
+    return run_log.finish_results(
+        CHECK_ID, result.targets, UrmaBandwidthResultView(run_log.formatter, bw_unit=bw_unit),
+        BandwidthReport(result.targets, unit=bw_unit))

@@ -2,12 +2,18 @@
 
 from types import SimpleNamespace
 
+from sprinkler.auto.bandwidth.core.runner import (
+    URMA_REQUEST_OPTIONS,
+    _args_from_request,
+    _request_from_args,
+)
 from sprinkler.auto.bandwidth.planning.eid_pairs import plan_eid_pairs
 from sprinkler.auto.bandwidth.urma.show_resolver import UrmaShowResolver
 from sprinkler.auto.bandwidth.urma.executor import UrmaCommandExecutor
 from sprinkler.auto.bandwidth.urma.commands import UrmaCommandBuilder
 from sprinkler.auto.bandwidth.common import display_reason, pair_side_text, execution_host, args_mode_list, unique_ints, XBOARD_MODES, UBOE_MODES, UBOE_XBOARD_MODE
 from sprinkler.base.log import RunLog
+from sprinkler.execution import RunResult, register_feature, run_feature
 
 CHECK_ID = "urma_cmd"
 
@@ -47,7 +53,10 @@ class UrmaCommandAction:
             pairs = UrmaShowResolver(UrmaCommandExecutor(self.args)).fill(pairs)
             builder = UrmaCommandBuilder(self.args)
             commands = builder.plan_commands(pairs)
-        self._emit(commands, ranks, pairs)
+        self.commands = commands
+        self.ranks = ranks
+        self.pairs = pairs
+        return self._emit(commands, ranks, pairs)
 
     def run_uboe(self):
         from sprinkler.auto.bandwidth.uboe.pairs import plan_uboe_pairs
@@ -111,6 +120,29 @@ def urma_cmd_execute(args):
     run_log = RunLog(args, default_check_id=CHECK_ID)
     run_log.info(f"log_dir={run_log.path}")
     try:
-        return UrmaCommandAction(args, run_log).run()
+        request = _request_from_args(args, "urma_cmd")
+        result = run_feature(request, run_log=run_log)
     except Exception as exc:
         return run_log.fail_error(CHECK_ID, exc)
+    if not result.targets and result.errors:
+        return run_log.fail_error(CHECK_ID, RuntimeError("; ".join(result.errors)))
+    return int(result.data.get("rc", 0 if result.ok else 1))
+
+
+@register_feature(
+    "urma_cmd", target_type="cpu_os", supports_local=True,
+    option_names=URMA_REQUEST_OPTIONS, connection_type="ssh_os")
+def urma_cmd_request(request, run_log=None):
+    args = _args_from_request(request, "urma_cmd")
+    if run_log is None:
+        run_log = RunLog(args, default_check_id=CHECK_ID)
+    try:
+        action = UrmaCommandAction(args, run_log)
+        rc = action.run()
+    except Exception as exc:
+        return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
+    return RunResult(
+        feature=request.feature, ok=rc == 0,
+        targets=list(getattr(action, "commands", []) or []),
+        data={"rc": rc},
+    )

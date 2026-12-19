@@ -20,19 +20,24 @@
 
 from __future__ import annotations
 
+import io
 import os
 import shlex
 import subprocess
 import sys
 import time
 import unicodedata
+from contextlib import redirect_stdout
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import List, Optional, Sequence, Tuple
 
 from sprinkler.arguments import get_args
+from sprinkler.cli_adapter import request_from_args
+from sprinkler.execution import RunResult, register_feature, run_feature
 from sprinkler.logging import Colors
 from sprinkler.utils.ssh_probe import probe_ssh
 from sprinkler.utils.utils import default_log_root, read_text_command_file
@@ -443,4 +448,44 @@ def execute_npu(args=None) -> int:
     _print_summary(executions, log_dir, command_file)
 
     return EXIT_OK if all(item.fail_count == 0 for item in executions) else EXIT_COMMAND_FAILED
+
+
+def _request_from_args(args):
+    return request_from_args(
+        args, "execute_npu",
+        options={"command_file": getattr(args, "execute_npu", "") or ""})
+
+
+@register_feature(
+    "execute_npu", target_type="cpu_os", supports_local=True,
+    option_names=("command_file",), connection_type="local_os")
+def _run_request(request, run_log=None):
+    if any(not target.is_local for target in request.targets):
+        return RunResult(feature=request.feature, ok=False,
+                         errors=["execute_npu currently supports local targets only"])
+    args = SimpleNamespace(execute_npu=request.options.get("command_file") or "")
+    output = io.StringIO()
+    with redirect_stdout(output):
+        rc = execute_npu(args)
+    return RunResult(
+        feature=request.feature, ok=rc == EXIT_OK,
+        data={"rc": rc, "output": output.getvalue()},
+        errors=[] if rc == EXIT_OK else [f"execute_npu exited with {rc}"],
+    )
+
+
+def execute_npu_request(args):
+    """Run the local execute-npu entry through the unified request pipeline."""
+    try:
+        request = _request_from_args(args)
+    except Exception as exc:
+        print(f"[FAIL] {exc}")
+        return EXIT_CANNOT_RUN
+    result = run_feature(request)
+    output = (result.data or {}).get("output", "")
+    if output:
+        sys.stdout.write(output)
+    for error in result.errors:
+        print(f"[FAIL] {error}")
+    return int((result.data or {}).get("rc", EXIT_OK if result.ok else EXIT_COMMAND_FAILED))
 #（注：内容由AI生成）

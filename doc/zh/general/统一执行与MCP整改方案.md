@@ -1,7 +1,7 @@
 # 本地/远程统一执行与 MCP 接入整改方案
 
 > 状态：第一阶段实施完成（统一请求/结果契约、本地/SSH 底座、CLI/MCP 适配、
-> 30 个功能迁移与测试已落地）；后续批次按第 13 节剩余清单继续。
+> 39 个功能迁移与测试已落地）；后续批次按第 13 节剩余清单继续。
 
 ## 1. 背景与目标
 
@@ -410,6 +410,25 @@ MCP 接入前必须处理以下问题：
 - 迁移 `ssh_check`：目标解析由 CLI 适配层完成，检查执行通过
   `RunRequest -> run_feature`；MCP 的目标对象新增可选 `kind` 字段，可按目标选择
   `cpu_os`/`cpu_bmc`/`npu_bmc` 等连接器。
+- 完整迁移 `ping_check`：请求化的 `EidPairPlanContext` 直接接收
+  `request.targets`/`options`；无远端目标时恢复原 master 的本地规划与执行路径，
+  远端 CPU OS 目标走 inventory 规划。`PingCheckRunner` 现在可注入由
+  `create_request_runner(request)` 创建的 SSH runner，不再从临时 args 建执行器。
+- 迁移 `npu_ip` 和 `pairs` 并把 `EidPairPlanContext` 请求化：请求路径直接使用
+  `request.targets`/`options`，不再把目标拼回 `ip/user/pwd` 字符串；旧的
+  `plan_eid_pairs(args)` 调用方式仍保留给尚在迁移中的 URMA 流程。`npu_ip`
+  固定 `mode=h2d`。
+- 迁移 `execute_npu`：`command_file` 进入请求 `options`，本地目标可用，返回
+  旧入口的退出码和捕获输出；远端目标目前直接拒绝。
+- 迁移 `pn_check`：`rank`、`udie`、`port_mode`、`pn_ports` 进入请求 `options`，
+  CLI 入口改为 `RunRequest`，结果返回旧入口退出码；当前仅支持本地目标。
+- 迁移 `no_pass`：`hwpw`、`rtpw`、`showpw`、`jobs` 进入请求 `options`，仅本地目标。
+- 迁移 `cluster_nopass`：目标来自 `request.targets`，`all_p2p`、`fix_pub` 等进入
+  `options`，CLI 入口改为 `RunRequest`；目标仍会被转换成旧入口的 `ip/user/pwd` 参数。
+- 迁移 `urma_bandwidth` 和 `urma_cmd` 的入口和 MCP 工具：规划/流量参数进入请求
+  `options`，目标从 `request.targets` 转换；旧 `urma_bandwidth`/`urma_cmd` 执行函数
+  保持不变。`urma_cmd` 现在会返回命令计划的退出码；`urma_bandwidth` 仍通过临时
+  `args` 适配调用旧规划器和流量执行器。
 - 迁移 `config_hugepage`：删除本地 `Path` 读写的 `HugePageManager`，本地和
   远端都通过 `execute_commands` 读取、写入和验证大页数量；`HUGEPAGES_COUNT`
   进入请求 `options`，`ensure_hugepages()` 也改为构造本地请求。
@@ -434,14 +453,14 @@ MCP 接入前必须处理以下问题：
 
 - 其他仍有本地/远端双分支或只有本地实现的 `ConnectionRunner` 功能尚未迁移。
   主要剩余类别：
-  - 带宽/打流：`-urma-bandwidth`、`-cluster-bw`、`-svm-bandwidth`、
-    `-ping-check`、`-cluster-mpi`、`-mpirun-bw`、`-pta-*`、`-hixl-bandwidth`。
-  - PRBS/SerDes：`-prbs`、`-pn-check` 等直接驱动本机 NPU/工具的流程。
+  - 带宽/打流：`-cluster-bw`、`-svm-bandwidth`、
+    `-cluster-mpi`、`-mpirun-bw`、`-pta-*`、`-hixl-bandwidth`。
+  - PRBS/SerDes：`-prbs` 等直接驱动本机 NPU/工具的流程。
   - BMC/交换机/升级：`-bios-inspect`、`-version-query`、`-status-query`、
     `-upgrade-*`、`-power-control`、`-npu-sol*`、`-podmanager-check` 等
     非 OS 命令或混合协议。
   - 日志和其他 OS 功能：`-collect-logs`、`-fault-match`、`npu_set_device`、
-    `rtc_sync`、`no_pass`/`cluster_nopass`、`-execute-npu` 等。
+    `rtc_sync` 等。
 - `-check-version`、`-ssh-check` 和全部 `CONNECTION_MODES`（含 npu_os、SMN）
   已在本轮迁移清单中完成。
 - PRBS 等功能对 `-ip`/`-user`/`-pwd` 的非目标语义（例如交换机地址）尚未改名。
@@ -449,3 +468,24 @@ MCP 接入前必须处理以下问题：
   和描述 schema。
 - 其余功能的直接 `print()`、`get_args()`、`sys.argv` 读取和交互式输入尚未清理；
   全功能本地/远端等价测试和真实 SSH 端到端验证仍待补。
+
+## 14. 下一批指定功能（待实施）
+
+以下 6 组功能已由用户确认进入下一批整改。它们不像命令类功能那样可以直接
+替换为 `execute_commands`，需要先拆开“目标解析 / 计划生成 / 执行”。
+
+| 功能组 | 现有入口 | 主要耦合点 | 建议改法 |
+| --- | --- | --- | --- |
+| `-urma-bandwidth`、`-urma-cmd` | 已迁移入口（`RunRequest`/MCP）；内部经临时 `args` 适配复用旧规划器和执行器 | `EidPairPlanContext`、`UrmaCommandAction`、`UrmaTrafficRunner` 仍直接读临时 `args`；本地/远端目标转成 `ip/user/pwd` | 后续把规划与执行替换为直接接收 targets/options 的接口 |
+| `-ping-check` | 已完整迁移：本地和远端 CPU OS 均可，请求化 planner + 可注入统一 SSH runner | 本地 host ping 仍走本机 subprocess，NPU 本地 ping 仍用 `npu_os_command` 生成的 system ssh | 真实硬件上的本地/远端等价验证尚未做 |
+| `-npu-ip`、`-pairs` | 已迁移入口（`RunRequest`/MCP）；内部仍复用 `EidPairPlanContext` | 规划器通过临时 `args` 选择目标和拓扑，输出为结构化 pair | 后续把临时 `args` 适配去掉，统一直接传 targets/options |
+| `-pn-check` | 已迁移本地入口（`RunRequest`/MCP）；内部仍用 `get_host_and_device_pairs()` 和 system ssh | 当前仅支持本地目标，远端设备发现和 NPU OS 命令尚未接入统一执行器 | 后续补远端目标设计和设备发现桥接 |
+| `-execute-npu` | 已迁移本地入口（`RunRequest`/MCP）；内部仍用 system ssh 访问 `npu0..npu7` | 命令集路径通过 `command_file` 传入；远端目标暂不支持 | 后续把 NPU 别名发现和命令下发改为远端执行器 |
+| `-no-pass`、`-cluster-nopass` | 已迁移入口（`RunRequest`/MCP）；内部仍读写本机 `~/.ssh` 和远端 `authorized_keys` | `no_pass` 只支持本地目标，`cluster_nopass` 使用远端目标并转成 `ip/user/pwd`；仍含本机文件操作 | 后续把密钥和文件分发从命令执行层拆出 |
+
+建议实施顺序：`npu-ip`/`pairs` → `ping-check` → `urma-cmd` → `urma-bandwidth`
+→ `pn-check` → `execute-npu` → `no-pass`/`cluster-nopass`。
+
+开始标准：每个功能先注册 `<feature>`、补 `request_from_args` 和
+`run_request`，再在 MCP `tools/list` 中可见；所有迁移过的功能共用
+`RunRequest -> RunFeature -> RunResult`，不得重新引入 CLI 专属分支。

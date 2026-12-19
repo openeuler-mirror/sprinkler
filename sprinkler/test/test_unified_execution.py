@@ -171,6 +171,13 @@ class FeatureRegistryTest(unittest.TestCase):
             "cpu_bmc_smn_connect", "npu_bmc_smn_connect", "sfu_bmc_smn_connect",
             "check_version",
             "ssh_check",
+            "ping_check",
+            "npu_ip", "pairs",
+            "execute_npu",
+            "pn_check",
+            "cluster_nopass",
+            "no_pass",
+            "urma_bandwidth", "urma_cmd",
         }
         self.assertLessEqual(expected, set(execution._FEATURE_MODULES))
 

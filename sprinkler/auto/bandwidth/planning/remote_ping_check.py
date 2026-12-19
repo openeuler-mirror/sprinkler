@@ -1,9 +1,15 @@
 """Remote ping-check planning and execution without agents on targets."""
 
 from contextlib import closing
+from types import SimpleNamespace
 
 from sprinkler.auto.bandwidth.common import mode_list
-from sprinkler.auto.bandwidth.planning.eid_pairs import host_device_eid_pairs
+from sprinkler.auto.bandwidth.planning.eid_pairs import (
+    EidPairPlanContext,
+    PAIR_REQUEST_OPTIONS,
+    host_device_eid_pairs,
+    partition_executable_pairs,
+)
 from sprinkler.auto.bandwidth.planning.ping_check import PingCheckRunner
 from sprinkler.auto.bandwidth.topology.inventory import (
     ClusterInventoryCollector,
@@ -13,6 +19,7 @@ from sprinkler.base.ranges import parse_range
 from sprinkler.connect.base import ResultProcessor
 from sprinkler.connect.ssh import SSHOSConnector
 from sprinkler.connect.targets import TargetContext
+from sprinkler.execution import RunResult, create_request_runner, register_feature
 
 _PING_MODES = ("h2d", "d2h", "d2d")
 
@@ -88,12 +95,13 @@ def collect_remote_ping_pairs(args, targets, ranks, modes):
     return pairs
 
 
-def run_remote_ping_check(args, run_log=None, on_result=None, mode=None):
+def run_remote_ping_check(args, run_log=None, on_result=None, mode=None, targets=None):
     ranks = parse_range(str(getattr(args, "rank", "") or ""))
     if not ranks:
         raise ValueError("rank cannot be empty")
     modes = resolve_ping_modes(mode, ranks)
-    targets = TargetContext(args).get_targets("cpu_os")
+    if targets is None:
+        targets = TargetContext(args).get_targets("cpu_os")
     if not targets:
         raise ValueError("ping-check requires remote CPU OS target(s)")
 
@@ -105,3 +113,55 @@ def run_remote_ping_check(args, run_log=None, on_result=None, mode=None):
         pairs, on_result=on_result)
     return {"ranks": ranks, "modes": modes, "pairs": pairs, "targets": targets,
             "results": results}
+
+
+def _settings_from_request(request, options):
+    return SimpleNamespace(
+        parallel=request.parallel, timeout=request.timeout,
+        connect_timeout=request.connect_timeout,
+        d2d_mode=str(options.get("d2d_mode") or "many-to-one"),
+        d2d_main=options.get("d2d_main"),
+    )
+
+
+@register_feature(
+    "ping_check", target_type="cpu_os", supports_local=True,
+    option_names=PAIR_REQUEST_OPTIONS, connection_type="ssh_os")
+def run_ping_check_request(request, run_log=None):
+    options = dict(request.options)
+    options["rank"] = str(options.get("rank") or "0-7")
+    options.setdefault("d2d_mode", "many-to-one")
+    try:
+        ranks = parse_range(options["rank"])
+        modes = resolve_ping_modes(options.get("mode"), ranks)
+        options["mode"] = ",".join(modes)
+        settings = _settings_from_request(request, options)
+        targets = list(request.targets)
+        if all(target.is_local for target in targets):
+            _, ranks, pairs = EidPairPlanContext.from_request(
+                request, run_log, options=options).plan()
+            pairs, skipped = partition_executable_pairs(pairs)
+        else:
+            pairs = collect_remote_ping_pairs(settings, targets, ranks, modes)
+            skipped = 0
+        if run_log is not None:
+            run_log.info(
+                f"rank={','.join(str(rank) for rank in ranks)} "
+                f"modes={','.join(modes)} pair_total={len(pairs)} "
+                f"skipped_no_topo_mapping={skipped}")
+        runner = PingCheckRunner(
+            run_log=run_log, targets=targets,
+            ssh_runner=create_request_runner(request, run_log))
+        results = runner.run(pairs)
+    except Exception as exc:
+        return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
+    return RunResult(
+        feature=request.feature,
+        ok=bool(results) and all(result.get("ok") for result in results),
+        data={"ranks": ranks, "modes": modes, "pairs": pairs},
+        targets=list(results),
+        errors=[
+            str(result.get("reason") or result.get("error_type") or "ping failed")
+            for result in results if not result.get("ok")
+        ],
+    )

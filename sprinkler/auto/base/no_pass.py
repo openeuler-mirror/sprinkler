@@ -2,6 +2,7 @@
 SSH免密配置模块 - Python实现
 实现多设备对的SSH免密登录配置
 """
+import io
 import os
 import shlex
 import socket
@@ -9,10 +10,14 @@ import subprocess
 import datetime
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from pathlib import Path
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import List, Optional
 
+from sprinkler.cli_adapter import request_from_args
+from sprinkler.execution import RunResult, register_feature, run_feature
 from sprinkler.logging import Colors
 from sprinkler.utils.ssh_probe import probe_many, probe_ssh
 from sprinkler.utils.utils import default_log_root
@@ -646,3 +651,50 @@ def no_pass_check(args):
 # 便于直接 from sprinkler.auto.base.no_pass import no_pass 使用装饰器
 from sprinkler.auto.base.no_pass_hook import no_pass  # noqa: E402,F401
 
+
+NO_PASS_OPTIONS = ("hwpw", "rtpw", "showpw", "jobs")
+
+
+def _request_from_args(args):
+    return request_from_args(args, "no_pass", options={
+        name: getattr(args, name) for name in NO_PASS_OPTIONS
+        if hasattr(args, name)
+    })
+
+
+@register_feature(
+    "no_pass", target_type="cpu_os", supports_local=True,
+    option_names=NO_PASS_OPTIONS, connection_type="local_os")
+def _no_pass_request(request, run_log=None):
+    if any(not target.is_local for target in request.targets):
+        return RunResult(feature=request.feature, ok=False,
+                         errors=["no_pass currently supports local targets only"])
+    args = SimpleNamespace(
+        hwpw=request.options.get("hwpw", ""),
+        rtpw=request.options.get("rtpw", ""),
+        showpw=bool(request.options.get("showpw", False)),
+        jobs=request.options.get("jobs", 8),
+    )
+    output = io.StringIO()
+    try:
+        with redirect_stdout(output):
+            no_pass_check(args)
+    except Exception as exc:
+        return RunResult(feature=request.feature, ok=False, errors=[str(exc)],
+                         data={"output": output.getvalue()})
+    return RunResult(feature=request.feature, ok=True,
+                     data={"output": output.getvalue()})
+
+
+def no_pass_request_execute(args):
+    try:
+        request = _request_from_args(args)
+    except Exception as exc:
+        print(f"error: {exc}")
+        return 1
+    result = run_feature(request)
+    if result.data and result.data.get("output"):
+        print(result.data["output"], end="")
+    for error in result.errors:
+        print(f"error: {error}")
+    return 0 if result.ok else 1

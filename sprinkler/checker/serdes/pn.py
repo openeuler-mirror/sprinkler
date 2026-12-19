@@ -31,13 +31,16 @@ import re
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 from sprinkler.auto.bandwidth.common.route_conf import RouteConf
 from sprinkler.base.log import RunLog
 from sprinkler.base.ranges import parse_range
+from sprinkler.cli_adapter import request_from_args
 from sprinkler.checker.serdes.tool import DEFAULT_NPU_PATH, ensure_tools
 from sprinkler.config.host_device_pairs import get_host_and_device_pairs
 from sprinkler.connect.npu_access import npu_os_command
+from sprinkler.execution import RunResult, register_feature, run_feature
 from sprinkler.utils.utils import positive_int_or_default
 
 CHECK_ID = "serdes_pn"
@@ -320,14 +323,15 @@ def render_matrix(rows, ranks, ports, directions, udie, mode):
     return lines
 
 
-def pn_check_execute(args, npu_items=None, execute=None, manage_tools=None):
+def pn_check_execute(args, npu_items=None, execute=None, manage_tools=None, run_log=None):
     """``-pn-check`` entry point. Returns 0 when every query succeeded.
 
     ``npu_items`` / ``execute`` / ``manage_tools`` are injection seams for
     tests; a normal CLI run resolves targets and manages the tool itself.
     """
-    run_log = RunLog(args, default_check_id=CHECK_ID)
-    run_log.info(f"log_dir={run_log.path or 'disabled'}")
+    if run_log is None:
+        run_log = RunLog(args, default_check_id=CHECK_ID)
+        run_log.info(f"log_dir={run_log.path or 'disabled'}")
 
     try:
         runner = PnCheckRunner(args, run_log=run_log, execute=execute)
@@ -387,3 +391,47 @@ def pn_check_execute(args, npu_items=None, execute=None, manage_tools=None):
     run_log.auto_details(CHECK_ID, passed, len(rows))
     run_log.finish_log_dir()
     return 0 if rows and passed == len(rows) else 1
+
+
+def _request_from_args(args):
+    return request_from_args(args, "pn_check", options={
+        "rank": getattr(args, "rank", ""),
+        "udie": getattr(args, "udie", 0),
+        "port_mode": getattr(args, "port_mode", "x2"),
+        "pn_ports": getattr(args, "pn_ports", "all"),
+    })
+
+
+@register_feature(
+    "pn_check", target_type="cpu_os", supports_local=True,
+    option_names=("rank", "udie", "port_mode", "pn_ports"),
+    connection_type="local_os")
+def _run_request(request, run_log=None):
+    if any(not target.is_local for target in request.targets):
+        return RunResult(feature=request.feature, ok=False,
+                         errors=["pn_check currently supports local targets only"])
+    args = SimpleNamespace(
+        rank=request.options.get("rank", ""),
+        udie=request.options.get("udie", 0),
+        port_mode=request.options.get("port_mode", "x2"),
+        pn_ports=request.options.get("pn_ports", "all"),
+        parallel=request.parallel,
+    )
+    rc = pn_check_execute(args, run_log=run_log)
+    return RunResult(
+        feature=request.feature, ok=rc == 0, data={"rc": rc},
+        errors=[] if rc == 0 else [f"pn_check exited with {rc}"],
+    )
+
+
+def pn_check_request_execute(args):
+    run_log = RunLog(args, default_check_id=CHECK_ID)
+    run_log.info(f"log_dir={run_log.path or 'disabled'}")
+    try:
+        request = _request_from_args(args)
+        result = run_feature(request, run_log=run_log)
+    except Exception as exc:
+        return run_log.fail_error(CHECK_ID, exc)
+    if not result.data and result.errors:
+        return run_log.fail_error(CHECK_ID, RuntimeError("; ".join(result.errors)))
+    return int(result.data.get("rc", 0 if result.ok else 1))

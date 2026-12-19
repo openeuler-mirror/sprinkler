@@ -18,6 +18,7 @@ from sprinkler.auto.bandwidth.topology.inventory import (
 )
 from sprinkler.auto.bandwidth.topology.rootinfo import RootInfoTopology
 from sprinkler.connect.targets import ConnectionTarget
+from sprinkler.execution import RunResult
 
 
 def eid(seed):
@@ -134,27 +135,23 @@ class RemotePingCheckTest(unittest.TestCase):
         self.assertTrue(any(command.startswith("ping6 ") for command in commands))
         self.assertTrue(any("ssh -tt" in command and "root@" in command for command in commands))
 
-    def test_cli_omitted_mode_is_passed_as_none(self):
+    def test_cli_omitted_mode_is_not_sent_to_request(self):
         args = get_args_parser().parse_args(["-ping-check", "-ip", "192.0.2.1", "-rank", "4"])
-        outcome = {
-            "ranks": [4],
-            "modes": ["h2d", "d2h"],
-            "pairs": [],
-            "targets": [self.target],
-            "results": [{
+        outcome = RunResult(
+            feature="ping_check", ok=True,
+            targets=[{
                 "ok": True, "target": "intra_h2d:CPU->NPU4", "host": "192.0.2.1",
                 "cmd": "ping6 x", "loss_percent": 0,
             }],
-        }
+        )
         with TemporaryDirectory() as log_root, \
-                patch("sprinkler.auto.bandwidth.planning.remote_ping_check.run_remote_ping_check",
-                      return_value=outcome) as remote, \
-                patch("sprinkler.utils.utils.argv_has_flag", return_value=False), \
+                patch("sprinkler.auto.bandwidth.planning.ping_check.run_feature",
+                      return_value=outcome) as run, \
                 redirect_stdout(StringIO()):
             args.log_root = log_root
             rc = ping_check_execute(args)
         self.assertEqual(0, rc)
-        self.assertIsNone(remote.call_args.kwargs["mode"])
+        self.assertNotIn("mode", run.call_args.args[0].options)
 
 
 class FakeSSH:

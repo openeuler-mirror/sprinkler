@@ -10,9 +10,12 @@ from threading import Lock
 from sprinkler.auto.bandwidth.common import command_result, is_xboard_pair, has_link_distinction, link_suffix, compact_target_text, pair_target, pair_context, display_reason, role_eid, role_execute_eid, execution_host, missing_xboard_fields, grouped, XBOARD_PING_REQUIRED_FIELDS
 from sprinkler.base.log import RunLog
 from sprinkler.base.results import CommandResultView
+from sprinkler.cli_adapter import option_passed, request_from_args
 from sprinkler.connect.connection_runner import create_runner
 from sprinkler.connect.npu_access import is_local_cpu_host, npu_os_command
 from sprinkler.connect.targets import ConnectionTarget
+from sprinkler.execution import run_feature
+from sprinkler.auto.bandwidth.planning.eid_pairs import PAIR_REQUEST_OPTIONS
 
 CHECK_ID = "ping_check"
 PING_PROCESS_TIMEOUT = 10
@@ -60,10 +63,11 @@ class PingCheckResultView:
         return self.command_view.output_blocks(item, ok, show_output)
 
 class PingCheckRunner:
-    def __init__(self, args=None, run_log=None, targets=None):
+    def __init__(self, args=None, run_log=None, targets=None, ssh_runner=None):
         self.args = args
         self.run_log = run_log
-        self.ssh_runner = create_runner(args=args, run_log=None, connection_type="ssh_os")
+        self.ssh_runner = ssh_runner if ssh_runner is not None else create_runner(
+            args=args, run_log=None, connection_type="ssh_os")
         self.targets_by_host = {
             str(target.host or "").strip(): target for target in targets or []
             if str(target.host or "").strip()
@@ -312,24 +316,30 @@ def log_ping_start(run_log, pairs):
         run_log.info(f"target={key[0]} host={key[1]}")
 
 
+def _request_from_args(args):
+    options = {name: getattr(args, name) for name in PAIR_REQUEST_OPTIONS
+               if hasattr(args, name)}
+    if not option_passed("-mode"):
+        options.pop("mode", None)
+    return request_from_args(args, "ping_check", options=options)
+
+
 def ping_check_execute(args):
     run_log = RunLog(args, default_check_id=CHECK_ID)
     run_log.info(f"log_dir={run_log.path}")
-    from sprinkler.auto.bandwidth.planning.remote_ping_check import run_remote_ping_check
-    from sprinkler.utils.utils import argv_has_flag
-
-    mode = args.mode if argv_has_flag("-mode") else None
-    result_view = PingCheckResultView(run_log.formatter)
-
-    def on_result(result):
-        run_log._log_result(result, result_view)
 
     try:
-        outcome = run_remote_ping_check(args, run_log=run_log, on_result=on_result, mode=mode)
+        request = _request_from_args(args)
+        outcome = run_feature(request, run_log=run_log)
     except Exception as exc:
         return run_log.fail_error(CHECK_ID, exc)
 
-    results = outcome["results"]
+    results = outcome.targets
+    if not results and outcome.errors:
+        return run_log.fail_error(CHECK_ID, RuntimeError("; ".join(outcome.errors)))
+    result_view = PingCheckResultView(run_log.formatter)
+    for result in results:
+        run_log._log_result(result, result_view)
     run_log.write_results(results)
     passed = sum(1 for result in results if run_log.formatter.result_ok(result))
     total = len(results)

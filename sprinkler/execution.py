@@ -105,6 +105,15 @@ _FEATURE_MODULES = {
     "sfu_bmc_smn_connect": "sprinkler.connect.smn",
     "check_version": "sprinkler.auto.runtime.check.check_version",
     "ssh_check": "sprinkler.auto.runtime.general.ssh_check",
+    "ping_check": "sprinkler.auto.bandwidth.planning.remote_ping_check",
+    "npu_ip": "sprinkler.auto.bandwidth.planning.eid_pairs",
+    "pairs": "sprinkler.auto.bandwidth.planning.eid_pairs",
+    "execute_npu": "sprinkler.network.execute_npu",
+    "pn_check": "sprinkler.checker.serdes.pn",
+    "cluster_nopass": "sprinkler.auto.base.cluster_nopass",
+    "no_pass": "sprinkler.auto.base.no_pass",
+    "urma_bandwidth": "sprinkler.auto.bandwidth.core.runner",
+    "urma_cmd": "sprinkler.auto.bandwidth.core.command_preview",
 }
 
 

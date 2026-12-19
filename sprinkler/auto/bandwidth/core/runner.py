@@ -110,12 +110,18 @@ def run_urma_bandwidth(args, run_log):
         if getattr(args, "bandwidth_modes", [None])[0] == UBOE_XBOARD_MODE:
             return run_uboe_xboard_bandwidth(args, run_log)
         return run_uboe_bandwidth(args, run_log)
+    has_machine_type = getattr(args, "machine_type", None) is not None
+    if has_machine_type:
+        from sprinkler.auto.bandwidth.urma.physical_port import validate_phy_port_args
+        validate_phy_port_args(args)
+        return run_physical_port_bandwidth(args, run_log)
     has_intra_pair = bool(getattr(args, "pair_spec", ""))
     has_xboard_pair = bool(getattr(args, "xboard_pair_spec", ""))
     if has_intra_pair and has_xboard_pair:
         return run_mixed_bandwidth(args, run_log)
     mode_values = getattr(args, "bandwidth_modes", [None])
-    if mode_values[0] in XBOARD_MODES or (mode_values == ["d2d"] and has_xboard_pair):
+    if (mode_values[0] in XBOARD_MODES
+            or (mode_values == ["d2d"] and has_xboard_pair)):
         return run_local_xboard_bandwidth(args, run_log)
     ping_args = SimpleNamespace(**{**vars(args), "mode": "h2d"})
     ping_args.rank = ping_rank_spec(args)
@@ -241,6 +247,77 @@ def run_local_xboard_bandwidth(args, run_log):
     traffic_results = UrmaTrafficRunner(args=phase_args, run_log=run_log).run(traffic_pairs) if traffic_pairs else []
     results += tag_results(traffic_results, bandwidth_phase=mode, ping=True)
     return results
+
+def run_physical_port_bandwidth(args, run_log):
+    """Per-physical-port bandwidth testing entry point.
+
+    Builds base pairs directly from ``/proc/asdrv_ub/pair_info`` (no rootinfo),
+    then expands them into N per-port pairs via
+    :func:`physical_port.resolve_physical_port_pairs`.  The expanded pairs
+    carry per-port EIDs that the shared :class:`UrmaShowResolver` can resolve
+    from its already-cached ``urma_admin show`` output.
+    """
+    from sprinkler.auto.bandwidth.urma.physical_port import (
+        resolve_physical_port_pairs, auto_discover_pairs,
+        macros_to_port_specs, phy_port_bw_threshold, partition_non_conflicting)
+    from sprinkler.auto.bandwidth.urma.executor import UrmaCommandExecutor
+    from sprinkler.auto.bandwidth.urma.show_resolver import UrmaShowResolver
+
+    mode = getattr(args, "bandwidth_modes", ["xd2d"])[0]
+    phase_args = SimpleNamespace(**{**vars(args), "mode": mode})
+
+    pair_spec = str(getattr(args, "pair_spec", "") or "").strip()
+    if pair_spec:
+        _, ranks, base_pairs = plan_eid_pairs(phase_args, run_log)
+        base_pairs, skipped = partition_executable_pairs(base_pairs)
+    else:
+        base_pairs = auto_discover_pairs()
+        ranks = sorted({p.get("client_rank") for p in base_pairs}
+                       | {p.get("server_rank") for p in base_pairs})
+        skipped = 0
+
+    udie = int(getattr(args, "udie", 0) or 0)
+    macros_text = str(getattr(args, "macros", "") or "").strip()
+    machine_type = getattr(args, "machine_type", None)
+    all_specs = macros_to_port_specs(udie, macros_text, machine_type)
+    batches = partition_non_conflicting(base_pairs)
+
+    run_log.info(f"phy_port phase={mode} base_pairs={len(base_pairs)} "
+                 f"ranks={ranks} skipped={skipped} auto_pair={not bool(pair_spec)} "
+                 f"specs={len(all_specs)} batches={len(batches)} "
+                 f"total_rounds={len(all_specs) * len(batches)}")
+
+    if not base_pairs:
+        run_log.info("phy_port: no executable base pairs")
+        return []
+
+    executor = UrmaCommandExecutor(args=phase_args)
+    resolver = UrmaShowResolver(executor)
+    threshold = phy_port_bw_threshold(args)
+    run_log.info(f"phy_port bw_threshold={f'{threshold:.0f}' if threshold else 'none'}")
+    runner = UrmaTrafficRunner(args=phase_args, run_log=run_log, show_resolver=resolver,
+                               bw_threshold=threshold)
+
+    total_rounds = len(all_specs) * len(batches)
+    round_num = 0
+    all_results = []
+    for spec_idx, spec in enumerate(all_specs):
+        for batch_idx, batch in enumerate(batches):
+            round_num += 1
+            round_pairs = resolve_physical_port_pairs(
+                batch, resolver, args, target_specs=[spec])
+            batch_ranks = sorted({p.get("client_rank") for p in batch}
+                                 | {p.get("server_rank") for p in batch})
+            run_log.info(f"######## phy_port round={round_num}/{total_rounds} "
+                         f"macro={spec[2]} port=0x{spec[1]:04x} (d{spec[0]}) "
+                         f"batch={batch_idx + 1}/{len(batches)} "
+                         f"ranks={batch_ranks} pairs={len(round_pairs)} ########")
+            round_results = runner.run(round_pairs) if round_pairs else []
+            all_results.extend(round_results)
+
+    tag_results(all_results, bandwidth_phase=mode, pair_source="physical_port")
+    return all_results
+
 
 def check_cpu_hugepages(run_log):
     if hugepages_configured():

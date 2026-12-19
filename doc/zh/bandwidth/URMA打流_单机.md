@@ -111,7 +111,34 @@ sprinkler -urma-bandwidth -mode uboe -rank 0-7 -bond-ip 0=10.10.25.2,1=10.10.32.
 sprinkler -uboe-env-check -rank 0-7
 ```
 
-### 8. 预检与命令预览
+### 8. 物理端口打流
+
+按 NPU 的物理出框口逐端口测试带宽，而非使用 PG（Port Group）聚合端口。每个物理端口（macro）独立一条流，并发执行。需要 `-machine-type` 和 `-macros`；`-pair` 可选——省略时自动发现所有 NPU 并两两顺序配对（奇数张卡忽略最后一张）。
+
+```bash
+# A5 机型：测 NPU1 与 NPU2 之间全部出框口（macro 1-8）
+sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -macros 1-8 -machine-type a5_server
+
+# A5：只测 macro 1-4
+sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -macros 1-4 -machine-type a5_server
+
+# A5：测 die 1 上的 macro 4
+sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -udie 1 -macros 4 -machine-type a5_server
+
+# A6 机型：测全部出框口（macro 0-7）
+sprinkler -urma-bandwidth -mode d2d -pair 1-2 -macros 0-7 -machine-type a6_server
+
+# 省略 -pair：自动发现全量 NPU，顺序配对（0-1, 2-3, 4-5, 6-7）
+sprinkler -urma-bandwidth -mode xd2d -macros 1-8 -machine-type a5_server
+
+# 命令预览（不执行）
+sprinkler -urma-cmd -mode xd2d -pair 1-2 -macros 1-8 -machine-type a5_server
+sprinkler -urma-cmd -mode xd2d -macros 1-8 -machine-type a5_server  # 自动配对预览
+```
+
+`-macros` 支持范围（`1-8`）和枚举（`1,3,5`）。转换公式：`eid_3rd = udie × 0x40 + macro × stride`（A5 stride=1，A6 stride=2）。
+
+### 9. 预检与命令预览
 
 ```bash
 # 打印当前参数会规划出的 EID 对，不执行打流
@@ -148,6 +175,7 @@ rootinfo 和 host/device EID；`d2h` / `d2d` 再由该 CPU OS SSH 到 NPU OS
 | `-same-plane` | 关 | 同平面位置配对（按 rootinfo 分组的相同 local_id） |
 | `-xboard-pair` | 空 | 显式跨板 client-server rank 对，如 `0-1,2-3` |
 | `-single` | 关 | 去掉默认的 `-B`，改为单向打流 |
+| `-machine-type` | 空 | 机型：`a5_server`（xd2d）、`a6_server`（d2d）；启用物理端口打流，需配合 `-macros` |
 
 ### urma_perftest 参数
 

@@ -115,6 +115,24 @@ class ArgumentGroups:
         group.add_argument("-conda-env", "-conda_env", dest="conda_env", type=str, default=None,
                            help="conda environment name or path for -set-device; the check re-runs "
                                 "inside that environment (torch/torch_npu installed there)")
+        group.add_argument("--flops", "-flops", dest="flops", action="store_true",
+                           help="Run DMI compute check on every local NPU via "
+                                "ascend-dmi -f -t <type> -d <cardID> -q")
+        group.add_argument("-dmi-type", "-type", dest="dmi_type", type=str,
+                           metavar="TYPE", default="mxfp4",
+                           help="compute type passed to 'ascend-dmi -t' for --flops; one of: "
+                                "hif4, hif8, hf32, mxfp4, fp8, bf16, int8, mxfp8, fp16, fp32 "
+                                "(default: mxfp4)")
+        group.add_argument("-driver-path", "-driver_path", dest="driver_path", type=str,
+                           metavar="FILE",
+                           default="/usr/local/Ascend/driver/bin/setenv.bash",
+                           help="driver setenv.bash used by -flops (default: "
+                                "/usr/local/Ascend/driver/bin/setenv.bash)")
+        group.add_argument("-dmi-path", "-dmi_path", dest="dmi_path", type=str,
+                           metavar="FILE",
+                           default="/usr/local/Ascend/toolbox/set_env.sh",
+                           help="toolbox set_env.sh providing ascend-dmi for -flops "
+                                "(default: /usr/local/Ascend/toolbox/set_env.sh)")
 
     @staticmethod
     def add_device_ops(parser):
@@ -178,7 +196,11 @@ class ArgumentGroups:
                                 "-urma-mode, *_bw uses \"-s 67108864 --tp_aware --hugepage_size 2MB "
                                 "--dscp 33 -y\", "
                                 "*_lat uses \"-n 10 -s 8 -I 128 --tp_aware --priority 0\"")
-                                
+        group.add_argument("-machine-type", "-machine_type", dest="machine_type",
+                           choices=["a5_server", "a6_server"], default=None,
+                           help="machine type for per-physical-port bandwidth; "
+                                "requires -macros (a5_server: 1-8, a6_server: 0-7); "
+                                "-pair optional (omit to auto-pair all NPUs sequentially)")
 
     @staticmethod
     def add_cluster(parser):
@@ -261,7 +283,7 @@ class ArgumentGroups:
                            help='check L2 front switch (use with -ip)')
         group.add_argument('-check-item', dest='check_item', type=str, default=None,
                            help='Select the items to be checked, supported: credit/port/link/config/card/disk/all '
-                                '(L1/L2: port/credit/lane/all)')
+                                '(L1/L2: port/credit/lane/snr/all)')
         group.add_argument('-parallel', dest='parallel', type=int, default=8,
                            help='Parallel workers for runtime check')
 
@@ -363,9 +385,12 @@ class ArgumentGroups:
         group.add_argument("-macros", dest="macros", type=str, default="0-7",
                            help="NPU serdes macros to drive, e.g. 0-7 or 0,2,4 "
                                 "(default: 0-7, valid: 0-16)")
-        group.add_argument("-target", dest="target", type=float, default=1e-9,
-                           help="BER target, e.g. 5E-7 or 1e-6; lanes whose max BER "
-                                "exceeds it are marked FAIL (default: 1e-9)")
+        group.add_argument("-target", dest="target", type=float, default=None,
+                           help="for -prbs: BER target (default: 1e-9), lanes whose "
+                                "max BER exceeds it are marked FAIL; for 5808 -check-item snr: "
+                                "SNR minimum (default: 380000); for --flops: explicit TFLOPS "
+                                "warning threshold (e.g. 3000), rows whose TFLOPS is below it "
+                                "are marked WARN")
         group.add_argument("-rounds", dest="rounds", type=int, default=5,
                            help="retained sampling rounds per port; one extra warm-up round "
                                 "is acquired and discarded (default: 5)")

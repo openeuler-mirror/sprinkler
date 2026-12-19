@@ -2,16 +2,15 @@
 Kill all processes that are occupying the NPU.
 """
 
-from concurrent.futures import ThreadPoolExecutor
 import re
 from collections import defaultdict
-from dataclasses import replace
 from typing import Dict, List
 
 from sprinkler.base.log import RunLog
 from sprinkler.cli_adapter import request_from_args
 from sprinkler.execution import (
     RunResult,
+    execute_command_jobs,
     execute_commands,
     register_feature,
     run_feature,
@@ -114,20 +113,17 @@ def _run_request(request, run_log=None):
 
     kill_outcomes = {}
     if kill_tasks:
-        def kill_one(task):
-            index, target, unique, _item = task
-            kill_request = replace(request, targets=(target,), parallel=1)
-            commands = [f"kill -9 {process['pid']}" for process in unique]
-            try:
-                return index, execute_commands(
-                    kill_request, commands, run_log=run_log) or [], None
-            except Exception as exc:
-                return index, [], exc
-
-        with ThreadPoolExecutor(
-                max_workers=min(request.parallel, len(kill_tasks))) as pool:
-            for index, kill_results, error in pool.map(kill_one, kill_tasks):
-                kill_outcomes[index] = (kill_results, error)
+        jobs = [
+            (target, [f"kill -9 {process['pid']}" for process in unique])
+            for _index, target, unique, _item in kill_tasks
+        ]
+        try:
+            batches = execute_command_jobs(request, jobs, run_log=run_log)
+            for (index, _target, _unique, _item), kill_results in zip(kill_tasks, batches):
+                kill_outcomes[index] = (kill_results, None)
+        except Exception as exc:
+            for index, _target, _unique, _item in kill_tasks:
+                kill_outcomes[index] = ([], exc)
 
     all_results = list(query_results)
     rows = []

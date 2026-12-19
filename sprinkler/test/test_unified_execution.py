@@ -15,6 +15,7 @@ from sprinkler.connect.targets import (
 from sprinkler.execution import (
     RunRequest,
     create_request_runner,
+    execute_command_jobs,
     execute_commands,
     list_features,
     run_feature,
@@ -131,6 +132,39 @@ class LocalExecutionTest(unittest.TestCase):
             results = execute_commands(request, ["check"])
         self.assertEqual(state["peak"], 3)
         self.assertEqual(len(results), 3)
+
+    def test_command_jobs_dispatch_per_target_commands(self):
+        targets = tuple(local_target("cpu_os") for _ in range(2))
+        request = RunRequest(feature="x", targets=targets, parallel=2)
+        batches = execute_command_jobs(request, [
+            (targets[0], ["printf first"]),
+            (targets[1], ["printf second"]),
+        ])
+        self.assertEqual(len(batches), 2)
+        self.assertEqual(batches[0][0]["stdout"], "first")
+        self.assertEqual(batches[1][0]["stdout"], "second")
+
+    def test_command_jobs_run_concurrently(self):
+        state = {"active": 0, "peak": 0}
+        lock = threading.Lock()
+
+        def fake_run(self, target, cmd):
+            with lock:
+                state["active"] += 1
+                state["peak"] = max(state["peak"], state["active"])
+            time.sleep(0.2)
+            with lock:
+                state["active"] -= 1
+            return self.result_processor.make(
+                target, cmd, True, 0, "", "ok", "", 0.0, self.backend_name())
+
+        targets = tuple(local_target("cpu_os") for _ in range(3))
+        request = RunRequest(feature="x", targets=targets, parallel=3)
+        jobs = [(target, ["check"]) for target in targets]
+        with patch.object(LocalOSConnector, "_run_local_command", fake_run):
+            batches = execute_command_jobs(request, jobs)
+        self.assertEqual(state["peak"], 3)
+        self.assertEqual(len(batches), 3)
 
     def test_mixed_local_and_remote_targets_are_rejected(self):
         request = RunRequest(

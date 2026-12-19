@@ -1,6 +1,5 @@
 import io
 import os
-import threading
 import unittest
 from unittest.mock import patch
 
@@ -48,10 +47,10 @@ class ConfigHugepageTest(unittest.TestCase):
         mem_before = "MemTotal: 1000 kB\nHugePages_Total: 0\n"
         mem_after = "MemTotal: 1000 kB\nHugePages_Total: 1024\n"
         with patch("sprinkler.auto.health.config_hugepage.execute_commands",
-                   side_effect=[
-                       [_result("0\n")],
-                       [_result(mem_before), _result(), _result("1024\n"), _result(mem_after)],
-                   ]) as run:
+                   return_value=[_result("0\n")]), \
+             patch("sprinkler.auto.health.config_hugepage.execute_command_jobs",
+                   return_value=[[_result(mem_before), _result(), _result("1024\n"),
+                                  _result(mem_after)]]) as jobs_run:
             result = run_feature(_request())
         self.assertTrue(result.ok)
         row = result.data["rows"][0]
@@ -59,25 +58,24 @@ class ConfigHugepageTest(unittest.TestCase):
         self.assertFalse(row["skipped"])
         self.assertIn("验证通过", " ".join(m["text"] for m in row["messages"]))
         self.assertIn("HugePages_Total: 1024", " ".join(row["meminfo_after_lines"]))
-        commands = run.call_args_list[1].args[1]
+        commands = jobs_run.call_args.args[1][0][1]
         self.assertEqual(len(commands), 4)
         self.assertIn("sudo -n", commands[1])
         self.assertIn("1024", commands[1])
 
     def test_failed_write_is_structured(self):
         with patch("sprinkler.auto.health.config_hugepage.execute_commands",
-                   side_effect=[
-                       [_result("0\n")],
-                       [_result("MemTotal: 1\n"), _result("", ok=False, rc=1,
-                                                          stderr="permission denied"),
-                        _result("0\n"), _result("MemTotal: 1\n")],
-                   ]):
+                   return_value=[_result("0\n")]), \
+             patch("sprinkler.auto.health.config_hugepage.execute_command_jobs",
+                   return_value=[[_result("MemTotal: 1\n"),
+                                  _result("", ok=False, rc=1, stderr="permission denied"),
+                                  _result("0\n"), _result("MemTotal: 1\n")]]):
             result = run_feature(_request())
         self.assertFalse(result.ok)
         self.assertIn("permission denied", " ".join(result.errors))
         self.assertFalse(result.data["rows"][0]["ok"])
 
-    def test_remote_write_phase_runs_targets_concurrently(self):
+    def test_remote_write_phase_uses_shared_command_jobs(self):
         targets = (
             ConnectionTarget(name="node-a", host="10.0.0.1", meta={"kind": "cpu_os"}),
             ConnectionTarget(name="node-b", host="10.0.0.2", meta={"kind": "cpu_os"}),
@@ -85,21 +83,19 @@ class ConfigHugepageTest(unittest.TestCase):
         request = RunRequest(
             feature="config_hugepage", targets=targets, parallel=2,
             options={"hugepages_count": 1024})
-        barrier = threading.Barrier(2)
         mem_before = "MemTotal: 1000 kB\nHugePages_Total: 0\n"
         mem_after = "MemTotal: 1000 kB\nHugePages_Total: 1024\n"
-
-        def fake_execute(req, commands, run_log=None):
-            if len(req.targets) == 2:
-                return [_result("0\n"), _result("0\n")]
-            barrier.wait(timeout=2)
-            return [_result(mem_before), _result(), _result("1024\n"), _result(mem_after)]
-
+        write_batch = [_result(mem_before), _result(), _result("1024\n"), _result(mem_after)]
         with patch("sprinkler.auto.health.config_hugepage.execute_commands",
-                   side_effect=fake_execute):
+                   return_value=[_result("0\n"), _result("0\n")]), \
+             patch("sprinkler.auto.health.config_hugepage.execute_command_jobs",
+                   return_value=[write_batch, write_batch]) as jobs_run:
             result = run_feature(request)
         self.assertTrue(result.ok)
         self.assertEqual(len(result.data["rows"]), 2)
+        jobs = jobs_run.call_args.args[1]
+        self.assertEqual([target.host for target, _commands in jobs],
+                         ["10.0.0.1", "10.0.0.2"])
 
     def test_ensure_hugepages_uses_local_request(self):
         with patch("sprinkler.auto.health.config_hugepage.execute_commands",
@@ -113,8 +109,9 @@ class ConfigHugepageTest(unittest.TestCase):
         with patch.dict(os.environ, {"HUGEPAGES_COUNT": "1024",
                                      "SPRINKLER_STDOUT_LOG_ONLY": "1"}, clear=True), \
              patch("sprinkler.auto.health.config_hugepage.execute_commands",
-                   side_effect=[[_result("0\n")],
-                                [_result(mem), _result(), _result("1024\n"), _result(mem)]]), \
+                   return_value=[_result("0\n")]), \
+             patch("sprinkler.auto.health.config_hugepage.execute_command_jobs",
+                   return_value=[[_result(mem), _result(), _result("1024\n"), _result(mem)]]), \
              patch("sys.stdout", new_callable=io.StringIO) as output:
             self.assertEqual(config_hugepage_check(args), 0)
         self.assertIn("大页内存配置成功: 1024 页", output.getvalue())

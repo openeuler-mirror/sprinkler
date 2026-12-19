@@ -3,7 +3,6 @@
 功能: 检测 firewalld/iptables 状态，如果检测到未关闭则提示用户选择是否关闭
 """
 
-from concurrent.futures import ThreadPoolExecutor
 import sys
 from dataclasses import replace
 
@@ -11,6 +10,7 @@ from sprinkler.base.log import RunLog
 from sprinkler.cli_adapter import request_from_args
 from sprinkler.execution import (
     RunResult,
+    execute_command_jobs,
     execute_commands,
     register_feature,
     run_feature,
@@ -104,32 +104,37 @@ def _run_request(request, run_log=None):
     stop_outcomes = {}
     if pending:
         stop_commands = [command for command, _ in STOP_COMMANDS]
-
-        def stop_one(index):
-            target = request.targets[index]
-            sub_request = replace(request, targets=(target,), parallel=1)
-            try:
-                stop_results = execute_commands(
-                    sub_request, stop_commands, run_log=run_log) or []
-            except Exception as exc:
-                return index, {"error": str(exc)}
-            if len(stop_results) != len(STOP_COMMANDS):
-                return index, {"count_error": True}
-            try:
-                after_results = execute_commands(
-                    sub_request, check_commands, run_log=run_log) or []
-                after_error = ""
-            except Exception as exc:
-                after_results = []
-                after_error = str(exc)
-            return index, {"stop_results": stop_results,
-                           "after_results": after_results,
-                           "after_error": after_error}
-
-        with ThreadPoolExecutor(
-                max_workers=min(request.parallel, len(pending))) as pool:
-            for index, outcome in pool.map(stop_one, pending):
-                stop_outcomes[index] = outcome
+        stop_jobs = [(request.targets[index], stop_commands) for index in pending]
+        try:
+            stop_batches = execute_command_jobs(request, stop_jobs, run_log=run_log)
+        except Exception as exc:
+            for index in pending:
+                stop_outcomes[index] = {"error": str(exc)}
+        else:
+            for index, stop_results in zip(pending, stop_batches):
+                if len(stop_results) != len(STOP_COMMANDS):
+                    stop_outcomes[index] = {"count_error": True}
+                else:
+                    stop_outcomes[index] = {"stop_results": stop_results}
+            after_pending = [
+                index for index in pending
+                if "stop_results" in stop_outcomes[index]
+            ]
+            if after_pending:
+                after_jobs = [
+                    (request.targets[index], check_commands) for index in after_pending
+                ]
+                try:
+                    after_batches = execute_command_jobs(
+                        request, after_jobs, run_log=run_log)
+                except Exception as exc:
+                    for index in after_pending:
+                        stop_outcomes[index]["after_results"] = []
+                        stop_outcomes[index]["after_error"] = str(exc)
+                else:
+                    for index, after_results in zip(after_pending, after_batches):
+                        stop_outcomes[index]["after_results"] = after_results
+                        stop_outcomes[index]["after_error"] = ""
 
     all_results = list(check_results)
     rows = []

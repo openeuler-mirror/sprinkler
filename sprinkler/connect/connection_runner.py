@@ -56,29 +56,44 @@ class ConnectionRunner:
         if not target_list:
             raise ValueError("targets cannot be empty")
 
-        max_workers = self._resolve_parallel(len(target_list))
+        batches = self._run_jobs(
+            [(target, command_list) for target in target_list],
+            on_result=on_result, deferred_provider=deferred_provider)
+        return [result for batch in batches for result in batch]
+
+    def run_jobs(self, jobs, on_result=None, deferred_provider=None):
+        """Run one command list per target; return one result batch per job."""
+        normalized = []
+        for target, commands in jobs:
+            normalized.append((ConnectionTarget.from_value(target),
+                               self._normalize_commands(commands)))
+        if not normalized:
+            raise ValueError("jobs cannot be empty")
+        return self._run_jobs(normalized, on_result=on_result,
+                              deferred_provider=deferred_provider)
+
+    def _run_jobs(self, jobs, on_result=None, deferred_provider=None):
+        max_workers = self._resolve_parallel(len(jobs))
         if max_workers > 1:
             with ThreadPoolExecutor(max_workers=max_workers) as pool:
                 batches = list(pool.map(
-                    lambda t: self.connector.run_target(
-                        t, command_list, on_result=on_result, deferred_provider=deferred_provider
+                    lambda job: self.connector.run_target(
+                        job[0], job[1], on_result=on_result, deferred_provider=deferred_provider
                     ),
-                    target_list,
+                    jobs,
                 ))
         else:
             batches = [
                 self.connector.run_target(
-                    t, command_list, on_result=on_result, deferred_provider=deferred_provider
+                    target, commands, on_result=on_result, deferred_provider=deferred_provider
                 )
-                for t in target_list
+                for target, commands in jobs
             ]
 
-        results = []
-        for target, batch in zip(target_list, batches):
+        for (target, _commands), batch in zip(jobs, batches):
             if self.run_log is not None:
                 self.run_log.write_target_results(BaseConnector.target_label(target), batch)
-            results.extend(batch)
-        return results
+        return batches
 
     def _resolve_parallel(self, target_count: int) -> int:
         if self._parallel is not None:

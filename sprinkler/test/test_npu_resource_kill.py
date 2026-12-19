@@ -1,6 +1,5 @@
 import io
 import os
-import threading
 import unittest
 from unittest.mock import patch
 
@@ -49,16 +48,18 @@ class NpuResourceKillTest(unittest.TestCase):
         request = RunRequest(
             feature="npu_resource_kill", targets=(local_target("cpu_os"),))
         with patch("sprinkler.auto.health.npu_resource_kill.execute_commands",
-                   side_effect=[[_query_result()], [_kill_result(), _kill_result()]]) as run:
+                   return_value=[_query_result()]) as run, \
+             patch("sprinkler.auto.health.npu_resource_kill.execute_command_jobs",
+                   return_value=[[_kill_result(), _kill_result()]]) as jobs_run:
             result = run_feature(request)
         self.assertTrue(result.ok)
         self.assertEqual(result.data["found_count"], 2)
         self.assertEqual(result.data["killed_count"], 2)
         self.assertEqual(result.data["rows"][0]["groups"][0]["count"], 2)
         self.assertEqual(run.call_args_list[0].args[1], ["npu-smi info"])
-        self.assertEqual(run.call_args_list[1].args[1],
+        self.assertEqual(jobs_run.call_args.args[1][0][1],
                          ["kill -9 123", "kill -9 456"])
-        self.assertEqual(run.call_args_list[1].args[0].targets, (local_target("cpu_os"),))
+        self.assertEqual(jobs_run.call_args.args[1][0][0], request.targets[0])
 
     def test_no_processes_does_not_send_kill_commands(self):
         request = RunRequest(
@@ -70,25 +71,23 @@ class NpuResourceKillTest(unittest.TestCase):
         self.assertEqual(result.data["killed_count"], 0)
         self.assertEqual(run.call_count, 1)
 
-    def test_remote_kill_phase_runs_targets_concurrently(self):
+    def test_remote_kill_phase_uses_shared_command_jobs(self):
         targets = (
             ConnectionTarget(name="node-a", host="10.0.0.1", meta={"kind": "cpu_os"}),
             ConnectionTarget(name="node-b", host="10.0.0.2", meta={"kind": "cpu_os"}),
         )
         request = RunRequest(feature="npu_resource_kill", targets=targets, parallel=2)
-        barrier = threading.Barrier(2)
-
-        def fake_execute(req, commands, run_log=None):
-            if len(req.targets) == 2:
-                return [_query_result(), _query_result()]
-            barrier.wait(timeout=2)
-            return [_kill_result(), _kill_result()]
-
         with patch("sprinkler.auto.health.npu_resource_kill.execute_commands",
-                   side_effect=fake_execute):
+                   return_value=[_query_result(), _query_result()]), \
+             patch("sprinkler.auto.health.npu_resource_kill.execute_command_jobs",
+                   return_value=[[_kill_result(), _kill_result()],
+                                 [_kill_result(), _kill_result()]]) as jobs_run:
             result = run_feature(request)
         self.assertTrue(result.ok)
         self.assertEqual(result.data["killed_count"], 4)
+        self.assertEqual(
+            [target.host for target, _commands in jobs_run.call_args.args[1]],
+            ["10.0.0.1", "10.0.0.2"])
 
     def test_query_failure_is_structured(self):
         request = RunRequest(
@@ -103,7 +102,9 @@ class NpuResourceKillTest(unittest.TestCase):
     def test_cli_prints_killed_processes(self):
         args = get_args_parser().parse_args(["-npu-kill"])
         with patch("sprinkler.auto.health.npu_resource_kill.execute_commands",
-                   side_effect=[[_query_result()], [_kill_result(), _kill_result()]]), \
+                   return_value=[_query_result()]), \
+             patch("sprinkler.auto.health.npu_resource_kill.execute_command_jobs",
+                   return_value=[[_kill_result(), _kill_result()]]), \
              patch.dict(os.environ, {"SPRINKLER_STDOUT_LOG_ONLY": "1"}, clear=True), \
              patch("sys.stdout", new_callable=io.StringIO) as output:
             self.assertEqual(npu_resource_kill(args), 0)

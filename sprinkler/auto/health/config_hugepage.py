@@ -3,10 +3,8 @@
 功能: 开启CPU大页内存(HugePages), 不配置寄存器
 """
 
-from concurrent.futures import ThreadPoolExecutor
 import os
 import shlex
-from dataclasses import replace
 from pathlib import Path
 
 from sprinkler.base.log import RunLog
@@ -15,6 +13,7 @@ from sprinkler.connect.targets import local_target
 from sprinkler.execution import (
     RunRequest,
     RunResult,
+    execute_command_jobs,
     execute_commands,
     register_feature,
     run_feature,
@@ -105,18 +104,16 @@ def _run_request(request, run_log=None):
     write_commands = [read_mem_command, write_command, read_nr_command, read_mem_command]
     write_results = {}
     if pending:
-        def write_one(index):
-            sub_request = replace(request, targets=(request.targets[index],), parallel=1)
-            try:
-                return index, execute_commands(
-                    sub_request, write_commands, run_log=run_log) or [], None
-            except Exception as exc:
-                return index, [], exc
-
-        with ThreadPoolExecutor(
-                max_workers=min(request.parallel, len(pending))) as pool:
-            for index, sub_results, error in pool.map(write_one, pending):
-                write_results[index] = (sub_results, error)
+        try:
+            batches = execute_command_jobs(
+                request,
+                [(request.targets[index], write_commands) for index in pending],
+                run_log=run_log)
+            for index, sub_results in zip(pending, batches):
+                write_results[index] = (sub_results, None)
+        except Exception as exc:
+            for index in pending:
+                write_results[index] = ([], exc)
 
     rows = []
     all_results = list(initial)

@@ -1,22 +1,22 @@
-# PTA算子测试（单机） - GPT
+# PTA 算子测试（单机）
 
-> **sprinkler -pta-test -op-type gpt**
+> **<span style="font-size:20px;">sprinkler -pta-test -op-type gpt</span>**
 >
-> **sprinkler -pta-test -op-type gpt -rank 0,2,4,5**（指定NPU设备）
+> **<span style="font-size:20px;">sprinkler -pta-test -op-type gpt -rank 0,2,4,5</span>**（指定 NPU 设备）
 
-**单机模式下运行GPT-3风格模型分布式训练测试**，验证NPU算力、通信与设备状态：
+单机模式下运行 GPT-3 风格模型分布式训练测试，验证 NPU 算力、通信与设备状态。
 
 ## 示例
 
-### 1. 使用全部NPU设备测试
+### 1. 使用全部 NPU 设备测试
 
 ```bash
 sprinkler -pta-test -op-type gpt
 ```
 
-自动检测本机NPU设备数量，使用所有设备运行测试。
+自动检测本机 NPU 设备数量，使用所有设备运行测试。
 
-### 2. 指定NPU设备测试
+### 2. 指定 NPU 设备测试
 
 ```bash
 # 逗号分隔指定设备ID
@@ -43,21 +43,21 @@ sprinkler -pta-test -op-type gpt -nproc-per-node 4
 sprinkler -pta-test -op-type gpt -rank 0,2,4,5 -timeout 120 -master-port 29500
 ```
 
-**参数说明：**
+## 参数说明
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `-op-type gpt` | — | 指定测试类型为GPT |
-| `-rank` | 不指定 | NPU设备ID列表，支持逗号分隔（`0,2,4,5`）和range格式（`0-3`） |
-| `-nproc-per-node` | 0（自动检测） | 每节点进程数，`-rank` 优先级高于此参数 |
-| `-timeout` | 60 | 测试超时时间（秒） |
-| `-master-port` | 20022 | torchrun master端口 |
+| `-op-type gpt` | — | 指定测试类型为 GPT |
+| `-rank` | 不指定 | NPU 设备 ID 列表，支持逗号分隔（`0,2,4,5`）和 range 格式（`0-3`） |
+| `-nproc-per-node` | `0`（自动检测） | 每节点进程数，`-rank` 优先级高于此参数 |
+| `-timeout` | `60` | 测试超时时间（秒） |
+| `-master-port` | `20022` | torchrun master 端口 |
 
-**参数优先级：** `-rank` > `-nproc-per-node` > 自动检测NPU数量
+**参数优先级**：`-rank` > `-nproc-per-node` > 自动检测 NPU 数量。
 
 ## 执行结果样例
 
-```
+```text
 ======================================
 PTA集群测试配置
 ======================================
@@ -88,11 +88,12 @@ GPT测试结果 (按设备ID排序)
 验证通过
 ```
 
-## 测试原理
+## 采集与判定
 
-**模型：** GPT-3风格Transformer解码器（16层，768维，12头），使用随机数据进行前向+反向传播训练。
+**模型**：GPT-3 风格 Transformer 解码器（16 层，768 维，12 头），使用随机数据进行前向 + 反向传播训练。
 
-**torchrun分布式启动：**
+**torchrun 分布式启动**：
+
 ```bash
 python -m torch.distributed.run \
   --master_addr=<本机IP> --master_port=20022 \
@@ -100,7 +101,7 @@ python -m torch.distributed.run \
   test_gpt.py [--rank 0,2,4,5]
 ```
 
-**设备信息采集：** 训练过程中，在总步数的**半程**执行一次 `npu-smi info -t common -i <deviceId>`，采集以下运行时指标：
+**设备信息采集**：训练过程中，在总步数的半程执行一次 `npu-smi info -t common -i <deviceId>`，采集以下运行时指标：
 
 ```bash
 npu-smi info -t common -i <deviceId>
@@ -111,4 +112,4 @@ npu-smi info -t common -i <deviceId>
 #   NPU Real-time Power(W)    → 功率
 ```
 
-**结果输出：** 每个设备上报 `Device: <id>, 总耗时, 传输耗时, 计算耗时, 核心频率, 当前频率, 温度, 功率`，由executor汇总后按设备ID排序，以表格形式展示。
+**结果输出**：每个设备上报 `Device: <id>, 总耗时, 传输耗时, 计算耗时, 核心频率, 当前频率, 温度, 功率`，由 executor 汇总后按设备 ID 排序，以表格形式展示。

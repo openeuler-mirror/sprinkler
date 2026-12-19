@@ -42,22 +42,6 @@ class CheckChipAction(argparse.Action):
         setattr(namespace, self.dest, (check_mode, slot_id, chip_id))
 
 
-class QueryPathAction(argparse.Action):
-    def __init__(self, option_strings, dest, **kwargs):
-        super().__init__(option_strings, dest, nargs="*", **kwargs)
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        if len(values) not in (4,):
-            parser.error(f"{option_string} expects 4 args: <src_device_name> <src_unit_id> <src_port_id> <dest_ip>")
-
-        src_device_name = values[0]
-        src_unit_id = values[1]
-        src_port_id = values[2]
-        dest_ip = values[3]
-
-        setattr(namespace, self.dest, (src_device_name, src_unit_id, src_port_id, dest_ip))
-
-
 # ============================================================
 # Argument Groups
 # ============================================================
@@ -338,12 +322,6 @@ class ArgumentGroups:
         group.add_argument("-bios-timeout", "-bios_timeout", dest="bios_timeout",
                            type=argparse_positive_int, default=20,
                            help="Single Redfish request timeout in seconds (default: 20)")
-
-    @staticmethod
-    def add_path(parser):
-        group = parser.add_argument_group(title='Path Check')
-        group.add_argument('-query-path', '-query_path', action=QueryPathAction, metavar="PATH_ARGS",
-                           help="Query d-u-d path")
 
     @staticmethod
     def add_smn(parser):
@@ -670,7 +648,6 @@ def get_args_parser() -> ArgumentParser:
     ArgumentGroups.add_bmc(parser)
     ArgumentGroups.add_serdes(parser)
     ArgumentGroups.add_bios(parser)
-    ArgumentGroups.add_path(parser)
     ArgumentGroups.add_config(parser)
     ArgumentGroups.add_smn(parser)
     ArgumentGroups.add_prbs(parser)

@@ -42,4 +42,5 @@ def request_from_args(args, feature: str, *, options: Mapping[str, Any] | None =
         parallel=value("parallel", parallel, 8),
         timeout=value("timeout", timeout, 60),
         connect_timeout=value("connect_timeout", connect_timeout, 4),
+        connection_type=spec.connection_type,
     )

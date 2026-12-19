@@ -161,6 +161,16 @@ class FeatureRegistryTest(unittest.TestCase):
             "cluster_eth",
             "config_hugepage",
             "stop_firewall",
+            "cpu_os_connect",
+            "cpu_bmc_connect", "cpu_1213_connect", "npu_bmc_connect",
+            "npu_1213_connect", "sfu_bmc_connect", "sfu_com_connect",
+            "roce_bmc_connect", "roce_com_connect", "smn_os_connect",
+            "smn_bmc_connect", "5808_front_connect",
+            "npu_os_connect",
+            "cpu_1213_smn_connect", "npu_1213_smn_connect", "sfu_com_smn_connect",
+            "cpu_bmc_smn_connect", "npu_bmc_smn_connect", "sfu_bmc_smn_connect",
+            "check_version",
+            "ssh_check",
         }
         self.assertLessEqual(expected, set(execution._FEATURE_MODULES))
 

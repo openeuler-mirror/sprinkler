@@ -1,7 +1,14 @@
 from sprinkler.arguments import get_args
 from sprinkler.base.log import RunLog
-from sprinkler.connect.connection_runner import create_runner
+from sprinkler.cli_adapter import request_from_args
+from sprinkler.connect.connection_runner import create_runner, normalize_commands
 from sprinkler.connect.targets import TargetContext
+from sprinkler.execution import (
+    RunResult,
+    execute_commands,
+    register_feature,
+    run_feature,
+)
 
 CONNECTION_MODES = {
     "cpu_os": {"connection_type": "ssh_os", "target_type": "cpu_os"},
@@ -26,6 +33,48 @@ CONNECTION_MODES = {
     "sfu_bmc_smn": {"connection_type": "smn_1213_bmc"},
 }
 
+# The *_smn serial modes keep their original path for now.
+MIGRATED_CONNECT_MODES = (
+    "cpu_os", "cpu_bmc", "cpu_1213", "npu_bmc", "npu_1213",
+    "sfu_bmc", "sfu_com", "roce_bmc", "roce_com", "smn_os", "smn_bmc",
+    "5808_front", "npu_os",
+)
+
+
+def _run_connect_request(request, run_log=None):
+    try:
+        normalized = normalize_commands(None, request.options.get("commands"))
+    except ValueError as exc:
+        return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
+    try:
+        results = execute_commands(request, normalized, run_log=run_log) or []
+    except Exception as exc:
+        return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
+    errors = [
+        f"{result.get('target') or result.get('host') or 'target'}: "
+        f"{result.get('error_type') or 'command'}"
+        for result in results
+        if not result.get("ok")
+    ]
+    return RunResult(
+        feature=request.feature,
+        ok=bool(results) and all(result.get("ok") for result in results),
+        data={"commands": normalized},
+        targets=list(results),
+        errors=errors,
+    )
+
+
+for _mode in MIGRATED_CONNECT_MODES:
+    _config = CONNECTION_MODES[_mode]
+    register_feature(
+        f"{_mode}_connect",
+        target_type=_config["target_type"],
+        supports_local=_mode in {"cpu_os", "npu_os"},
+        option_names=("commands",),
+        connection_type=_config["connection_type"],
+    )(_run_connect_request)
+
 
 def _run_mode(args, mode):
     config = CONNECTION_MODES[mode]
@@ -36,6 +85,17 @@ def _run_mode(args, mode):
 
     run_log = RunLog(args, default_check_id=mode)
     run_log.info(f"log_dir={run_log.path or 'disabled'}")
+    if mode in MIGRATED_CONNECT_MODES:
+        try:
+            commands = normalize_commands(args)
+            request = request_from_args(
+                args, f"{mode}_connect", options={"commands": commands})
+            result = run_feature(request, run_log=run_log)
+        except Exception as exc:
+            return run_log.fail_error(mode, exc)
+        if not result.targets and result.errors:
+            return run_log.fail_error(mode, RuntimeError("; ".join(result.errors)))
+        return run_log.finish_results(mode, result.targets)
     try:
         target_ctx = TargetContext(args)
         targets = target_ctx.get_targets(config["target_type"])

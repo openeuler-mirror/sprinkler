@@ -1,7 +1,7 @@
 # 本地/远程统一执行与 MCP 接入整改方案
 
 > 状态：第一阶段实施完成（统一请求/结果契约、本地/SSH 底座、CLI/MCP 适配、
-> 9 个功能迁移与测试已落地）；后续批次按第 13 节剩余清单继续。
+> 30 个功能迁移与测试已落地）；后续批次按第 13 节剩余清单继续。
 
 ## 1. 背景与目标
 
@@ -390,6 +390,26 @@ MCP 接入前必须处理以下问题：
 - 迁移 `cluster_eth`：删除本机/远端两套 `ConnectionRunner` 调用，统一通过
   `execute_commands` 读取默认路由网卡；`mpirun_cluster` 继续传入已解析的主机
   列表，不改变它原来的目标选择行为。
+- 迁移通用 CPU OS 命令执行入口 `-cpu-os`（MCP 工具名 `cpu_os_connect`）：
+  本地和远端通过 `RunRequest` 执行 `-cmd`/`-file` 命令；其它连接模式仍沿用旧路径。
+- 将 11 个通用连接模式接入统一链路：`cpu_bmc`、
+  `cpu_1213`、`npu_bmc`、`npu_1213`、`sfu_bmc`、`sfu_com`、`roce_bmc`、
+  `roce_com`、`smn_os`、`smn_bmc`、`5808_front`；`RunRequest` 新增
+  `connection_type`，`FeatureSpec` 记录对应连接器。其中 `cpu_os` 和 `npu_os`
+  保留本地模式，其余模式仅支持远端。
+- 迁移 `npu_os_connect`：复用 NPU OS 本机别名和 `-ip` 跳板两种路径；
+  `get_run_targets()` 对 `npu_os` 返回按 `-rank` 解析的本机目标。
+- 迁移剩余 6 个 `*_smn` 串口连接模式（`cpu_1213_smn`、`npu_1213_smn`、
+  `sfu_com_smn`、`cpu_bmc_smn`、`npu_bmc_smn`、`sfu_bmc_smn`）：`targets` 是
+  PodManager SSH 目标，`options.command` 和 `options.indexes` 描述串口命令和槽位，
+  复用 `SmnRunSession` 执行。至此 `CONNECTION_MODES` 中所有连接模式都经过
+  `RunRequest` 并拥有 MCP 工具。
+- 迁移 `check_version`：把 CPU/NPU/SFU/RoCE 四类 BMC 目标合并到一个
+  `RunRequest`，统一用 `ssh_bmc` 连接器执行版本查询；不再逐类型创建
+  `ConnectionRunner`。
+- 迁移 `ssh_check`：目标解析由 CLI 适配层完成，检查执行通过
+  `RunRequest -> run_feature`；MCP 的目标对象新增可选 `kind` 字段，可按目标选择
+  `cpu_os`/`cpu_bmc`/`npu_bmc` 等连接器。
 - 迁移 `config_hugepage`：删除本地 `Path` 读写的 `HugePageManager`，本地和
   远端都通过 `execute_commands` 读取、写入和验证大页数量；`HUGEPAGES_COUNT`
   进入请求 `options`，`ensure_hugepages()` 也改为构造本地请求。
@@ -406,8 +426,9 @@ MCP 接入前必须处理以下问题：
   `test_mcp_server.py`、`test_check_board_id.py`、`test_flops.py`、
   `test_npu_resource_check.py`、`test_npu_resource_kill.py`，并更新
   `test_device_online.py`、`test_cluster_eth.py`、`test_config_hugepage.py`、
-  `test_stop_firewall.py`、`test_cpu_perf_query.py`。覆盖目标规则、本地执行、
-  超时、并发、远端目标拒绝、请求校验、MCP 参数转换和服务协议。
+  `test_stop_firewall.py`、`test_cpu_os_connect.py`、`test_cpu_perf_query.py`。
+  覆盖目标规则、本地执行、超时、并发、远端目标拒绝、请求校验、MCP 参数转换和
+  服务协议；新增连接模式均验证 connection_type 和目标类型的映射。
 
 ### 尚未完成
 
@@ -417,10 +438,14 @@ MCP 接入前必须处理以下问题：
     `-ping-check`、`-cluster-mpi`、`-mpirun-bw`、`-pta-*`、`-hixl-bandwidth`。
   - PRBS/SerDes：`-prbs`、`-pn-check` 等直接驱动本机 NPU/工具的流程。
   - BMC/交换机/升级：`-bios-inspect`、`-version-query`、`-status-query`、
-    `-upgrade-*`、`-check-version`、`-power-control` 等非 OS 命令或混合协议。
+    `-upgrade-*`、`-power-control`、`-npu-sol*`、`-podmanager-check` 等
+    非 OS 命令或混合协议。
   - 日志和其他 OS 功能：`-collect-logs`、`-fault-match`、`npu_set_device`、
-    `rtc_sync`、`no_pass`/`cluster_nopass`、`-ssh-check` 等。
+    `rtc_sync`、`no_pass`/`cluster_nopass`、`-execute-npu` 等。
+- `-check-version`、`-ssh-check` 和全部 `CONNECTION_MODES`（含 npu_os、SMN）
+  已在本轮迁移清单中完成。
 - PRBS 等功能对 `-ip`/`-user`/`-pwd` 的非目标语义（例如交换机地址）尚未改名。
-- 各功能自己的 `options` 还没有逐项 schema；目前只有 `cpu_perf_query` 试点。
+- MCP 工具定义目前只有 option 名称占位，还没有为各 option 提供完整的类型、枚举
+  和描述 schema。
 - 其余功能的直接 `print()`、`get_args()`、`sys.argv` 读取和交互式输入尚未清理；
   全功能本地/远端等价测试和真实 SSH 端到端验证仍待补。

@@ -19,6 +19,7 @@ class RunRequest:
     parallel: int = 8
     timeout: int = 60
     connect_timeout: int = 4
+    connection_type: str = "ssh_os"
 
     def __post_init__(self):
         feature = str(self.feature or "").strip()
@@ -38,6 +39,8 @@ class RunRequest:
             if value <= 0:
                 raise ValueError(f"{name} must be positive")
             object.__setattr__(self, name, value)
+        object.__setattr__(
+            self, "connection_type", str(self.connection_type or "ssh_os"))
 
 
 @dataclass
@@ -67,6 +70,7 @@ class FeatureSpec:
     target_type: str = ""
     supports_local: bool = True
     option_names: tuple[str, ...] = ()
+    connection_type: str = "ssh_os"
 
 
 _FEATURES: dict[str, FeatureSpec] = {}
@@ -80,15 +84,36 @@ _FEATURE_MODULES = {
     "cluster_eth": "sprinkler.auto.base.cluster_eth",
     "config_hugepage": "sprinkler.auto.health.config_hugepage",
     "stop_firewall": "sprinkler.auto.health.stop_firewall",
+    "cpu_os_connect": "sprinkler.connect.connect",
+    "cpu_bmc_connect": "sprinkler.connect.connect",
+    "cpu_1213_connect": "sprinkler.connect.connect",
+    "npu_bmc_connect": "sprinkler.connect.connect",
+    "npu_1213_connect": "sprinkler.connect.connect",
+    "sfu_bmc_connect": "sprinkler.connect.connect",
+    "sfu_com_connect": "sprinkler.connect.connect",
+    "roce_bmc_connect": "sprinkler.connect.connect",
+    "roce_com_connect": "sprinkler.connect.connect",
+    "smn_os_connect": "sprinkler.connect.connect",
+    "smn_bmc_connect": "sprinkler.connect.connect",
+    "5808_front_connect": "sprinkler.connect.connect",
+    "npu_os_connect": "sprinkler.connect.connect",
+    "cpu_1213_smn_connect": "sprinkler.connect.smn",
+    "npu_1213_smn_connect": "sprinkler.connect.smn",
+    "sfu_com_smn_connect": "sprinkler.connect.smn",
+    "cpu_bmc_smn_connect": "sprinkler.connect.smn",
+    "npu_bmc_smn_connect": "sprinkler.connect.smn",
+    "sfu_bmc_smn_connect": "sprinkler.connect.smn",
+    "check_version": "sprinkler.auto.runtime.check.check_version",
+    "ssh_check": "sprinkler.auto.runtime.general.ssh_check",
 }
 
 
 def register_feature(name: str, *, target_type: str = "", supports_local: bool = True,
-                     option_names: tuple[str, ...] = ()):
+                     option_names: tuple[str, ...] = (), connection_type: str = "ssh_os"):
     def decorator(handler):
         _FEATURES[name] = FeatureSpec(
             name=name, handler=handler, target_type=target_type, supports_local=supports_local,
-            option_names=tuple(option_names))
+            option_names=tuple(option_names), connection_type=connection_type)
         return handler
 
     return decorator
@@ -135,7 +160,7 @@ def create_request_runner(request: RunRequest, run_log=None):
     )
     return create_runner(
         args=execution_args, run_log=run_log,
-        connection_type="local_os" if all(local_flags) else "ssh_os",
+        connection_type="local_os" if all(local_flags) else request.connection_type,
     )
 
 

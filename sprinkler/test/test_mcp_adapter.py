@@ -96,7 +96,7 @@ class McpAdapterTest(unittest.TestCase):
         def comparable(request):
             return (
                 request.feature, request.options, request.parallel, request.timeout,
-                request.connect_timeout,
+                request.connect_timeout, request.connection_type,
                 tuple((target.host, target.port, target.user, target.password)
                       for target in request.targets),
             )

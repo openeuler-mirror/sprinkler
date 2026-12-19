@@ -96,6 +96,8 @@ class TargetContext:
             return self.get_targets(target_type)
         if not allow_local:
             raise ValueError(f"{target_type} does not support local execution")
+        if target_type == self.NPU_OS_TARGET:
+            return self.get_targets(target_type)
         if target_type not in self.TARGET_SPECS:
             raise ValueError(f"target type {target_type or '<empty>'} does not support local execution")
         return [local_target(target_type)]

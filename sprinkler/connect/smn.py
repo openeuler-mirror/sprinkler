@@ -3,11 +3,19 @@
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from types import SimpleNamespace
 
 from sprinkler.base.log import RunLog
 from sprinkler.base.results import CommandResultView, ResultFormatter
 from sprinkler.base.ranges import parse_range
-from sprinkler.connect.base import _strip_ansi
+from sprinkler.cli_adapter import request_from_args
+from sprinkler.connect.base import ResultProcessor, _strip_ansi
+from sprinkler.connect.targets import ConnectionTarget
+from sprinkler.execution import (
+    RunResult,
+    register_feature,
+    run_feature,
+)
 
 CHECK_ID = "smn_run_cmd"
 
@@ -108,7 +116,7 @@ def parse_index(value, max_count):
     return indexes
 
 
-def make_target(cmd_type, index, host, user, password):
+def make_target(cmd_type, index, host, user, password, port=22):
     """Create a ConnectionTarget for a single device."""
     device_type = "cpu" if "cpu" in cmd_type else ("npu" if "npu" in cmd_type else "sfu")
     if "1213" in cmd_type or "com" in cmd_type:
@@ -119,7 +127,7 @@ def make_target(cmd_type, index, host, user, password):
     return ConnectionTarget(
         name=target_name,
         host=host,
-        port=22,
+        port=port,
         user=user,
         password=password,
         meta={"kind": cmd_type, "node": index, "source": "cli"},
@@ -356,81 +364,128 @@ class SmnRunSession:
         return buffer
 
 
-class SmnRunRunner:
-    """Parallel executor for SMN serial port commands."""
+def _smn_request_indexes(value, max_idx):
+    if value is None:
+        return list(range(max_idx + 1))
+    if isinstance(value, str):
+        return parse_index(value, max_idx)
+    if isinstance(value, (list, tuple)):
+        indexes = []
+        for item in value:
+            if isinstance(item, bool) or not isinstance(item, int):
+                raise ValueError(f"无效的 SMN index: {item!r}")
+            if item < 0 or item > max_idx:
+                raise ValueError(f"index values must be 0-{max_idx}: {item}")
+            indexes.append(item)
+        return sorted(set(indexes))
+    raise ValueError(f"indexes 必须是数组或范围字符串: {value!r}")
 
-    def __init__(self, args, run_log):
-        self.args = args
-        self.run_log = run_log
-        self.processor = ResultProcessor()
 
-    def run(self):
-        cmd_type = detect_cmd_type(self.args)
-        max_idx = CMD_TYPE_MAX_INDEX[cmd_type]
-        indexes = parse_index(getattr(self.args, "index", None), max_idx)
+def _smn_request_from_args(args, cmd_type):
+    login_func = CMD_TYPE_MAP[cmd_type]
+    cmd_list = getattr(args, "cmd", None)
+    if isinstance(cmd_list, (list, tuple)) and cmd_list:
+        command = str(cmd_list[0])
+    else:
+        command = DEFAULT_CMDS[login_func]
+    indexes = parse_index(getattr(args, "index", None), CMD_TYPE_MAX_INDEX[cmd_type])
+    return request_from_args(
+        args, f"{cmd_type}_connect", options={"command": command, "indexes": indexes})
 
-        login_func = CMD_TYPE_MAP[cmd_type]
-        cmd_list = getattr(self.args, "cmd", None)
-        command = cmd_list[0] if cmd_list else DEFAULT_CMDS[login_func]
 
-        host = getattr(self.args, "ip", "")
-        user = getattr(self.args, "user", "root")
-        password = getattr(self.args, "pwd", "")
+def _run_smn_job(cmd_type, index, command, target, request):
+    processor = ResultProcessor()
+    result_target = make_target(
+        cmd_type, index, target.host, target.user, target.password, port=target.port)
+    start = time.time()
+    slot = get_slot(cmd_type, index)
+    session = SmnRunSession(
+        cmd_type, index, command,
+        SimpleNamespace(connect_timeout=request.connect_timeout, timeout=request.timeout))
+    try:
+        session.connect(target.host, target.port, target.user, target.password)
+    except Exception as exc:
+        return processor.make(
+            result_target, command, False, 255, "connect", "", str(exc),
+            time.time() - start, CHECK_ID)
+    try:
+        ok, output = session.login_target(slot)
+        if not ok:
+            return processor.make(
+                result_target, f"login slot {slot}", False, 255, "login", "", output,
+                time.time() - start, CHECK_ID)
+        ok, output = session.exec_command(command)
+        if not ok:
+            return processor.make(
+                result_target, command, False, 255, "command", "", output,
+                time.time() - start, CHECK_ID)
+        return processor.make(
+            result_target, command, True, 0, "", output, "",
+            time.time() - start, CHECK_ID)
+    except Exception as exc:
+        return processor.make(
+            result_target, command, False, 255, "exception", "", str(exc),
+            time.time() - start, CHECK_ID)
+    finally:
+        session.close()
 
-        self.run_log.info(f"cmd_type={cmd_type} indexes={indexes} host={host} cmd={command} workers={len(indexes)}")
 
-        results = []
-        with ThreadPoolExecutor(max_workers=len(indexes)) as pool:
-            future_map = {
-                pool.submit(self.run_single, cmd_type, idx, command, host, user, password): idx
-                for idx in indexes
-            }
-            for future in as_completed(future_map):
-                try:
-                    results.append(future.result())
-                except Exception as exc:
-                    idx = future_map[future]
-                    target = make_target(cmd_type, idx, host, user, password)
-                    results.append(self.processor.make(
-                        target, command, False, 255, "exception", "", str(exc),
-                        time.time(), CHECK_ID
-                    ))
+def _run_smn_request(request, run_log=None):
+    cmd_type = request.feature[:-len("_connect")]
+    if cmd_type not in CMD_TYPE_MAP:
+        return RunResult(feature=request.feature, ok=False,
+                         errors=[f"unknown SMN cmd_type: {cmd_type}"])
+    try:
+        indexes = _smn_request_indexes(
+            request.options.get("indexes"), CMD_TYPE_MAX_INDEX[cmd_type])
+        command = str(request.options.get("command") or
+                      DEFAULT_CMDS[CMD_TYPE_MAP[cmd_type]])
+    except ValueError as exc:
+        return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
+    jobs = [(target, index) for target in request.targets for index in indexes]
+    if not jobs:
+        return RunResult(feature=request.feature, ok=False,
+                         errors=["no SMN targets or indexes selected"])
 
-        results.sort(key=lambda r: r.get("target", ""))
-        self.run_log.info("")
-        self.run_log.info("<Here are the execution results of the command:>")
-        return results
+    results = [None] * len(jobs)
+    workers = min(request.parallel, len(jobs))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        future_map = {
+            pool.submit(_run_smn_job, cmd_type, index, command, target, request): pos
+            for pos, (target, index) in enumerate(jobs)
+        }
+        for future in as_completed(future_map):
+            pos = future_map[future]
+            try:
+                results[pos] = future.result()
+            except Exception as exc:
+                target, index = jobs[pos]
+                result_target = make_target(
+                    cmd_type, index, target.host, target.user, target.password,
+                    port=target.port)
+                results[pos] = ResultProcessor().make(
+                    result_target, command, False, 255, "exception", "", str(exc),
+                    0.0, CHECK_ID)
 
-    def run_single(self, cmd_type, index, command, host, user, password):
-        """Run full flow for a single device: SSH -> loginUBM/BMC -> exec command."""
-        target = make_target(cmd_type, index, host, user, password)
-        start = time.time()
-        slot = get_slot(cmd_type, index)
+    errors = [
+        f"{result.get('target')}: {result.get('error_type') or 'command'}"
+        for result in results
+        if not result.get("ok")
+    ]
+    return RunResult(
+        feature=request.feature,
+        ok=bool(results) and all(result.get("ok") for result in results),
+        data={"cmd_type": cmd_type, "command": command, "indexes": indexes},
+        targets=list(results),
+        errors=errors,
+    )
 
-        session = SmnRunSession(cmd_type, index, command, self.args)
-        try:
-            session.connect(host, 22, user, password)
-        except Exception as exc:
-            return self.processor.make(target, command, False, 255, "connect", "", str(exc), time.time() - start, CHECK_ID)
 
-        try:
-            ok, output = session.login_target(slot)
-            if not ok:
-                return self.processor.make(target, f"login slot {slot}", False, 255, "login", "", output,
-                                           time.time() - start, CHECK_ID)
-
-            ok, output = session.exec_command(command)
-            if not ok:
-                return self.processor.make(target, command, False, 255, "command", "", output,
-                                           time.time() - start, CHECK_ID)
-
-            return self.processor.make(target, command, True, 0, "", output, "",
-                                       time.time() - start, CHECK_ID)
-        except Exception as exc:
-            return self.processor.make(target, command, False, 255, "exception", "", str(exc),
-                                       time.time() - start, CHECK_ID)
-        finally:
-            session.close()
+for _smn_cmd_type in CMD_TYPE_MAP:
+    register_feature(
+        f"{_smn_cmd_type}_connect", target_type="cpu_os", supports_local=False,
+        option_names=("command", "indexes"), connection_type="smn_1213_bmc",
+    )(_run_smn_request)
 
 
 def smn_1213_bmc_execute(args):
@@ -442,10 +497,20 @@ def smn_1213_bmc_execute(args):
     if error:
         return run_log.fail_error(CHECK_ID, ValueError(error))
 
+    cmd_type = detect_cmd_type(args)
     try:
-        runner = SmnRunRunner(args, run_log)
-        results = runner.run()
+        request = _smn_request_from_args(args, cmd_type)
+        indexes = request.options.get("indexes")
+        host = ",".join(str(target.host) for target in request.targets)
+        run_log.info(
+            f"cmd_type={cmd_type} indexes={indexes} host={host} "
+            f"cmd={request.options.get('command')} workers={len(indexes)}")
+        result = run_feature(request, run_log=run_log)
     except Exception as exc:
         return run_log.fail_error(CHECK_ID, exc)
+    if not result.targets and result.errors:
+        return run_log.fail_error(CHECK_ID, RuntimeError("; ".join(result.errors)))
 
-    return run_log.finish_results(CHECK_ID, results, SmnRunResultView(run_log.formatter))
+    run_log.info("")
+    run_log.info("<Here are the execution results of the command:>")
+    return run_log.finish_results(CHECK_ID, result.targets, SmnRunResultView(run_log.formatter))

@@ -6,6 +6,12 @@ from sprinkler.connect.ssh.bmc import SSHBMCConnector
 from sprinkler.connect.ssh.os import SSHOSConnector
 from sprinkler.connect.targets import TargetContext
 from sprinkler.connect.telnet.com import TelnetCOMConnector
+from sprinkler.execution import (
+    RunRequest,
+    RunResult,
+    register_feature,
+    run_feature,
+)
 from sprinkler.utils.utils import positive_int_or_default
 
 
@@ -173,8 +179,44 @@ def execute(args):
     run_log.info(f"log_dir={run_log.path}")
     try:
         targets = SSHCheckTargetSelector(args).targets()
-        results = SSHCheckRunner(args=args, run_log=run_log).run(targets)
+        request = _build_request(args, targets)
+        result = run_feature(request, run_log=run_log)
     except Exception as exc:
         return run_log.fail_error(CHECK_ID, exc)
+    if not result.targets and result.errors:
+        return run_log.fail_error(CHECK_ID, RuntimeError("; ".join(result.errors)))
 
-    return run_log.finish_results(CHECK_ID, results, SSHCheckResultView(run_log.formatter))
+    return run_log.finish_results(CHECK_ID, result.targets, SSHCheckResultView(run_log.formatter))
+
+
+def _build_request(args, targets):
+    return RunRequest(
+        feature="ssh_check",
+        targets=tuple(targets),
+        options={},
+        parallel=positive_int_or_default(getattr(args, "parallel", None), 8, "-parallel"),
+        timeout=positive_int_or_default(getattr(args, "timeout", None), 60, "-timeout"),
+        connect_timeout=positive_int_or_default(
+            getattr(args, "connect_timeout", None), 4, "-connect-timeout"),
+        connection_type="ssh_os",
+    )
+
+
+@register_feature("ssh_check", target_type="cpu_os", supports_local=False)
+def _run_request(request, run_log=None):
+    try:
+        results = SSHCheckRunner(args=request, run_log=run_log).run(list(request.targets))
+    except Exception as exc:
+        return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
+    errors = [
+        f"{result.get('target') or result.get('host') or 'target'}: "
+        f"{result.get('reason') or result.get('error_type') or 'unknown'}"
+        for result in results
+        if not result.get("ok")
+    ]
+    return RunResult(
+        feature=request.feature,
+        ok=bool(results) and all(result.get("ok") for result in results),
+        targets=list(results),
+        errors=errors,
+    )

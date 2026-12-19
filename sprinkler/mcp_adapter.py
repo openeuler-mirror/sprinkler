@@ -16,7 +16,7 @@ from sprinkler.execution import (
 )
 
 _TOP_LEVEL_FIELDS = {"targets", "options", "parallel", "timeout", "connect_timeout"}
-_TARGET_FIELDS = {"name", "host", "port", "user", "password"}
+_TARGET_FIELDS = {"name", "host", "port", "user", "password", "kind"}
 
 
 def _targets_from_arguments(spec: FeatureSpec, values: Any) -> tuple[ConnectionTarget, ...]:
@@ -45,7 +45,8 @@ def _targets_from_arguments(spec: FeatureSpec, values: Any) -> tuple[ConnectionT
             port=value.get("port", 22),
             user=str(value.get("user") or "root"),
             password=str(value.get("password") or ""),
-            meta={"kind": spec.target_type, "node": index, "source": "mcp"},
+            meta={"kind": str(value.get("kind") or spec.target_type),
+                  "node": index, "source": "mcp"},
         )
         error = target.validate()
         if error:
@@ -78,6 +79,7 @@ def request_from_tool_arguments(feature: str, arguments: Any) -> RunRequest:
         parallel=arguments.get("parallel", 8),
         timeout=arguments.get("timeout", 60),
         connect_timeout=arguments.get("connect_timeout", 4),
+        connection_type=spec.connection_type,
     )
 
 
@@ -112,6 +114,10 @@ def tool_definitions() -> list[dict]:
                                 "user": {"type": "string"},
                                 "password": {"type": "string"},
                                 "name": {"type": "string"},
+                                "kind": {
+                                    "type": "string",
+                                    "description": "目标类型（如 cpu_os、cpu_bmc、npu_bmc、roce_bmc）；缺省用工具默认类型",
+                                },
                             },
                             "required": ["host"],
                             "additionalProperties": False,

@@ -583,3 +583,115 @@ MCP 接入前必须处理以下问题：
 - 部分已迁移功能的限制仍在：`pn_check`、`execute_npu`、`no_pass` 仅本地；
   `cluster_nopass` 仍把 targets 转成 `ip/user/pwd`；URMA 远端 snapshot 路径暂未
   自动检查远端 hugepage。
+
+### 六、39 个 MCP 工具的本地/远端执行逻辑
+
+通用前提：MCP 不传 `targets` 或传 `[]` 时走本地；传 `targets` 时走远端
+（host/port/user/password）。`supports_local=false` 的工具在本地目标下会被拒绝。
+以下按 `execution.list_features()` 顺序列出；MCP 原始名在 DSH 中会加
+`mcp__sprinkler__` 前缀。
+
+1. **`cpu_perf_query`** — 本地：通过 `local_os` 执行 `lshw -c cpu`、
+   `cpupower frequency-info`，并读取
+   `/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor`，汇总 CPU 频率/调频
+   策略；远端：同样的命令通过 SSH 发到每个 CPU OS target 执行。
+2. **`check_board_id`** — 本地：按 `ranks` 对每个 NPU 执行
+   `npu-smi info -t board` 读取 Board ID，做一致性/分 bin 检查；远端：同样的
+   `npu-smi` 命令经 SSH 在远端 CPU OS 执行。
+3. **`flops`** — 本地：生成 FLOPS 检测脚本，加载 driver/CANN/toolbox 环境，
+   按 `rank` 调用 `ascend-dmi`，解析算力并与阈值比较；远端：同一个 bash 脚本
+   通过 SSH 在远端 CPU OS 逐 target 执行。
+4. **`npu_resource_check`** — 本地：执行 `npu-smi info` 并解析 NPU 资源占用；
+   远端：通过 SSH 在远端 CPU OS 执行 `npu-smi info`。
+5. **`npu_resource_kill`** — 本地：先执行 `npu-smi info` 找进程 PID，再执行
+   `kill -9`；远端：查询和 `kill -9` 都通过 SSH 发到对应 CPU OS 执行。
+6. **`device_online`** — 本地：读取 `/dev/davinci*` 设备列表和
+   `namespace_node_path` 指定的节点文件，检查在线设备数与顺序；远端：通过 SSH
+   在远端 CPU OS 执行同样的读取/检查命令。
+7. **`cluster_eth`** — 本地：执行 `ip route show default ...`，解析默认路由对应
+   的网卡名；远端：通过 SSH 在远端 CPU OS 执行同样的命令。
+8. **`config_hugepage`** — 本地：读取 `/proc/meminfo` 和 `nr_hugepages` 路径，
+   按目标值写入大页数量并复查，必要时使用 `sudo -n`；远端：同样的读取、写入、
+   复查命令通过 SSH 在远端 CPU OS 执行。
+9. **`stop_firewall`** — 本地：检查 `firewalld`/`iptables.service` 状态；
+   `stop=true` 时执行停止/禁用命令并复查；远端：状态检查、停止/禁用和复查都
+   通过 SSH 在远端 CPU OS 执行。
+10. **`cpu_os_connect`** — 本地：通过 `local_os` 按顺序执行
+    `options.commands`；远端：通过 SSH 登录 CPU OS，按顺序执行 `commands`。
+11. **`cpu_bmc_connect`** — 本地：不支持；远端：通过 SSH 登录 CPU BMC 执行
+    `commands`。
+12. **`cpu_1213_connect`** — 本地：不支持；远端：先 SSH 到 BMC 并执行 SOL 初始化
+    序列，进入 CPU 1213 串口后执行 `commands`。
+13. **`npu_bmc_connect`** — 本地：不支持；远端：通过 SSH 登录 NPU BMC 执行
+    `commands`。
+14. **`npu_1213_connect`** — 本地：不支持；远端：先 SSH 到 BMC 并执行 SOL 初始化
+    序列，进入 NPU 1213 串口后执行 `commands`。
+15. **`sfu_bmc_connect`** — 本地：不支持；远端：通过 SSH 登录 SFU BMC 执行
+    `commands`。
+16. **`sfu_com_connect`** — 本地：不支持；远端：通过 Telnet 连接 SFU COM 串口
+    执行 `commands`。
+17. **`roce_bmc_connect`** — 本地：不支持；远端：通过 SSH 登录 RoCE BMC 执行
+    `commands`。
+18. **`roce_com_connect`** — 本地：不支持；远端：通过 Telnet 连接 RoCE COM 串口
+    执行 `commands`。
+19. **`smn_os_connect`** — 本地：不支持；远端：通过 SSH 登录 SMN OS 执行
+    `commands`。
+20. **`smn_bmc_connect`** — 本地：不支持；远端：通过 SSH 登录 SMN BMC 执行
+    `commands`。
+21. **`5808_front_connect`** — 本地：不支持；远端：通过 SSH 交互式 shell 登录
+    5808 前插面交换机执行 `commands`。
+22. **`npu_os_connect`** — 本地：通过本机 system ssh 登录 `npu<rank>` 别名的 NPU
+    OS 执行 `commands`；远端：先 SSH 到 CPU OS，再由 CPU OS 内
+    `ssh root@npu<rank>` 进入 NPU OS 执行 `commands`。
+23. **`cpu_1213_smn_connect`** — 本地：不支持；远端：SSH 到 PodManager，通过 SMN
+    串口 loginUBM 进入 CPU 1213 UBM 槽位，按 `indexes` 执行 `command`（0-7）。
+24. **`npu_1213_smn_connect`** — 本地：不支持；远端：SSH 到 PodManager，通过 SMN
+    串口 loginUBM 进入 NPU 1213 UBM 槽位并执行 `command`（0-7）。
+25. **`sfu_com_smn_connect`** — 本地：不支持；远端：SSH 到 PodManager，通过 SMN
+    串口 loginUBM 进入 SFU COM UBM 槽位并执行 `command`（0-3）。
+26. **`cpu_bmc_smn_connect`** — 本地：不支持；远端：SSH 到 PodManager，通过 SMN
+    串口 loginBMC 进入 CPU BMC 槽位并执行 `command`（0-7）。
+27. **`npu_bmc_smn_connect`** — 本地：不支持；远端：SSH 到 PodManager，通过 SMN
+    串口 loginBMC 进入 NPU BMC 槽位并执行 `command`（0-7）。
+28. **`sfu_bmc_smn_connect`** — 本地：不支持；远端：SSH 到 PodManager，通过 SMN
+    串口 loginBMC 进入 SFU BMC 槽位并执行 `command`（0-3）。
+29. **`check_version`** — 本地：不支持；远端：通过 `ssh_bmc` 连接 BMC 目标，执行
+    BMC 版本查询命令并解析版本。
+30. **`ssh_check`** — 本地：不支持；远端：按 target 的 `kind` 选择连接器
+    （`cpu_os` 走 SSH OS、各类 BMC 走 SSH BMC、COM 走 Telnet COM），执行连通性
+    标记命令并检查登录/命令是否成功。
+31. **`pairs`** — 本地：读取本机 `host_device_pairs`、rootinfo 等，规划并输出
+    EID pairs，不执行打流；远端：对每个 CPU OS target 通过 SSH 读取其 topology/
+    host_device_pairs/inventory，在控制机为每个 target 分别生成本机 pairs，汇总
+    到 `data.pairs` 和 `data.target_results`，不执行打流。
+32. **`npu_ip`** — 本地：等价于 `pairs` 但强制 `h2d` 模式，输出 NPU EID/IP 信息；
+    远端：每个 CPU OS target 各自读取本机 inventory，按 `h2d` 模式生成该 target
+    本机的 NPU EID/IP 结果。
+33. **`ping_check`** — 本地：按本机数据规划 h2d/d2h/d2d pair，host 侧用本机
+    `subprocess` ping，NPU 侧用本机 `npu_os_command`（system ssh）ping；远端：
+    每个 CPU OS target 通过 SSH 读取自己的 inventory，分别规划并执行该 target
+    本机的 h2d/d2h/d2d ping，host ping 走 SSH 到目标 CPU OS，NPU ping 经目标
+    CPU OS 再 SSH 到 NPU OS。
+34. **`execute_npu`** — 本地：读取 `command_file`，探测本机 `npu0..npu7` SSH
+    别名，按行在可达 NPU 上执行命令并汇总结果；远端：不支持。
+35. **`pn_check`** — 本地：读取本机 host/device 对，按 `rank`、`udie`、
+    `port_mode`、`pn_ports` 调 `serdestool` 查询 SerDes PN polarity 并输出矩阵；
+    远端：不支持。
+36. **`cluster_nopass`** — 本地：不支持；远端：从控制机 SSH 登录 CPU OS targets，
+    准备本机密钥并向远端 `authorized_keys` 分发，验证双向免密；可开启目标间
+    `all_p2p` 互信，`fix_pub` 修复本地公钥。
+37. **`no_pass`** — 本地：读取/更新 `~/.sprinkler/config.conf` 密码，生成本机 SSH
+    key，配置本机到本地 NPU（`npu<rank>`）的免密登录并验证；会修改 `~/.ssh` 和
+    配置文件；远端：不支持。
+38. **`urma_bandwidth`** — 本地：本机单机打流，读取本机 inventory/rootinfo，规划
+    h2d/d2h/d2d/xd2d/ubg/uboe 或物理口 pair，ping 预检后由本机
+    `UrmaTrafficRunner` 执行并解析带宽结果；远端：控制机对每个 CPU OS target
+    通过 SSH 读取它自己的 inventory，为每台 target 独立规划并执行同样的单机打流，
+    命令经 target CPU OS → NPU OS 下发；每台 target 的成功/失败写入
+    `data.target_results`；不再做“本机 server + 远端 client”的跨机 pair。
+    `uboe-xboard` 不再支持，提示改用 `-cluster-bw`。
+39. **`urma_cmd`** — 本地：与 `urma_bandwidth` 使用同一套本机单机规划，但只补齐
+    EID/UDMA 信息并生成/返回命令计划，不实际打流；远端：控制机对每个 CPU OS
+    target 读取该 target 自己的 inventory，逐 target 生成单机命令计划，
+    `urma_admin show` 等信息采集也通过该 target 执行，不实际打流；
+    `uboe-xboard` 同样报暂不支持。

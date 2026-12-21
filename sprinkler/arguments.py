@@ -168,7 +168,7 @@ class ArgumentGroups:
                            help="pair expansion mode; alltoall = full mesh for local cards, cross-machine clients "
                                 "and cluster server pairs (add -single to drop -B)")
         group.add_argument("-same-plane", dest="same_plane", action="store_true", help="use same-plane rank mapping")
-        group.add_argument("-link-mode", default="all", help="xboard link selector: all, both, l0, or l1")
+        group.add_argument("-link-mode", default="all", help="xboard chip selector: all, both, u0, or u1")
         group.add_argument("-urma-mode", default="write_bw", help="urma_perftest mode")
         group.add_argument("-urma-opts", default=None,
                            help="extra options appended to urma_perftest; defaults follow -urma-mode, "

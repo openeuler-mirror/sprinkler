@@ -9,7 +9,7 @@ XBOARD_MODES = ("xd2d", "ubg")
 UBOE_MODES = ("uboe", "uboe-xboard")
 MODE_VALUES = {*INTRA_MODES, "all", *XBOARD_MODES, *UBOE_MODES}
 UBOE_XBOARD_MODE = "uboe-xboard"
-LINK_SUFFIXES = ("l0", "l1", "l2")
+LINK_SUFFIXES = ("u0", "u1", "l2")
 
 EMPTY_FIELDS = ("client_rank server_rank client_target server_target client_eid32 server_eid32 "
                 "client_execute_eid server_execute_eid "
@@ -97,9 +97,10 @@ def normalize_link_mode(value):
     text = str(value or "all").strip().lower()
     if text == "both":
         return "all"
-    if text in {"all", "l0", "l1"}:
+    text = {"l0": "u0", "l1": "u1"}.get(text, text)
+    if text in {"all", "u0", "u1"}:
         return text
-    raise ValueError("-link-mode must be all, both, l0, or l1; use -mode ubg for net_layer=2")
+    raise ValueError("-link-mode must be all, both, u0, or u1; use -mode ubg for net_layer=2")
 
 def xboard_link_mode(mode, value="all"):
     modes = mode if isinstance(mode, (list, tuple)) else mode_list(mode)
@@ -123,7 +124,7 @@ def link_names(value):
     if str(value or "").strip().lower() == "ubg":
         return ("L2",)
     mode = normalize_link_mode(value)
-    return {"l0": ("L0",), "l1": ("L1",)}.get(mode, ("L0", "L1"))
+    return {"u0": ("U0",), "u1": ("U1",)}.get(mode, ("U0", "U1"))
 
 def link_suffix(value, default=""):
     text = str(value or "").strip().lower()

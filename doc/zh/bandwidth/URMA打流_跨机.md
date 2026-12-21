@@ -1,13 +1,13 @@
 # URMA 打流（跨机）
 
-跨机测试 NPU→NPU 打流：`-mode xd2d` 走出框口 L0/L1，`-mode ubg` 走 UBG L2，`-mode uboe-xboard` 走以太参数面。本机作为 **server**，`-ip` / `-node` / `-xlsx` / `-sp` / `-ca` 指定的对端作为 **client**；先启动 server，再启动 client。默认 `-B` 双向，两侧都会打印带宽结果。
+跨机测试 NPU→NPU 打流：`-mode xd2d` 走出框口 U0/U1，`-mode ubg` 走 UBG L2，`-mode uboe-xboard` 走以太参数面。本机作为 **server**，`-ip` / `-node` / `-xlsx` / `-sp` / `-ca` 指定的对端作为 **client**；先启动 server，再启动 client。默认 `-B` 双向，两侧都会打印带宽结果。
 
 ## 测试模式与入口
 
-| 模式 | 链路 | 说明 |
+| 模式 | 芯片 | 说明 |
 | --- | --- | --- |
-| `xd2d` | 出框口 L0/L1（net_layer=1） | 指定走哪个出框口；单机/跨机场景都可用 |
-| `ubg` | UBG L2（net_layer=2） | 指定走 UBG 端口；固定 L2，不支持 `-link-mode l0/l1` |
+| `xd2d` | 出框口 U0/U1（net_layer=1） | 指定走哪个出框口；单机/跨机场景都可用 |
+| `ubg` | UBG L2（net_layer=2） | 指定走 UBG 端口；固定 L2，不支持 `-link-mode u0/u1` |
 | `uboe-xboard` | 以太参数面 | 本机 server，对端 CPU OS 上的卡作为 client |
 
 两个跨机入口：
@@ -22,14 +22,14 @@
 ### 1. 跨机 xd2d / ubg
 
 ```bash
-# 本机 0-7 作 server，10.0.0.2 上的卡作 client，测出框口 L0/L1 带宽
+# 本机 0-7 作 server，10.0.0.2 上的卡作 client，测出框口 U0/U1 带宽
 sprinkler -urma-bandwidth -mode xd2d -ip 10.0.0.2
 
 # 每个对端 client 卡同时打本机所有选中的 server 卡（全互联）
 sprinkler -urma-bandwidth -mode xd2d -ip 10.0.0.2 -d2d-mode alltoall
 
-# 只测 L0 平面
-sprinkler -urma-bandwidth -mode xd2d -ip 10.0.0.2 -link-mode l0
+# 只测 U0 芯片（udie0）
+sprinkler -urma-bandwidth -mode xd2d -ip 10.0.0.2 -link-mode u0
 
 # 只让本机 0-3 号卡作 server（该入口下 -rank 选择 server 侧）
 sprinkler -urma-bandwidth -mode xd2d -ip 10.0.0.2 -rank 0-3
@@ -64,8 +64,8 @@ sprinkler -urma-bandwidth -mode xd2d -node '10.0.0.2,10.0.0.3;root;xxxxxx'
 # 本机 0-7 作 server，10.0.0.2 作 client，跑 xd2d 出框口带宽
 sprinkler -cluster-bw 0-7 -mode xd2d -ip 10.0.0.2
 
-# 全互联，只测 L0 平面
-sprinkler -cluster-bw 0-7 -mode xd2d -ip 10.0.0.2 -d2d-mode alltoall -link-mode l0
+# 全互联，只测 U0 芯片（udie0）
+sprinkler -cluster-bw 0-7 -mode xd2d -ip 10.0.0.2 -d2d-mode alltoall -link-mode u0
 
 # 测 UBG L2 链路
 sprinkler -cluster-bw 0-7 -mode ubg -ip 10.0.0.2
@@ -122,7 +122,7 @@ sprinkler -urma-cmd -mode ubg -ip 10.0.0.2
 | `-xboard-pair` | 空 | 显式 client-server rank 对，如 `0-1,2-3`；按远端/本机 inventory 解析 EID |
 | `-same-plane` | 关 | 按相同 rank 配对（client rank = server rank） |
 | `-d2d-mode` | `many-to-one` | 跨机全互联用 `alltoall`；其它取值仅本机 d2d/uboe 生效 |
-| `-link-mode` | `all` | `all`/`both`（L0+L1）、`l0`、`l1`；仅 `xd2d` 使用，`ubg` 固定 L2 |
+| `-link-mode` | `all` | 芯片选择：`all`/`both`（U0+U1）、`u0`、`u1`；U0/U1 分别对应 udie0/udie1；仅 `xd2d` 使用，`ubg` 固定 L2 |
 
 ### 目标选择
 
@@ -174,7 +174,7 @@ sprinkler -urma-cmd -mode ubg -ip 10.0.0.2
 - 需要配置当前机器 → 对端 CPU OS 的 SSH 访问（免密或 `-user`/`-pwd`），以及当前机器/对端 CPU OS 各自 → 其 NPU OS 的免密（`ssh root@npuN`，可在对应机器上执行 `sprinkler -no-pass` 配置）。
 - 两端 NPU OS 都需要安装并可使用 `urma_perftest`、`urma_admin`；打流与 `urma_admin show` 需 root 权限。
 - 默认多对一会把对端所有卡压到同一张 server 卡，容易成为带宽瓶颈；检查全量链路时请显式使用 `-d2d-mode alltoall` 或 `-xboard-pair`。
-- `ubg` 使用固定 L2 链路，不能指定 `-link-mode l0/l1`；`xd2d` 的 `-link-mode all` 会按 EID 可用性自动选择平面，指定 `l0`/`l1` 可做单平面测试。
+- `ubg` 使用固定 L2 链路，不能指定 `-link-mode u0/u1`；`xd2d` 的 `-link-mode all` 会按 EID 可用性自动选择芯片，指定 `u0`/`u1` 可做单芯片测试。
 - 跨机模式不会像 h2d/d2h 那样自动检查大页；默认 perftest 参数使用 `--hugepage_size 2MB`，如环境未配置大页，请按需调整 `-urma-opts` 或提前配置。
 - 端口在两端需保持一致且未被占用；并行多轮测试用 `-port-offset` 错开，UBOE 用 `-uboe-port`。
 - `uboe-xboard` 依赖对端 CPU OS 上能发现卡的 `ethc0d1e[34]` 网卡与 bond ip；发现失败时用 `-bond-ip` 覆盖。

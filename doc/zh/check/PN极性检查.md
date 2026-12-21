@@ -1,46 +1,14 @@
 # PN 极性检查
 
+> **<span style="font-size:20px;">sprinkler -pn-check</span>**
+>
+> **<span style="font-size:20px;">sprinkler -pn-check -port-mode x4 -ports 0-3,5 -rank 0,2</span>**（指定端口模式、端口与卡）
+
 在本机范围内，在每台 NPU 的 OS 上执行 `serdestool.bin pn`，按“NPU × 端口 × tx/rx”汇总 SerDes PN 极性的 `ctl_en` 值，输出终端矩阵，便于人工对比各卡同端口的极性配置。
 
 本命令只做采集与展示，不判断 PN 极性应该是什么值，也不做跨 NPU 的自动比较；矩阵中同一列各卡是否一致，由现场看表判断。
 
-## 端口模式
-
-| 模式 | 说明 |
-| --- | --- |
-| `x2`（默认） | 20 个端口 × 2 条 lane，一个 macro 拆成两个端口 |
-| `x4` | 10 个端口 × 4 条 lane，一个 macro 对应一个端口 |
-
-**端口与 macro 映射**：
-
-- `x2`：`macro = p // 2`，`lane_start = (p % 2) * 2`；
-- `x4`：`macro = p`，`lane_start = 0`。
-
-x2 下端口与 macro 的对应关系：
-
-| 端口 | macro / lane | 端口 | macro / lane |
-| --- | --- | --- | --- |
-| P0 | m0 d0-d1 | P10 | m5 d0-d1 |
-| P1 | m0 d2-d3 | P11 | m5 d2-d3 |
-| P2 | m1 d0-d1 | P12 | m6 d0-d1 |
-| P3 | m1 d2-d3 | P13 | m6 d2-d3 |
-| P4 | m2 d0-d1 | P14 | m7 d0-d1 |
-| P5 | m2 d2-d3 | P15 | m7 d2-d3 |
-| P6 | m3 d0-d1 | P16 | m8 d0-d1 |
-| P7 | m3 d2-d3 | P17 | m8 d2-d3 |
-| P8 | m4 d0-d1 | P18 | m9 d0-d1 |
-| P9 | m4 d2-d3 | P19 | m9 d2-d3 |
-
-x4 下 `P0~P9` 依次对应 `m0~m9` 的 `d0-d3`。
-
-**方向与取值**：
-
-- 每个端口固定查询 `tx`、`rx` 两个方向，不提供单独开关；
-- 每条 lane 输出一个 `ctl_en` bit（0/1），同一 macro 内各 lane 可以不同；
-- 矩阵单元格按 lane 顺序拼接（x2 为 2 bit、x4 为 4 bit），例如 `0101`；
-- PN 极性没有绝对“正确值”，本命令只展示结果。
-
-## 使用示例
+## 示例
 
 ### 1. 默认检查
 
@@ -93,44 +61,23 @@ sprinkler -pn-check -parallel 4
 | `-rank` | `0-7` | 本机 NPU 编号，支持 `0-7`、`0,2,4` |
 | `-parallel` | `8` | NPU 间并发数 |
 
-### 运行前提与工具管理
+**运行前提与工具管理**
 
 - 在节点的 CPU OS 上以 root 执行：需要通过 `/proc/asdrv_ub` 解析本机 NPU 的 SSH EID；
 - CPU OS 到 NPU OS 已配置 root 免密（未配置时先执行）：
 
-  ```shell
+  ```bash
   sprinkler -no-pass
   ```
 
 - NPU OS 上需要 `/home/serdestool.bin`。缺失时自动从 CPU OS 上传：
   - 优先读取配置文件中的 `SERDES_TOOL_PATH`；
   - 未配置或文件不存在时交互式提示输入 CPU OS 上的路径，并保存回配置；
-
 - 只检查本机 NPU；`-node`、`-sp`、`-xlsx` 等集群目标方式不适用于该命令。
 
-## 执行流程与输出
+## 执行结果样例
 
-1. **规划端口**：按 `-port-mode` 和 `-ports` 展开端口→macro/lane 映射，并校验端口范围（`x2` 0-19、`x4` 0-9）。
-2. **准备工具**：逐卡检查 `/home/serdestool.bin`，缺失时自动上传（见“运行前提与工具管理”）。
-3. **执行查询**：每张卡对每个端口分别执行 `tx`、`rx` 两条命令（每卡共 `端口数 × 2` 条）：
-
-   ```shell
-   /home/serdestool.bin pn -i <udie> -d tx -s m<macro>d<lane_start> -n <lanes>
-   /home/serdestool.bin pn -i <udie> -d rx -s m<macro>d<lane_start> -n <lanes>
-   ```
-
-   工具输出（每行一条 lane）：
-
-   ```text
-   serdes[0] macro[0] lane[0] get pn tx ctl_en is 1.
-   serdes[0] macro[0] lane[1] get pn tx ctl_en is 1.
-   ```
-
-4. **解析输出**：按 `macro[m]` / `lane[l]` / `ctl_en is <0|1>` 取值；同一 macro 内各 lane 的极性可以不同，按 lane 顺序原样保留。
-5. **渲染矩阵**：行是 NPU，列是端口，每个端口下分 `tx`/`rx`；单元格为按 lane 顺序拼接的位串。
-6. **结果落盘**：日志目录 `sprinkler_logs/serdes_pn/<时间戳>/`，包含 `results.json`、`results.csv`、`run.log`。
-
-结果示例（`-ports 0-3`、2 张 NPU）：
+**端口矩阵**（`-ports 0-3`、2 张 NPU，`udie=0`、`mode=x2`）
 
 ```text
 PN polarity matrix (udie=0, mode=x2, lanes/port=2, directions=tx,rx)
@@ -150,13 +97,73 @@ PN polarity matrix (udie=0, mode=x2, lanes/port=2, directions=tx,rx)
   - x4 为 4 bit，例如 `0101`；
 - `--`：该端口该方向的查询或解析失败（矩阵外会打印具体原因）。
 
-日志中还会打印端口映射和每卡汇总：
+**日志摘要**
 
 ```text
 port_map P0=m0d0 P1=m0d2 P2=m1d0 P3=m1d2
 PASS | serdes_pn | NPU0 ok=8 total=8
 pn_summary npu_total=2 port_total=4 command_total=16 pass=16 fail=0
 ```
+
+## 采集与判定
+
+### 端口模式
+
+| 模式 | 说明 |
+| --- | --- |
+| `x2`（默认） | 20 个端口 × 2 条 lane，一个 macro 拆成两个端口 |
+| `x4` | 10 个端口 × 4 条 lane，一个 macro 对应一个端口 |
+
+**端口与 macro 映射**：
+
+- `x2`：`macro = p // 2`，`lane_start = (p % 2) * 2`；
+- `x4`：`macro = p`，`lane_start = 0`。
+
+x2 下端口与 macro 的对应关系：
+
+| 端口 | macro / lane | 端口 | macro / lane |
+| --- | --- | --- | --- |
+| P0 | m0 d0-d1 | P10 | m5 d0-d1 |
+| P1 | m0 d2-d3 | P11 | m5 d2-d3 |
+| P2 | m1 d0-d1 | P12 | m6 d0-d1 |
+| P3 | m1 d2-d3 | P13 | m6 d2-d3 |
+| P4 | m2 d0-d1 | P14 | m7 d0-d1 |
+| P5 | m2 d2-d3 | P15 | m7 d2-d3 |
+| P6 | m3 d0-d1 | P16 | m8 d0-d1 |
+| P7 | m3 d2-d3 | P17 | m8 d2-d3 |
+| P8 | m4 d0-d1 | P18 | m9 d0-d1 |
+| P9 | m4 d2-d3 | P19 | m9 d2-d3 |
+
+x4 下 `P0~P9` 依次对应 `m0~m9` 的 `d0-d3`。
+
+**方向与取值**：
+
+- 每个端口固定查询 `tx`、`rx` 两个方向，不提供单独开关；
+- 每条 lane 输出一个 `ctl_en` bit（0/1），同一 macro 内各 lane 可以不同；
+- 矩阵单元格按 lane 顺序拼接（x2 为 2 bit、x4 为 4 bit），例如 `0101`；
+- PN 极性没有绝对“正确值”，本命令只展示结果。
+
+### 执行流程
+
+1. **规划端口**：按 `-port-mode` 和 `-ports` 展开端口→macro/lane 映射，并校验端口范围（`x2` 0-19、`x4` 0-9）。
+2. **准备工具**：逐卡检查 `/home/serdestool.bin`，缺失时自动上传（见“运行前提与工具管理”）。
+3. **执行查询**：每张卡对每个端口分别执行 `tx`、`rx` 两条命令（每卡共 `端口数 × 2` 条）：
+
+   ```bash
+   /home/serdestool.bin pn -i <udie> -d tx -s m<macro>d<lane_start> -n <lanes>
+   /home/serdestool.bin pn -i <udie> -d rx -s m<macro>d<lane_start> -n <lanes>
+   ```
+
+   工具输出（每行一条 lane）：
+
+   ```text
+   serdes[0] macro[0] lane[0] get pn tx ctl_en is 1.
+   serdes[0] macro[0] lane[1] get pn tx ctl_en is 1.
+   ```
+
+4. **解析输出**：按 `macro[m]` / `lane[l]` / `ctl_en is <0|1>` 取值；同一 macro 内各 lane 的极性可以不同，按 lane 顺序原样保留。
+5. **渲染矩阵**：行是 NPU，列是端口，每个端口下分 `tx`/`rx`；单元格为按 lane 顺序拼接的位串。
+6. **结果落盘**：日志目录 `sprinkler_logs/serdes_pn/<时间戳>/`，包含 `results.json`、`results.csv`、`run.log`。
 
 ### 结果文件
 

@@ -1,27 +1,12 @@
 # URMA 打流（单机）
 
+> **<span style="font-size:20px;">sprinkler -urma-bandwidth -mode all -rank 0-7</span>**
+>
+> **<span style="font-size:20px;">sprinkler -urma-bandwidth -mode d2d -rank 0-7 -d2d-mode alltoall</span>**（指定场景与组对方式）
+
 在本机范围内，通过 `urma_perftest` 测试 CPU↔NPU、NPU↔NPU 的 URMA 带宽/时延。工具自动完成 EID 对规划、ping 预检、并发打流、结果统计与报表生成。
 
-## 测试模式
-
-| 模式 | 说明 |
-| --- | --- |
-| `h2d` | CPU → NPU，使用 host/device EID |
-| `d2h` | NPU → CPU，使用 host/device EID |
-| `d2d` | NPU → NPU，本机拓扑组对 |
-| `xd2d` | NPU → NPU，走本机出框口 U0/U1（分别对应 udie0/udie1） |
-| `ubg` | NPU → NPU，走 UBG L2 |
-| `all` | h2d + d2h + d2d（默认），不含 `xd2d`/`ubg` |
-| `uboe` | NPU → NPU，走本机以太参数面（UBOE） |
-
-**角色与结果**：
-
-- 打流有两个角色：`server` 和 `client`；运行时先启动 server，再启动 client。
-- 默认 `-B` 双向，两侧都打印带宽结果；`-single` 单向，只有 client 侧打印。
-- `h2d`：CPU 为 client、NPU 为 server；`d2h` 相反。
-- `d2d`：默认多对一，`-rank 0-7` 时 NPU1-7 为 client、NPU0 为 server。
-
-## 使用示例
+## 示例
 
 ### 1. 默认全量检查
 
@@ -31,7 +16,7 @@ sprinkler -urma-bandwidth -mode all -rank 0-7
 
 在本机 0-7 号卡上依次执行 h2d、d2h、d2d 三个阶段，适合例行健康检查。
 
-### 2. 只测指定模式与卡
+### 2. 只测指定场景与卡
 
 ```bash
 # 只测 NPU→NPU（d2d）带宽：client 为 NPU1-7，server 为 NPU0
@@ -153,11 +138,30 @@ sprinkler -urma-cmd -mode d2d -rank 0-7
 
 ## 参数说明
 
-### 模式与选卡
+### 打流场景与角色
+
+| 场景 | 说明 |
+| --- | --- |
+| `h2d` | CPU → NPU，使用 host/device EID |
+| `d2h` | NPU → CPU，使用 host/device EID |
+| `d2d` | NPU → NPU，本机拓扑组对 |
+| `xd2d` | NPU → NPU，走本机出框口 U0/U1（分别对应 udie0/udie1） |
+| `ubg` | NPU → NPU，走 UBG L2 |
+| `all` | h2d + d2h + d2d（默认），不含 `xd2d`/`ubg` |
+| `uboe` | NPU → NPU，走本机以太参数面（UBOE） |
+
+**角色与结果**：
+
+- 打流有两个角色：`server` 和 `client`；运行时先启动 server，再启动 client。
+- 默认 `-B` 双向，两侧都打印带宽结果；`-single` 单向，只有 client 侧打印。
+- `h2d`：CPU 为 client、NPU 为 server；`d2h` 相反。
+- `d2d`：默认多对一，`-rank 0-7` 时 NPU1-7 为 client、NPU0 为 server。
+
+### 场景与选卡
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `-mode` | `all` | `h2d`、`d2h`、`d2d`、`xd2d`、`ubg`、`all`、`uboe`，也可逗号组合（如 `h2d,d2d`）；`xd2d`/`ubg`/`uboe` 不能与其它模式组合 |
+| `-mode` | `all` | `h2d`、`d2h`、`d2d`、`xd2d`、`ubg`、`all`、`uboe`，也可逗号组合（如 `h2d,d2d`）；`xd2d`/`ubg`/`uboe` 不能与其它场景组合 |
 | `-rank` | `0-7`（`xd2d`/`ubg` 默认自动发现） | NPU rank 范围，支持 `0-7`、`0,2,4`、`0-3,6` |
 | `-pair` | 空 | 自定义 D2D 对，格式 `client-server,client-server`，如 `0-1,2-3` |
 | `-d2d-mode` | `many-to-one` | `many-to-one`（多对一）、`one-to-many`（一对多）用于本机 `d2d`/`uboe`；`alltoall`（全互联）本机与跨机通用 |
@@ -172,7 +176,7 @@ sprinkler -urma-cmd -mode d2d -rank 0-7
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `-urma-mode` | `write_bw` | 透传给 `urma_perftest` 的模式；以 `_lat` 结尾时使用时延默认参数 |
+| `-urma-mode` | `write_bw` | 打流模式，透传给 `urma_perftest`，支持 `write_bw`、`read_bw`、`write_lat`、`read_lat`、`send_bw`、`send_lat`；以 `_lat` 结尾时使用时延默认参数 |
 | `-urma-opts` | 见下 | 自定义 perftest 参数。**指定后整体替换默认值**（不是追加），请用引号包住 |
 | `-duration` | `30` | 每个阶段的测量时长（秒） |
 | `-port-offset` | `0` | 端口偏移；实际端口 = `52000 + kind 偏移 + pair 序号 + 偏移`。kind 偏移：h2d `0`、d2h `64`、d2d `128`、xboard `256` |
@@ -184,7 +188,7 @@ sprinkler -urma-cmd -mode d2d -rank 0-7
 -R 4096 -T 4096 -C 16384 -p 0 -y -s 16777216 -L -l 256 -Q 256 --tp_aware --ctp -B --hugepage_size 2MB --enable_ipv6
 ```
 
-默认时延参数（`*_lat` 模式）：
+默认时延参数（`*_lat` 打流模式）：
 
 ```text
 -n 10 -s 8 -I 128 --tp_aware --priority 0 --enable_ipv6
@@ -211,20 +215,32 @@ sprinkler -urma-cmd -mode d2d -rank 0-7
 | `-ping-check` | 只执行 ping 预检，不拉起打流进程 |
 | `-urma-cmd` | 只打印 server/client 命令，不执行 |
 
-## 执行流程与结果判定
+## 执行结果样例
 
-1. **规划 EID 对**：h2d/d2h 从 `/proc/asdrv_ub/pair_info` 读取 host/device EID；d2d/xd2d/ubg 从 `/etc/hccl_rootinfo.json` 与拓扑生成卡对。无法映射的 pair 标记 `no_topo_mapping` 并跳过。
-2. **ping 预检**：本机 intra 模式先做 CPU→NPU ping；`xd2d`/`ubg` 对每条跨板对做 ping。不通的 pair 跳过，并计为失败结果。
-3. **大页检查**：h2d/d2h 阶段自动检测并配置大页。
-4. **并发打流**：每个阶段同时拉起所有 pair 的 server/client，测量 `-duration` 秒后停止。
-5. **结果统计**：解析 `urma_perftest` 的 `BW average`（或时延 `t_*`）采样，取尾部样本计算 mean/min/max；`ping` 与 `flow` 分别判定 PASS/FAIL。
-6. **报表输出**：日志目录 `sprinkler_logs/urma_bandwidth/<时间戳>/`，包含 `results.json`、`results.csv`、`results.xlsx` 以及 `streams/` 下每个 pair 的原始输出。
-
-结果行示例：
+**单条结果行示例**
 
 ```text
 [X轴D2D NPU0->NPU1] ping=PASS flow=PASS client(mean/min/max)=110499.8/109288.8/112579.3[MB/s] server(mean/min/max)=112588.0/110225.1/114366.6[MB/s]
 ```
+
+**结果文件**
+
+```text
+sprinkler_logs/urma_bandwidth/<时间戳>/
+├── results.json
+├── results.csv
+├── results.xlsx
+└── streams/        # 每个 pair 的原始输出
+```
+
+## 采集与判定
+
+1. **规划 EID 对**：h2d/d2h 从 `/proc/asdrv_ub/pair_info` 读取 host/device EID；d2d/xd2d/ubg 从 `/etc/hccl_rootinfo.json` 与拓扑生成卡对。无法映射的 pair 标记 `no_topo_mapping` 并跳过。
+2. **ping 预检**：本机 intra 场景先做 CPU→NPU ping；`xd2d`/`ubg` 对每条跨板对做 ping。不通的 pair 跳过，并计为失败结果。
+3. **大页检查**：h2d/d2h 阶段自动检测并配置大页。
+4. **并发打流**：每个阶段同时拉起所有 pair 的 server/client，测量 `-duration` 秒后停止。
+5. **结果统计**：解析 `urma_perftest` 的 `BW average`（或时延 `t_*`）采样，取尾部样本计算 mean/min/max；`ping` 与 `flow` 分别判定 PASS/FAIL。
+6. **报表输出**：日志目录 `sprinkler_logs/urma_bandwidth/<时间戳>/`，包含 `results.json`、`results.csv`、`results.xlsx` 以及 `streams/` 下每个 pair 的原始输出。
 
 退出码：全部通过 `0`；存在失败 `1`；参数或执行异常 `2`。
 

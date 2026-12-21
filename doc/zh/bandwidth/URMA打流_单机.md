@@ -113,27 +113,41 @@ sprinkler -uboe-env-check -rank 0-7
 
 ### 8. 物理端口打流
 
-按 NPU 的物理出框口逐端口测试带宽，而非使用 PG（Port Group）聚合端口。每个物理端口（macro）独立一条流，并发执行。需要 `-machine-type` 和 `-macros`；`-pair` 可选——省略时自动发现所有 NPU 并两两顺序配对（奇数张卡忽略最后一张）。
+按 NPU 的物理出框口逐端口测试带宽，而非使用 PG（Port Group）聚合端口。每个物理端口（macro）独立一条流，同一 NPU pair 内逐端口串行执行，不同 pair 并行。需要 `-machine-type`；`-pair`、`-macros`、`-udie` 均可选。
+
+物理端口从 `/etc/hccl_rootinfo.json` 自动发现，参数组合行为：
+
+| `-udie` | `-macros` | 行为 |
+|---------|-----------|------|
+| 未传 | 未传 | 自动发现所有 udie 和 macro，全量测试 |
+| 已传 | 未传 | 使用指定 udie，macro 从 rootinfo 自动填充 |
+| 未传 | 已传 | 所有发现的 udie 均使用指定 macro |
+| 已传 | 已传 | 使用用户指定的值（即使超出 rootinfo 范围） |
+
+省略 `-pair` 时自动发现所有 NPU 并两两顺序配对（奇数张卡忽略最后一张）。
 
 ```bash
-# A5 机型：测 NPU1 与 NPU2 之间全部出框口（macro 1-8）
+# A5 机型：全自动——从 rootinfo 发现所有端口，自动配对所有 NPU
+sprinkler -urma-bandwidth -mode xd2d -machine-type a5_server
+
+# A5：手动指定 pair 和 macro
 sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -macros 1-8 -machine-type a5_server
 
 # A5：只测 macro 1-4
 sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -macros 1-4 -machine-type a5_server
 
-# A5：测 die 1 上的 macro 4
-sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -udie 1 -macros 4 -machine-type a5_server
+# A5：只测 udie 1（macro 自动从 rootinfo 填充）
+sprinkler -urma-bandwidth -mode xd2d -pair 1-2 -udie 1 -machine-type a5_server
 
-# A6 机型：测全部出框口（macro 0-7）
+# A6 机型：全自动
+sprinkler -urma-bandwidth -mode d2d -machine-type a6_server
+
+# A6：手动指定 macro
 sprinkler -urma-bandwidth -mode d2d -pair 1-2 -macros 0-7 -machine-type a6_server
 
-# 省略 -pair：自动发现全量 NPU，顺序配对（0-1, 2-3, 4-5, 6-7）
-sprinkler -urma-bandwidth -mode xd2d -macros 1-8 -machine-type a5_server
-
 # 命令预览（不执行）
+sprinkler -urma-cmd -mode xd2d -machine-type a5_server
 sprinkler -urma-cmd -mode xd2d -pair 1-2 -macros 1-8 -machine-type a5_server
-sprinkler -urma-cmd -mode xd2d -macros 1-8 -machine-type a5_server  # 自动配对预览
 ```
 
 `-macros` 支持范围（`1-8`）和枚举（`1,3,5`）。转换公式：`eid_3rd = udie × 0x40 + macro × stride`（A5 stride=1，A6 stride=2）。

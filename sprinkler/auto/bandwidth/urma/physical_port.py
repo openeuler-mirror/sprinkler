@@ -35,17 +35,16 @@ MACHINE_CONFIGS = {
         "port_stride": 1,
         "default_macros": "1-8",
         "allowed_modes": {"xd2d"},
+        "net_layer": 1,
     },
     "a6_server": {
         "die_offset": 0x40,
         "port_stride": 2,
         "default_macros": "0-7",
         "allowed_modes": {"d2d"},
+        "net_layer": 0,
     },
 }
-
-#: Default value of ``-macros`` from the prbs argument group.
-_PRBS_MACROS_DEFAULT = "0-7"
 
 # ── per-physical-port bandwidth threshold ────────────────────────────────────
 
@@ -75,15 +74,15 @@ def _extract_die(udma):
 
 # ── macro → EID conversion ──────────────────────────────────────────────────
 
-def macros_to_port_specs(udie, macros_text, machine_type):
-    """Convert ``-udie`` + ``-macros`` to a list of ``(die, eid_3rd_group_int)``.
+def macros_to_port_specs(udie, macros, machine_type):
+    """Convert ``udie`` + macro list to a list of ``(die, eid_3rd, macro)`` tuples.
 
     Parameters
     ----------
     udie : int
         Die index (0 or 1).
-    macros_text : str
-        Macro range spec, e.g. ``"1-8"`` or ``"0,2,4"``.
+    macros : str | list[int]
+        Macro range spec string (e.g. ``"1-8"``) or pre-parsed int list.
     machine_type : str
         Key into ``MACHINE_CONFIGS``.
 
@@ -93,8 +92,8 @@ def macros_to_port_specs(udie, macros_text, machine_type):
         Each element is ``(die, eid_3rd_group_hex_value, macro)``.
     """
     cfg = MACHINE_CONFIGS[machine_type]
-    macros = parse_range(macros_text)
-    return [(udie, udie * cfg["die_offset"] + m * cfg["port_stride"], m) for m in macros]
+    macro_list = parse_range(macros) if isinstance(macros, str) else list(macros)
+    return [(udie, udie * cfg["die_offset"] + m * cfg["port_stride"], m) for m in macro_list]
 
 
 # ── show-table extraction ───────────────────────────────────────────────────
@@ -152,17 +151,146 @@ def _eid_port_number(eid32):
         return None
 
 
-# ── argument validation ─────────────────────────────────────────────────────
+# ── CLI flag detection ───────────────────────────────────────────────────────
+
+def _argv_has_flag(name):
+    """Return True when *name* (e.g. ``"-macros"``) was explicitly passed on the CLI."""
+    return any(arg.startswith(name) for arg in sys.argv[1:])
+
 
 def _has_explicit_macros():
-    """Return True when ``-macros`` was explicitly passed on the CLI."""
-    return any(arg.startswith("-macros") or arg.startswith("--macros")
-               for arg in sys.argv[1:])
+    return _argv_has_flag("-macros") or _argv_has_flag("--macros")
 
+
+def _has_explicit_udie():
+    return _argv_has_flag("-udie") or _argv_has_flag("--udie")
+
+
+# ── rootinfo-based port discovery ────────────────────────────────────────────
+
+def _parse_rootinfo_ports(addr_entries, machine_type):
+    """Parse raw rootinfo ``rank_addr_list`` entries into ``{udie: sorted_macro_list}``.
+
+    Port strings in rootinfo have format ``"X/Y"`` where X = udie, Y = port number.
+    The port number may be a macro number directly (A5, A6 old) or a raw port
+    value that needs dividing by ``port_stride`` (A6 new).
+
+    Detection heuristic: if **all** port numbers across all entries are multiples
+    of ``port_stride`` **and** max(port_number) > max plausible macro, the values
+    are raw port numbers; otherwise they are macro numbers.
+    """
+    cfg = MACHINE_CONFIGS.get(machine_type)
+    if cfg is None:
+        return {}
+    stride = cfg["port_stride"]
+
+    # Collect (udie, port_number) from all addr entries
+    raw = []
+    for addr in addr_entries:
+        for port_str in addr.get("ports") or []:
+            parts = str(port_str).split("/")
+            if len(parts) != 2:
+                continue
+            try:
+                udie_val, port_num = int(parts[0]), int(parts[1])
+            except ValueError:
+                continue
+            raw.append((udie_val, port_num))
+
+    if not raw:
+        return {}
+
+    # Detect format: are port numbers raw (need stride division) or already macros?
+    all_port_nums = [pn for _, pn in raw]
+    is_raw_format = (stride > 1
+                     and all(pn % stride == 0 for pn in all_port_nums)
+                     and max(all_port_nums) >= stride * 8)
+
+    result = {}
+    for udie_val, port_num in raw:
+        macro = port_num // stride if is_raw_format else port_num
+        result.setdefault(udie_val, set()).add(macro)
+    return {udie: sorted(macros) for udie, macros in sorted(result.items())}
+
+
+def discover_port_specs(args):
+    """Discover physical port specs from rootinfo, applying user overrides.
+
+    Returns
+    -------
+    list[tuple[int, list[int]]]
+        Each element is ``(udie, macro_list)``.  The list drives the outer
+        execution loop in runner.py.
+    """
+    import json
+    from pathlib import Path
+    from sprinkler.auto.bandwidth.common import DEFAULT_ROOTINFO
+    from sprinkler.auto.bandwidth.topology.rootinfo import RootInfoTopology
+
+    machine_type = getattr(args, "machine_type", None)
+    cfg = MACHINE_CONFIGS.get(machine_type or "")
+    if cfg is None:
+        return []
+
+    # Try loading rootinfo; fall back to empty discovery on failure
+    discovered = {}
+    try:
+        root_data = json.loads(
+            Path(DEFAULT_ROOTINFO).expanduser().read_text(encoding="utf-8", errors="ignore"))
+        addr_entries = RootInfoTopology.rank_port_entries(root_data, cfg["net_layer"])
+        discovered = _parse_rootinfo_ports(addr_entries, machine_type)
+    except (OSError, ValueError):
+        pass  # rootinfo unavailable — rely on user input
+
+    has_udie = _has_explicit_udie()
+    has_macros = _has_explicit_macros()
+    user_udie = int(getattr(args, "udie", 0) or 0)
+    user_macros_text = str(getattr(args, "macros", "") or "").strip()
+
+    if discovered:
+        avail_text = ", ".join(
+            f"udie={u} macros={ms}" for u, ms in sorted(discovered.items()))
+    else:
+        avail_text = "none (rootinfo unavailable)"
+
+    if not has_udie and not has_macros:
+        # Case 1: no user input → use all discovered ports
+        if discovered:
+            return list(discovered.items())
+        raise ValueError(
+            f"-machine-type {machine_type}: rootinfo unavailable and neither "
+            f"-udie nor -macros specified; pass both explicitly")
+
+    if has_udie and not has_macros:
+        # Case 2: only -udie → use discovered macros for that udie
+        if user_udie in discovered:
+            return [(user_udie, discovered[user_udie])]
+        if discovered:
+            raise ValueError(
+                f"-udie {user_udie} not found in rootinfo; "
+                f"available: {avail_text}")
+        raise ValueError(
+            f"-udie {user_udie} specified but rootinfo unavailable and "
+            f"-macros not specified; pass -macros explicitly")
+
+    if has_macros and not has_udie:
+        # Case 3: only -macros → apply to all discovered udies
+        user_macros = parse_range(user_macros_text)
+        if discovered:
+            return [(udie, user_macros) for udie in sorted(discovered)]
+        # No rootinfo: default to udie=0 (matches old behaviour)
+        return [(0, user_macros)]
+
+    # Case 4: both specified → use as-is, log available options
+    user_macros = parse_range(user_macros_text)
+    return [(user_udie, user_macros)]
+
+
+# ── argument validation ─────────────────────────────────────────────────────
 
 def validate_phy_port_args(args):
-    """Raise ``ValueError`` when ``-machine-type`` / ``-macros`` / ``-mode``
-    constraints are violated.  Called early in the execution path."""
+    """Raise ``ValueError`` when ``-machine-type`` / ``-mode`` constraints
+    are violated.  Called early in the execution path."""
     machine_type = getattr(args, "machine_type", None)
     if not machine_type:
         raise ValueError("-machine-type is required for physical-port testing")
@@ -170,14 +298,8 @@ def validate_phy_port_args(args):
     cfg = MACHINE_CONFIGS.get(machine_type)
     if cfg is None:
         raise ValueError(
-            f"unsupported -machine-type: {machine_type!r},"
+            f"unsupported -machine-type: {machine_type!r}, "
             f"expected one of {sorted(MACHINE_CONFIGS)}")
-
-    if not _has_explicit_macros():
-        raise ValueError(
-            f"-machine-type {machine_type} requires explicit -macros; "
-            f"outgoing-port macros: "
-            + ", ".join(f"{k}={v['default_macros']}" for k, v in MACHINE_CONFIGS.items()))
 
     modes = getattr(args, "bandwidth_modes", None) or []
     mode = modes[0] if modes else str(getattr(args, "mode", "") or "").strip().lower()
@@ -185,10 +307,6 @@ def validate_phy_port_args(args):
         raise ValueError(
             f"-machine-type {machine_type} only supports modes "
             f"{sorted(cfg['allowed_modes'])}, got '{mode}'")
-
-    pair_spec = str(getattr(args, "pair_spec", "") or "").strip()
-    if not pair_spec:
-        return  # no -pair → auto-discover all NPUs later
 
 
 # ── auto NPU discovery and sequential pairing ───────────────────────────────

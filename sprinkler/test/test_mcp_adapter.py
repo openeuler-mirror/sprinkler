@@ -94,6 +94,19 @@ class McpAdapterTest(unittest.TestCase):
                     self.assertTrue(schema.get("description"), name)
                     self.assertTrue("type" in schema or "oneOf" in schema, name)
 
+    def test_connect_features_are_not_registered(self):
+        from sprinkler.execution import get_feature, list_features
+
+        names = {item["name"] for item in tool_definitions()}
+        self.assertFalse(any(name.endswith("_connect") for name in names))
+        self.assertNotIn("cpu_os_connect", {spec.name for spec in list_features()})
+        self.assertIsNone(get_feature("cpu_os_connect"))
+        with self.assertRaisesRegex(ValueError, "unknown feature"):
+            request_from_tool_arguments("cpu_os_connect", {})
+        result = call_feature_tool("cpu_os_connect", {"options": {"commands": ["echo hi"]}})
+        self.assertFalse(result["ok"])
+        self.assertIn("unknown feature", " ".join(result["errors"]))
+
     def test_urma_cmd_description_and_option_types_are_agent_friendly(self):
         definitions = {item["name"]: item for item in tool_definitions()}
         urma = definitions["urma_cmd"]

@@ -5,10 +5,13 @@ from unittest.mock import patch
 
 from sprinkler.arguments import get_args_parser
 from sprinkler.connect.base import ResultProcessor
-from sprinkler.connect.connect import _run_mode
+from sprinkler.connect.connect import (
+    _connect_request_from_args,
+    _run_connect_request,
+    _run_mode,
+)
 from sprinkler.connect.targets import ConnectionTarget, local_target
-from sprinkler.cli_adapter import request_from_args
-from sprinkler.execution import RunRequest, create_request_runner, run_feature
+from sprinkler.execution import RunRequest, create_request_runner
 
 
 def _result(target=None, cmd="echo hi", stdout="hi\n"):
@@ -23,7 +26,7 @@ class CpuOsConnectTest(unittest.TestCase):
             options={"commands": ["echo hi", "# comment", "  ", "hostname"]})
         with patch("sprinkler.connect.connect.execute_commands",
                    return_value=[_result(cmd="echo hi"), _result(cmd="hostname")]) as run:
-            result = run_feature(request)
+            result = _run_connect_request(request)
         self.assertTrue(result.ok)
         self.assertEqual(run.call_args.args[1], ["echo hi", "hostname"])
         self.assertEqual(result.data["commands"], ["echo hi", "hostname"])
@@ -34,7 +37,7 @@ class CpuOsConnectTest(unittest.TestCase):
             feature="cpu_os_connect", targets=(local_target("cpu_os"),),
             options={"commands": ["# only comment"]})
         with patch("sprinkler.connect.connect.execute_commands") as run:
-            result = run_feature(request)
+            result = _run_connect_request(request)
         self.assertFalse(result.ok)
         self.assertIn("cannot be empty", result.errors[0])
         run.assert_not_called()
@@ -89,8 +92,8 @@ class OtherConnectModesTest(unittest.TestCase):
             with self.subTest(flag=flag):
                 args = get_args_parser().parse_args(
                     [f"-{flag}", "-ip", "192.0.2.1", "-cmd", "echo hi"])
-                request = request_from_args(
-                    args, f"{target_type}_connect", options={"commands": ["echo hi"]})
+                request = _connect_request_from_args(
+                    args, target_type, commands=["echo hi"])
                 self.assertEqual(request.connection_type, connection_type)
                 self.assertEqual(request.targets[0].host, "192.0.2.1")
                 self.assertEqual((request.targets[0].meta or {})["kind"], target_type)
@@ -99,7 +102,7 @@ class OtherConnectModesTest(unittest.TestCase):
     def test_non_os_mode_does_not_fall_back_to_local(self):
         args = get_args_parser().parse_args(["-cpu-bmc", "-cmd", "echo hi"])
         with self.assertRaisesRegex(ValueError, "does not support local"):
-            request_from_args(args, "cpu_bmc_connect", options={"commands": ["echo hi"]})
+            _connect_request_from_args(args, "cpu_bmc", commands=["echo hi"])
 
     def test_create_runner_uses_request_connection_type(self):
         target = ConnectionTarget(
@@ -128,8 +131,8 @@ class OtherConnectModesTest(unittest.TestCase):
         argv = ["sprinkler", "-npu-os", "-rank", "0", "-cmd", "hostname"]
         args = get_args_parser().parse_args(argv[1:])
         with patch.dict(os.environ, {"SPRINKLER_STDOUT_LOG_ONLY": "1"}, clear=True):
-            request = request_from_args(
-                args, "npu_os_connect", options={"commands": ["hostname"]})
+            request = _connect_request_from_args(
+                args, "npu_os", commands=["hostname"])
         self.assertEqual(request.connection_type, "npu_os")
         self.assertEqual(request.targets[0].name, "npu0")
         self.assertEqual(request.targets[0].host, "npu0")
@@ -148,17 +151,13 @@ class OtherConnectModesTest(unittest.TestCase):
         self.assertEqual(request.connection_type, "npu_os")
         self.assertEqual(request.targets[0].host, "npu0")
 
-    def test_every_connection_mode_has_a_registered_mcp_feature(self):
+    def test_every_connection_mode_is_cli_only(self):
         from sprinkler.connect.connect import CONNECTION_MODES
         from sprinkler.execution import get_feature
 
         for mode in CONNECTION_MODES:
             with self.subTest(mode=mode):
-                spec = get_feature(f"{mode}_connect")
-                self.assertIsNotNone(spec)
-                self.assertEqual(spec.connection_type, CONNECTION_MODES[mode]["connection_type"])
-                if CONNECTION_MODES[mode].get("target_type"):
-                    self.assertEqual(spec.target_type, CONNECTION_MODES[mode]["target_type"])
+                self.assertIsNone(get_feature(f"{mode}_connect"))
 
 
 if __name__ == "__main__":

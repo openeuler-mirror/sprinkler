@@ -1,6 +1,6 @@
 # 本地/远程统一执行与 MCP 接入整改方案
 
-> 状态：统一请求/结果契约、本地/SSH 底座、CLI/MCP 适配、39 个功能迁移与测试
+> 状态：统一请求/结果契约、本地/SSH 底座、CLI/MCP 适配、功能迁移与测试
 > 已落地；连接模式、运行时检查、带宽功能和 URMA 语义整改见第 15 节阶段汇总。
 > 尚未迁移的功能按第 13 节剩余清单继续。
 
@@ -386,12 +386,12 @@ MCP 接入前必须处理以下问题：
   `NAMESPACE_NODE_PATH` 两个环境输入进入请求 `options`，通过统一执行链路读取
   `/dev/davinci*` 和 namespace 文件；上线数量、上线顺序和错误信息写入
   `RunResult`，CLI 从结果回放日志。
-- MCP 功能发现已覆盖所有已迁移功能：所有登记功能的模块路径都加入懒加载
+- MCP 功能发现已覆盖所有已迁移的 MCP 功能：所有登记功能的模块路径都加入懒加载
   注册表，`list_features()` / `tools/list` 在冷启动时也能发现它们。
 - 迁移 `cluster_eth`：删除本机/远端两套 `ConnectionRunner` 调用，统一通过
   `execute_commands` 读取默认路由网卡；`mpirun_cluster` 继续传入已解析的主机
   列表，不改变它原来的目标选择行为。
-- 迁移通用 CPU OS 命令执行入口 `-cpu-os`（MCP 工具名 `cpu_os_connect`）：
+- 迁移通用 CPU OS 命令执行入口 `-cpu-os`（原 MCP 工具名 `cpu_os_connect`，现仅保留 CLI 路径）：
   本地和远端通过 `RunRequest` 执行 `-cmd`/`-file` 命令；其它连接模式仍沿用旧路径。
 - 将 11 个通用连接模式接入统一链路：`cpu_bmc`、
   `cpu_1213`、`npu_bmc`、`npu_1213`、`sfu_bmc`、`sfu_com`、`roce_bmc`、
@@ -449,8 +449,8 @@ MCP 接入前必须处理以下问题：
   `execution_host`。`UrmaShowResolver` 对非 xboard 的远端 pair 也按
   `execution_host` 走 SSH，`UrmaCommandExecutor` 从 request targets 取回用户/密码/
   端口，使 MCP targets 的凭据可用于远端执行。
-- 补全 MCP 工具元数据：`mcp_schemas.py` 为 39 个 feature 提供中文专用描述，
-  50 个 options 提供类型、枚举/默认值和说明；`tools/list` 的 targets 字段也有
+- 补全 MCP 工具元数据：`mcp_schemas.py` 为 20 个 MCP feature 提供中文专用描述，
+  47 个 options 提供类型、枚举/默认值和说明；`tools/list` 的 targets 字段也有
   host/port/user/password/name/kind 说明。
 - 迁移 `config_hugepage`：删除本地 `Path` 读写的 `HugePageManager`，本地和
   远端都通过 `execute_commands` 读取、写入和验证大页数量；`HUGEPAGES_COUNT`
@@ -522,7 +522,8 @@ MCP 接入前必须处理以下问题：
 - MCP adapter、stdio JSON-RPC MCP server 和 `sprinkler-mcp` console script。
 - CLI 和 MCP 的 target/options 统一转换到同一套请求模型。
 - `FeatureSpec` 记录 `target_type`、`supports_local`、`option_names`、
-  `connection_type`；功能注册表 `_FEATURE_MODULES` 当前提供 **39 个 MCP 工具**。
+  `connection_type`；MCP 功能注册表 `_FEATURE_MODULES` 当前有 20 个 feature；
+  `*_connect` 保留给 CLI 使用，不注册到 MCP。
 
 ### 二、已接入 MCP 和统一执行链路的功能
 
@@ -570,8 +571,8 @@ MCP 接入前必须处理以下问题：
   已切到共享 job 调度，不再自己创建线程池。
 - `-mode uboe-xboard` 在 `urma_bandwidth`/`urma_cmd`/`pairs` 下报“已迁移到
   `-cluster-bw`，当前暂不支持”；`-cluster-bw -mode uboe-xboard` 也先报暂不支持。
-- MCP 元数据：新增 `mcp_schemas.py`，为 39 个 feature 提供中文专用描述，为
-  50 个 options 补充类型、枚举、默认值和说明；targets 字段也有完整说明。
+- MCP 元数据：新增 `mcp_schemas.py`，为 20 个 MCP feature 提供中文专用描述，为
+  47 个 options 补充类型、枚举、默认值和说明；targets 字段也有完整说明。
 
 ### 四、验证与当前环境
 
@@ -598,11 +599,13 @@ MCP 接入前必须处理以下问题：
   `cluster_nopass` 仍把 targets 转成 `ip/user/pwd`；URMA 远端 snapshot 路径暂未
   自动检查远端 hugepage。
 
-### 六、39 个 MCP 工具的本地/远端执行逻辑
+### 六、迁移功能的本地/远端执行逻辑
+
+以下包括 20 个 MCP 功能和 19 个仅供 CLI 使用的 `*_connect` 功能。
 
 通用前提：MCP 不传 `targets` 或传 `[]` 时走本地；传 `targets` 时走远端
 （host/port/user/password）。`supports_local=false` 的工具在本地目标下会被拒绝。
-以下按 `execution.list_features()` 顺序列出；MCP 原始名在 DSH 中会加
+以下按 MCP 功能顺序及 CLI connect 功能列出；MCP 原始名在 DSH 中会加
 `mcp__sprinkler__` 前缀。
 
 1. **`cpu_perf_query`** — 本地：通过 `local_os` 执行 `lshw -c cpu`、

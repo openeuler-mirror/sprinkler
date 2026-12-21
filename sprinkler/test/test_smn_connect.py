@@ -4,9 +4,13 @@ import unittest
 from unittest.mock import patch
 
 from sprinkler.arguments import get_args_parser
-from sprinkler.connect.smn import _smn_request_from_args, smn_1213_bmc_execute
+from sprinkler.connect.smn import (
+    _run_smn_request,
+    _smn_request_from_args,
+    smn_1213_bmc_execute,
+)
 from sprinkler.connect.targets import ConnectionTarget
-from sprinkler.execution import RunRequest, run_feature
+from sprinkler.execution import RunRequest
 
 
 def _argv():
@@ -61,7 +65,7 @@ class SmnConnectTest(unittest.TestCase):
             options={"command": "show x", "indexes": [0, 1]},
             connection_type="smn_1213_bmc")
         with patch("sprinkler.connect.smn.SmnRunSession", FakeSmnSession):
-            result = run_feature(request)
+            result = _run_smn_request(request)
         self.assertTrue(result.ok)
         self.assertEqual(len(result.targets), 2)
         self.assertEqual(result.data["cmd_type"], "cpu_1213_smn")
@@ -83,13 +87,13 @@ class SmnConnectTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not support local"):
             _smn_request_from_args(args, "cpu_1213_smn")
 
-    def test_all_smn_modes_are_registered_with_unique_names(self):
-        from sprinkler.execution import list_features
-        names = {spec.name for spec in list_features()}
-        self.assertLessEqual({
-            "cpu_1213_smn_connect", "npu_1213_smn_connect", "sfu_com_smn_connect",
-            "cpu_bmc_smn_connect", "npu_bmc_smn_connect", "sfu_bmc_smn_connect",
-        }, names)
+    def test_all_smn_modes_are_cli_only(self):
+        from sprinkler.execution import get_feature
+
+        for cmd_type in ("cpu_1213_smn", "npu_1213_smn", "sfu_com_smn",
+                         "cpu_bmc_smn", "npu_bmc_smn", "sfu_bmc_smn"):
+            with self.subTest(cmd_type=cmd_type):
+                self.assertIsNone(get_feature(f"{cmd_type}_connect"))
 
 
 if __name__ == "__main__":

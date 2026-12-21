@@ -8,14 +8,10 @@ from types import SimpleNamespace
 from sprinkler.base.log import RunLog
 from sprinkler.base.results import CommandResultView, ResultFormatter
 from sprinkler.base.ranges import parse_range
-from sprinkler.cli_adapter import request_from_args
 from sprinkler.connect.base import ResultProcessor, _strip_ansi
-from sprinkler.connect.targets import ConnectionTarget
-from sprinkler.execution import (
-    RunResult,
-    register_feature,
-    run_feature,
-)
+from sprinkler.connect.targets import ConnectionTarget, TargetContext
+from sprinkler.execution import RunRequest, RunResult
+from sprinkler.utils.utils import positive_int_or_default
 
 CHECK_ID = "smn_run_cmd"
 
@@ -389,8 +385,17 @@ def _smn_request_from_args(args, cmd_type):
     else:
         command = DEFAULT_CMDS[login_func]
     indexes = parse_index(getattr(args, "index", None), CMD_TYPE_MAX_INDEX[cmd_type])
-    return request_from_args(
-        args, f"{cmd_type}_connect", options={"command": command, "indexes": indexes})
+    targets = TargetContext(args).get_run_targets("cpu_os", allow_local=False)
+    return RunRequest(
+        feature=f"{cmd_type}_connect",
+        targets=tuple(targets),
+        options={"command": command, "indexes": indexes},
+        parallel=positive_int_or_default(getattr(args, "parallel", None), 8, "-parallel"),
+        timeout=positive_int_or_default(getattr(args, "timeout", None), 60, "-timeout"),
+        connect_timeout=positive_int_or_default(
+            getattr(args, "connect_timeout", None), 4, "-connect-timeout"),
+        connection_type="smn_1213_bmc",
+    )
 
 
 def _run_smn_job(cmd_type, index, command, target, request):
@@ -481,13 +486,6 @@ def _run_smn_request(request, run_log=None):
     )
 
 
-for _smn_cmd_type in CMD_TYPE_MAP:
-    register_feature(
-        f"{_smn_cmd_type}_connect", target_type="cpu_os", supports_local=False,
-        option_names=("command", "indexes"), connection_type="smn_1213_bmc",
-    )(_run_smn_request)
-
-
 def smn_1213_bmc_execute(args):
     """Entry point for SMN 1213/BMC serial port run command."""
     run_log = RunLog(args, default_check_id=CHECK_ID)
@@ -505,7 +503,7 @@ def smn_1213_bmc_execute(args):
         run_log.info(
             f"cmd_type={cmd_type} indexes={indexes} host={host} "
             f"cmd={request.options.get('command')} workers={len(indexes)}")
-        result = run_feature(request, run_log=run_log)
+        result = _run_smn_request(request, run_log=run_log)
     except Exception as exc:
         return run_log.fail_error(CHECK_ID, exc)
     if not result.targets and result.errors:

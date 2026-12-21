@@ -2,8 +2,9 @@
 
 本文说明如何把 sprinkler 的 MCP 服务接入 DeepSeek Harness（DSH），以及在 DSH 中调用 sprinkler 工具。
 
-> 当前 MCP 服务只暴露已经迁移到 `RunRequest` 执行链路的 39 个功能，见第 7 节。
+> 当前 MCP 服务只暴露已经迁移到 `RunRequest` 执行链路、且允许 MCP 暴露的 20 个功能，见第 7 节。
 > 尚未迁移的功能不会出现在 `tools/list` 中。
+> `*_connect` 通用连接工具保留给 CLI 使用，不从 MCP 暴露。
 
 ## 1. 实现组成
 
@@ -117,25 +118,6 @@ mcp__sprinkler__device_online
 mcp__sprinkler__cluster_eth
 mcp__sprinkler__config_hugepage
 mcp__sprinkler__stop_firewall
-mcp__sprinkler__cpu_os_connect
-mcp__sprinkler__cpu_bmc_connect
-mcp__sprinkler__cpu_1213_connect
-mcp__sprinkler__npu_bmc_connect
-mcp__sprinkler__npu_1213_connect
-mcp__sprinkler__sfu_bmc_connect
-mcp__sprinkler__sfu_com_connect
-mcp__sprinkler__roce_bmc_connect
-mcp__sprinkler__roce_com_connect
-mcp__sprinkler__smn_os_connect
-mcp__sprinkler__smn_bmc_connect
-mcp__sprinkler__5808_front_connect
-mcp__sprinkler__npu_os_connect
-mcp__sprinkler__cpu_1213_smn_connect
-mcp__sprinkler__npu_1213_smn_connect
-mcp__sprinkler__sfu_com_smn_connect
-mcp__sprinkler__cpu_bmc_smn_connect
-mcp__sprinkler__npu_bmc_smn_connect
-mcp__sprinkler__sfu_bmc_smn_connect
 mcp__sprinkler__check_version
 mcp__sprinkler__ssh_check
 mcp__sprinkler__ping_check
@@ -225,7 +207,7 @@ mcp__sprinkler__urma_cmd
 - `config_hugepage` 需要写 `/proc/sys/vm/nr_hugepages` 的权限；写失败会尝试
   `sudo -n`，不会等待交互密码。
 
-## 7. 当前暴露的 39 个功能及 options
+## 7. 当前暴露的 20 个功能及 options
 
 `tools/list` 中的每个工具现在都有针对该功能的中文 `description`；
 `options` 下的字段也带 `type`/`enum`/`default` 和说明，`targets` 字段有
@@ -242,10 +224,6 @@ host/port/user/password/name/kind 的语义说明。Agent 可以直接按返回�
 | `cluster_eth` | 无 |
 | `config_hugepage` | `hugepages_count`：目标页数；`nr_hugepages_path`、`meminfo_path`：文件路径 |
 | `stop_firewall` | `stop`：布尔值，`true` 表示检查后执行关闭命令 |
-| `cpu_os_connect` | `commands`：字符串数组，按顺序在目标 CPU OS 上执行 |
-| `cpu_bmc_connect` 等其余 11 个 connect 工具 | `commands`：字符串数组；目标连接类型由工具名决定（BMC、1213、SFU COM、RoCE、SMN、5808 等），**仅支持远端目标** |
-| `npu_os_connect` | `commands`：字符串数组；按 `-rank`（默认 0-7）登录本机或远端 NPU OS 执行 |
-| `*_smn_connect`（6 个） | `command`：串口命令字符串；`indexes`：槽位编号数组或范围；`targets` 必须是远端 PodManager |
 | `check_version` | 无；对 `-ip`/xlsx 中的 CPU/NPU/SFU/RoCE BMC 目标执行版本查询，仅支持远端 BMC |
 | `ssh_check` | 无；按每个 target 的 `kind` 选择 SSH/Telnet/BMC 连接器做连通性验证，仅支持远端 |
 | `ping_check` | `rank`、`mode`（可省略）、`same_plane`、`pair_spec`、`xboard_pair_spec`、`link_mode`、`d2d_mode`、`d2d_main`、`server_rank`、`remote_plan`；`targets` 缺省表示本地，远端目标必须是 CPU OS |
@@ -286,5 +264,5 @@ host/port/user/password/name/kind 的语义说明。Agent 可以直接按返回�
 3. 确认 `command` 指向的解释器能 `import sprinkler.mcp_server`，路径为绝对路径。
 4. 只在 `mcp-manager.config.servers` 下增加/更新 `sprinkler`，保留同 map 下其它 server。
 5. 不要复制或打印用户密码；不在非交互场景触发 CLI 的 `input()`/`getpass`。
-6. 修改后验证 `tools/list` 有 39 个原始工具名，或在 DSH 新会话确认 39 个
+6. 修改后验证 `tools/list` 有 20 个原始工具名，或在 DSH 新会话确认 20 个
    `mcp__sprinkler__*` 名称。

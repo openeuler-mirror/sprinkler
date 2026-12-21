@@ -4,7 +4,7 @@ import copy
 import json
 from pathlib import Path
 
-from sprinkler.auto.bandwidth.topology.inventory import ClusterInventoryBuilder, ClusterPairBuilder, ClusterInventoryCollector, remote_inventory_parts, local_xboard_pairs, local_xboard_pairs_from_inventory
+from sprinkler.auto.bandwidth.topology.inventory import ClusterInventoryBuilder, ClusterPairBuilder, ClusterInventoryCollector, remote_inventory_parts, local_xboard_pairs, local_xboard_pairs_from_inventory, local_plane_pairs
 from sprinkler.auto.bandwidth.common import unique_ints, int_value, pair_result, xboard_pair_result, is_xboard_pair, display_reason, display_link, pair_flow_text, has_link_distinction, has_target_selector, args_mode_list, args_link_mode, selected_xboard_pairs, parse_pair_spec, DEFAULT_ROOTINFO, _is_ipv4, alltoall_enabled
 from sprinkler.auto.bandwidth.topology.rootinfo import RootInfoTopology
 from sprinkler.auto.bandwidth.common.route_conf import RouteConf
@@ -32,10 +32,9 @@ def partition_executable_pairs(pairs):
 
 def deduplicate_d2d_pairs(pairs):
     """去重: 每条无向 D2D 边只保留一份, 避免 A->B / B->A 重复打印.
-    intra_d2d 无 link-mode(链路恒为 topo), 按 (rank min, max) 无向去重;
-    xboard_d2d 才有 link-mode(L0/L1 等平面链路), 按 link + 无向端点对
-    (machine, rank) 去重, 使不同平面链路不被合并, A:0-B:1 与 A:1-B:0
-    两条不同链路不被误合并, 而 A:0-B:1 与 B:1-A:0 反向合并."""
+    intra_d2d 按 link + 无向 rank 对去重(A5 原有 topo 单链路行为不变,
+    A6 的 U0/U1 同平面配对不会被合并); xboard_d2d 按 link + 无向端点对
+    (machine, rank) 去重."""
     seen = set()
     result = []
     for pair in pairs:
@@ -43,7 +42,7 @@ def deduplicate_d2d_pairs(pairs):
         client = int_value(pair.get("client_rank"))
         server = int_value(pair.get("server_rank"))
         if kind == "intra_d2d" and client is not None and server is not None:
-            key = (kind, min(client, server), max(client, server))
+            key = (kind, display_link(pair.get("link")), min(client, server), max(client, server))
         elif kind == "xboard_d2d" and client is not None and server is not None:
             left = (str(pair.get("client_machine") or ""), client)
             right = (str(pair.get("server_machine") or ""), server)
@@ -86,7 +85,7 @@ def host_device_eid_pairs(mode, ranks, host_device_pairs):
                                  link="topo", ok=ok, reason=reason))
     return pairs
 
-def custom_d2d_eid_pairs(topology, custom_pairs, host_pairs=None):
+def custom_d2d_eid_pairs(topology, custom_pairs, host_pairs=None, link_mode="all"):
     inventory = ClusterInventoryBuilder().from_topology(None, topology, host_pairs)
     builder = ClusterPairBuilder(inventory, [inventory])
     topology_ranks = set(topology.entries.keys())
@@ -100,6 +99,11 @@ def custom_d2d_eid_pairs(topology, custom_pairs, host_pairs=None):
                                      link="", ok=False, reason=f"rank {missing} not in topology (available: {sorted(topology_ranks)})", execution_status="skipped"))
             continue
         if topology.direct_pair(client_rank, server_rank):
+            plane_pairs = local_plane_pairs(topology, inventory, client_rank, server_rank,
+                                            "one-to-many", link_mode)
+            if plane_pairs:
+                pairs.extend(plane_pairs)
+                continue
             source = topology.route_endpoint("NPU", client_rank, topology.adjacency.get((client_rank, server_rank), ""))
             destination = topology.route_endpoint("NPU", server_rank, topology.adjacency.get((server_rank, client_rank), ""))
             link = "topo"
@@ -229,10 +233,10 @@ class EidPairPlanContext:
                 pair_spec = str(getattr(self.args, "pair_spec", "") or "").strip()
                 if pair_spec:
                     custom_pairs = parse_pair_spec(pair_spec)
-                    pairs += custom_d2d_eid_pairs(topology, custom_pairs, host_pairs)
+                    pairs += custom_d2d_eid_pairs(topology, custom_pairs, host_pairs, self.link_mode)
                 else:
                     inventory = ClusterInventoryBuilder().from_topology(None, topology, host_pairs)
-                    pairs += local_xboard_pairs_from_inventory(topology, inventory, ranks, link_mode="all",
+                    pairs += local_xboard_pairs_from_inventory(topology, inventory, ranks, link_mode=self.link_mode,
                                                                d2d_mode=getattr(self.args, "d2d_mode", "one-to-many"),
                                                                master_rank=getattr(self.args, "d2d_main", None))
             else:

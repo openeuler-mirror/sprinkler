@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sprinkler.auto.bandwidth.common.route_conf import RouteConf, RouteEndpoint
-from sprinkler.auto.bandwidth.common import unique_ints, int_value
+from sprinkler.auto.bandwidth.common import unique_ints, int_value, link_names
 
 # d2d 链路固定使用 net_layer=0。
 # A5(Atlas 850): link_type=PEER2PEER, 边两端都有 local_a/local_b, NPU 间直连;
@@ -27,17 +27,20 @@ class RankEntry:
     link2: str
 
 class RootInfoTopology:
-    PLANE_NAMES = {0: {"0", "l0", "link0", "plane0", "plane_pg0", "plane_pg_0"},
-                   1: {"1", "l1", "link1", "plane1", "plane_pg1", "plane_pg_1"}}
+    PLANE_NAMES = {0: {"0", "u0", "l0", "link0", "plane0", "plane_pg0", "plane_pg_0"},
+                   1: {"1", "u1", "l1", "link1", "plane1", "plane_pg1", "plane_pg_1"}}
 
     L2_PLANE_NAMES = {"2", "l2", "link2", "ubg", "plane_ubg", "supernode", "cluster"}
+    PLANE_LINK_FIELDS = {"U0": "link0", "U1": "link1"}
 
-    def __init__(self, rootinfo_path, topo_path, entries, adjacency, groups, root_data=None, topo_data=None):
+    def __init__(self, rootinfo_path, topo_path, entries, adjacency, groups, root_data=None, topo_data=None,
+                 plane_links_in_layer0=False):
         self.rootinfo_path = Path(rootinfo_path).expanduser()
         self.topo_path = Path(topo_path).expanduser() if topo_path else None
         self.entries = dict(entries)
         self.adjacency = dict(adjacency)
         self.rank_groups = tuple(tuple(group) for group in groups)
+        self.plane_links_in_layer0 = bool(plane_links_in_layer0)
         self._root_data = root_data
         self._topo_data = topo_data
         self._device_edges_cache = None
@@ -49,7 +52,8 @@ class RootInfoTopology:
         adjacency = cls.build_adjacency(root_data, topo_data, entries) if topo_data else {}
         groups = cls.build_groups(topo_data or {}, entries)
         return cls(rootinfo_path, topo_path, entries, adjacency, groups,
-                   root_data=root_data, topo_data=topo_data)
+                   root_data=root_data, topo_data=topo_data,
+                   plane_links_in_layer0=cls.uses_layer0_plane_links(root_data))
 
     @classmethod
     def load(cls, rootinfo_path):
@@ -91,17 +95,32 @@ class RootInfoTopology:
         planes = sorted(selected_local_ids or set(source))
         return [(source[plane], target[plane]) for plane in planes if plane in source and plane in target]
 
-    def endpoint(self, rank, link="L0"):
+    def endpoint(self, rank, link="U0"):
         entry = self.entries.get(int(rank))
         if entry is None:
             raise ValueError(f"rank missing in rootinfo: {rank}")
-        link_name = str(link or "L0").upper()
-        links = {"L0": entry.link0, "LINK0": entry.link0, "0": entry.link0,
-                 "L1": entry.link1, "LINK1": entry.link1, "1": entry.link1,
+        link_name = str(link or "U0").upper()
+        links = {"U0": entry.link0, "LINK0": entry.link0, "0": entry.link0, "L0": entry.link0,
+                 "U1": entry.link1, "LINK1": entry.link1, "1": entry.link1, "L1": entry.link1,
                  "L2": entry.link2, "LINK2": entry.link2, "2": entry.link2,
                  "UBG": entry.link2, "SUPERNODE": entry.link2, "CLUSTER": entry.link2}
         eid_hex = links.get(link_name, entry.link0)
         return self.route_endpoint("NPU", rank, eid_hex), link_name
+
+    def plane_links(self, client_rank, server_rank, link_mode="all"):
+        """A6 layer0 平面格式下返回同平面配对的 (link, client_eid, server_eid) 列表。"""
+        if not self.plane_links_in_layer0:
+            return []
+        client = self.entries.get(int(client_rank))
+        server = self.entries.get(int(server_rank))
+        if client is None or server is None:
+            return []
+        pairs = []
+        for name in link_names(link_mode):
+            field = self.PLANE_LINK_FIELDS.get(name)
+            if field:
+                pairs.append((name, getattr(client, field), getattr(server, field)))
+        return pairs
 
     @staticmethod
     def route_endpoint(role, rank, eid_hex):
@@ -125,12 +144,28 @@ class RootInfoTopology:
         for index, (item, group, local_id) in enumerate(layout):
             device_id = int_value(item.get("device_id"), index)
             rank = group * max(width, 1) + local_id
-            # 严格分层: xd2d(L0/L1) 只取 net_layer=1, ubg(L2) 只取 net_layer=2
-            link0, link1 = cls.pick_links(cls.level_addrs(item, 1))
+            link0, link1 = cls.rank_plane_links(item)
             link2 = cls.pick_layer2_link(cls.level_addrs(item, 2))
             entries[rank] = RankEntry(rank=rank, device_id=device_id, local_id=local_id, group=group,
                                       link0=link0, link1=link1, link2=link2)
         return entries
+
+    @classmethod
+    def rank_plane_links(cls, item):
+        # 严格分层取 net_layer=1; A6 的 net_layer=0 + plane_0/plane_1 格式回退取平面 EID
+        layer1_addrs = cls.level_addrs(item, 1)
+        if layer1_addrs:
+            return cls.pick_links(layer1_addrs)
+        plane_addrs = [addr for addr in cls.level_addrs(item, 0)
+                       if cls.plane_of(addr) in {0, 1}]
+        return cls.pick_links(plane_addrs) if plane_addrs else ("", "")
+
+    @classmethod
+    def uses_layer0_plane_links(cls, root_data):
+        items = [item for item in root_data.get("rank_list") or [] if isinstance(item, dict)]
+        return (not any(cls.level_addrs(item, 1) for item in items)
+                and any(cls.plane_of(addr) in {0, 1}
+                        for item in items for addr in cls.level_addrs(item, 0)))
 
     @staticmethod
     def rank_layout(items):
@@ -156,18 +191,22 @@ class RootInfoTopology:
                 if isinstance(addr, dict) and addr.get("addr")]
 
     @classmethod
+    def plane_of(cls, addr):
+        text = str((addr or {}).get("plane_id") or "").strip().lower().replace("-", "_")
+        parts = [part for part in text.split("_") if part]
+        if text in cls.PLANE_NAMES[0]:
+            return 0
+        if text in cls.PLANE_NAMES[1]:
+            return 1
+        if parts and parts[-1] in {"0", "1"} and ("plane" in parts or "pg" in parts):
+            return int(parts[-1])
+        return None
+
+    @classmethod
     def pick_links(cls, addrs):
         by_plane = {}
         for addr in addrs:
-            text = str(addr.get("plane_id") or "").strip().lower().replace("-", "_")
-            parts = [part for part in text.split("_") if part]
-            plane = None
-            if text in cls.PLANE_NAMES[0]:
-                plane = 0
-            elif text in cls.PLANE_NAMES[1]:
-                plane = 1
-            elif parts and parts[-1] in {"0", "1"} and ("plane" in parts or "pg" in parts):
-                plane = int(parts[-1])
+            plane = cls.plane_of(addr)
             if plane in {0, 1}:
                 by_plane[plane] = addr
         if by_plane:

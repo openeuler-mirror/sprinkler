@@ -15,6 +15,7 @@ from sprinkler.auto.bandwidth.topology.inventory import (
     local_xboard_pairs_from_inventory,
 )
 from sprinkler.auto.bandwidth.topology.rootinfo import RootInfoTopology
+from sprinkler.auto.bandwidth.planning.eid_pairs import custom_d2d_eid_pairs, deduplicate_d2d_pairs
 
 
 def eid_hex(seed):
@@ -176,13 +177,75 @@ class A5Peer2PeerTest(unittest.TestCase):
     def test_rank_links_still_use_net_layer_1(self):
         topology, inventory = build(a5_rootinfo(), a5_topo())
         links = inventory["ranks"][0]["links"]
-        self.assertEqual(eid32(0x3000), links["L0"]["eid32"])
-        self.assertEqual(eid32(0x3001), links["L1"]["eid32"])
+        self.assertEqual(eid32(0x3000), links["U0"]["eid32"])
+        self.assertEqual(eid32(0x3001), links["U1"]["eid32"])
 
     def test_without_topo_strict_edge_pair_stays_empty(self):
         _topology, inventory = build(a5_rootinfo(), None)
         builder = ClusterPairBuilder(inventory, [inventory])
         self.assertIsNone(builder.strict_edge_pair(0, 1))
+
+
+def a6_plane_rootinfo(even_ports=False):
+    ports0 = [f"0/{port}" for port in range(20)]
+    ports1 = [f"1/{port}" for port in range(8, 16)]
+    if even_ports:
+        ports0, ports1 = ports0[::2], ports1[::2]
+    ranks = []
+    for device in range(2):
+        ranks.append({
+            "device_id": device, "local_id": device,
+            "level_list": [{"net_layer": 0, "rank_addr_list": [
+                {"addr_type": "EID", "addr": eid_hex(0x1000 * (device + 1)),
+                 "ports": ports0, "plane_id": "plane_0"},
+                {"addr_type": "EID", "addr": eid_hex(0x2000 * (device + 1)),
+                 "ports": ports1, "plane_id": "plane_1"},
+            ]}],
+        })
+    return {"version": "2.0", "rank_count": 2, "rank_list": ranks}
+
+
+def a6_plane_topo():
+    ports = [f"0/{port}" for port in range(20)] + [f"1/{port}" for port in range(8, 16)]
+    edges = [{
+        "net_layer": 0, "link_type": "PEER2NET", "topo_type": "CLOS",
+        "topo_instance_id": 0, "local_a": local, "local_a_ports": ports,
+        "position": "DEVICE",
+    } for local in range(2)]
+    return {"version": "2.0", "peer_list": [{"local_id": 0}, {"local_id": 1}], "edge_list": edges}
+
+
+class A6Layer0PlaneTest(unittest.TestCase):
+    def test_custom_d2d_pairs_use_same_plane_eids(self):
+        topology, inventory = build(a6_plane_rootinfo(), a6_plane_topo())
+        self.assertTrue(topology.plane_links_in_layer0)
+        links = inventory["ranks"][0]["links"]
+        self.assertEqual(eid32(0x1000), links["U0"]["eid32"])
+        self.assertEqual(eid32(0x2000), links["U1"]["eid32"])
+        for even_ports in (False, True):
+            topology, _inventory = build(a6_plane_rootinfo(even_ports), a6_plane_topo())
+            all_pairs = custom_d2d_eid_pairs(topology, [(0, 1)], link_mode="all")
+            self.assertEqual(["U0", "U1"], [pair["link"] for pair in all_pairs])
+            self.assertEqual((eid32(0x1000), eid32(0x2000)),
+                             (all_pairs[0]["client_eid32"], all_pairs[0]["server_eid32"]))
+            self.assertEqual((eid32(0x2000), eid32(0x4000)),
+                             (all_pairs[1]["client_eid32"], all_pairs[1]["server_eid32"]))
+            self.assertEqual(2, len(deduplicate_d2d_pairs(all_pairs)))
+            l0 = custom_d2d_eid_pairs(topology, [(0, 1)], link_mode="u0")
+            l1 = custom_d2d_eid_pairs(topology, [(0, 1)], link_mode="u1")
+            self.assertEqual([(eid32(0x1000), eid32(0x2000))],
+                             [(pair["client_eid32"], pair["server_eid32"]) for pair in l0])
+            self.assertEqual([(eid32(0x2000), eid32(0x4000))],
+                             [(pair["client_eid32"], pair["server_eid32"]) for pair in l1])
+
+    def test_local_d2d_planning_keeps_planes_separate(self):
+        topology, inventory = build(a6_plane_rootinfo(), a6_plane_topo())
+        pairs = local_xboard_pairs_from_inventory(
+            topology, inventory, [0, 1], link_mode="all",
+            d2d_mode="many-to-one", master_rank=0)
+        self.assertEqual(["U0", "U1"], [pair["link"] for pair in pairs])
+        self.assertTrue(all(pair["ok"] for pair in pairs))
+        self.assertEqual(2, len(deduplicate_d2d_pairs(pairs)))
 
 
 if __name__ == "__main__":

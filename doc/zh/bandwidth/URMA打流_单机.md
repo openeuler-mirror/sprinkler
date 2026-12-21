@@ -9,7 +9,7 @@
 | `h2d` | CPU → NPU，使用 host/device EID |
 | `d2h` | NPU → CPU，使用 host/device EID |
 | `d2d` | NPU → NPU，本机拓扑组对 |
-| `xd2d` | NPU → NPU，走本机出框口 L0/L1 |
+| `xd2d` | NPU → NPU，走本机出框口 U0/U1（分别对应 udie0/udie1） |
 | `ubg` | NPU → NPU，走 UBG L2 |
 | `all` | h2d + d2h + d2d（默认），不含 `xd2d`/`ubg` |
 | `uboe` | NPU → NPU，走本机以太参数面（UBOE） |
@@ -41,14 +41,14 @@ sprinkler -urma-bandwidth -mode d2d -rank 0-7
 sprinkler -urma-bandwidth -mode h2d,d2h -rank 4-7
 ```
 
-### 3. 选择 NPU→NPU 的链路端口
+### 3. 选择 NPU→NPU 的芯片
 
 ```bash
-# 走本机出框口 L0/L1（默认 all 平面）；默认多对一，client 为 NPU1-7，server 为 NPU0
+# 走本机出框口 U0/U1（默认 all）；默认多对一，client 为 NPU1-7，server 为 NPU0
 sprinkler -urma-bandwidth -mode xd2d -rank 0-7
 
-# 只走 L1 平面，选中的卡两两互打；每张卡在不同流里既作 client 也作 server
-sprinkler -urma-bandwidth -mode xd2d -rank 0-7 -link-mode l1 -d2d-mode alltoall
+# 只选 U1 芯片（udie1），选中的卡两两互打；每张卡在不同流里既作 client 也作 server
+sprinkler -urma-bandwidth -mode xd2d -rank 0-7 -link-mode u1 -d2d-mode alltoall
 
 # 走 UBG L2；组对规则同 xd2d
 sprinkler -urma-bandwidth -mode ubg -rank 0-7
@@ -162,7 +162,7 @@ sprinkler -urma-cmd -mode d2d -rank 0-7
 | `-pair` | 空 | 自定义 D2D 对，格式 `client-server,client-server`，如 `0-1,2-3` |
 | `-d2d-mode` | `many-to-one` | `many-to-one`（多对一）、`one-to-many`（一对多）用于本机 `d2d`/`uboe`；`alltoall`（全互联）本机与跨机通用 |
 | `-d2d-main` | rank 列表第一个（0-7 时为 NPU0） | D2D 中心卡；`many-to-one` 的汇集点 / `one-to-many` 的发送点 |
-| `-link-mode` | `all` | `xd2d` 链路平面：`all`/`both`（L0+L1）、`l0`、`l1`；`ubg` 固定 L2 |
+| `-link-mode` | `all` | `xd2d`/`d2d` 芯片选择：`all`/`both`（U0+U1）、`u0`、`u1`；U0/U1 分别对应 udie0/udie1；`ubg` 固定 L2；d2d 的芯片对应 rootinfo 的 plane_0/plane_1 |
 | `-same-plane` | 关 | 同平面位置配对（按 rootinfo 分组的相同 local_id） |
 | `-xboard-pair` | 空 | 显式跨板 client-server rank 对，如 `0-1,2-3` |
 | `-single` | 关 | 去掉默认的 `-B`，改为单向打流 |

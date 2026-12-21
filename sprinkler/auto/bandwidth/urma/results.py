@@ -301,7 +301,7 @@ class UrmaBandwidthResultView:
             #     parts.append(f"server_eid={server_eid}")
             parts = [p for p in parts if p]
         link = link_suffix(link_text)
-        link = link or (link_mode if link_mode in {"l0", "l1", "ubg", "all"} else "")
+        link = link or (link_mode if link_mode in {"u0", "u1", "ubg", "all"} else "")
         if link:
             parts.append(f"link={link}")
         ping_ok = bool(result.get("ping", result.get("execution_status") != "ping_failed"))

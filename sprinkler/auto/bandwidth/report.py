@@ -14,7 +14,7 @@ SHEET_FIELDS = (("client_mean", "client_bw_average", "client_bw_samples"),
 SHEET_NAME_RE = re.compile(r"[:\\/?*\[\]]")
 NPU_LABEL_RE = re.compile(r"^NPU(\d+)$")
 PAIR_LABEL_RE = re.compile(r"^NPU(\d+)->NPU(\d+)")
-TAB_COLORS = {"l0": "4F81BD", "l1": "70AD47", "l2": "FFC000", "all": "A5A5A5"}
+TAB_COLORS = {"u0": "4F81BD", "u1": "70AD47", "l2": "FFC000", "all": "A5A5A5"}
 UNIT = "MB/s"
 SELF_CELL = "\u2014\u2014"
 

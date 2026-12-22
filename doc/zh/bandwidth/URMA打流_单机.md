@@ -180,7 +180,7 @@ sprinkler -urma-cmd -mode d2d -rank 0-7
 | `-same-plane` | 关 | 同平面位置配对（按 rootinfo 分组的相同 local_id） |
 | `-xboard-pair` | 空 | 显式跨板 client-server rank 对，如 `0-1,2-3` |
 | `-single` | 关 | 去掉默认的 `-B`，改为单向打流 |
-| `-machine-type` | 空 | 机型：`a5_server`（xd2d）、`a6_server`（d2d）；启用物理端口打流，需配合 `-macros` |
+| `-machine-type` | 空 | 机型：`a5_server`（xd2d）、`a6_server`（d2d）；启用物理端口打流，端口从 rootinfo 自动发现；`-pair`/`-macros`/`-udie` 均可选 |
 
 ### urma_perftest 参数
 

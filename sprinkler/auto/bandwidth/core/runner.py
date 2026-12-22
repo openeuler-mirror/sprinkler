@@ -272,22 +272,31 @@ def run_physical_port_bandwidth(args, run_log):
 
     machine_type = getattr(args, "machine_type", None)
     port_groups = discover_port_specs(args, run_log=run_log)
-    batches = partition_non_conflicting(base_pairs)
+
+    # Separate ok=False pairs (e.g. missing EID) so they appear once, not N times
+    failed_pairs = [p for p in base_pairs if not p.get("ok", True)]
+    ok_pairs = [p for p in base_pairs if p.get("ok", True)]
+    if failed_pairs:
+        run_log.log("WARN",
+            f"phy_port: {len(failed_pairs)} base pair(s) with ok=False "
+            f"(will report once, not per port)")
+    batches = partition_non_conflicting(ok_pairs)
 
     total_specs = sum(len(macros_to_port_specs(udie, macros, machine_type))
                       for udie, macros in port_groups)
     total_rounds = total_specs * len(batches)
 
     run_log.info(f"phy_port phase={mode} base_pairs={len(base_pairs)} "
+                 f"ok={len(ok_pairs)} failed={len(failed_pairs)} "
                  f"ranks={ranks} auto_pair={not bool(pair_spec)} "
                  f"udies={len(port_groups)} batches={len(batches)} "
                  f"total_rounds={total_rounds}")
     for udie, macros in port_groups:
         run_log.info(f"phy_port udie={udie} macros={macros}")
 
-    if not base_pairs:
+    if not ok_pairs:
         run_log.info("phy_port: no executable base pairs")
-        return []
+        return list(failed_pairs)
 
     executor = UrmaCommandExecutor(args=phase_args)
     resolver = UrmaShowResolver(executor)
@@ -297,7 +306,7 @@ def run_physical_port_bandwidth(args, run_log):
                                bw_threshold=threshold)
 
     round_num = 0
-    all_results = []
+    all_results = list(failed_pairs)
     for udie, macros in port_groups:
         specs = macros_to_port_specs(udie, macros, machine_type)
         for spec in specs:

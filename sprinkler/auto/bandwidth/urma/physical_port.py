@@ -11,7 +11,6 @@ drive the actual traffic or command preview.
 """
 
 import re
-import sys
 
 from sprinkler.auto.bandwidth.common.pairs import pair_result
 from sprinkler.auto.bandwidth.common.route_conf import RouteConf
@@ -20,7 +19,6 @@ from sprinkler.base.ranges import parse_range
 # ── machine-type configuration ──────────────────────────────────────────────
 #   die_offset    : hex offset per die (0x40); d1 base = 0x40, d2 base = 0x80.
 #   port_stride   : multiplier per macro number; A5=1, A6=2.
-#   default_macros: suggested macro range for this machine type (shown in error).
 #   allowed_modes : bandwidth modes that support physical-port testing.
 #
 #   Formula: eid_3rd = udie * die_offset + macro * port_stride
@@ -33,14 +31,12 @@ MACHINE_CONFIGS = {
     "a5_server": {
         "die_offset": 0x40,
         "port_stride": 1,
-        "default_macros": "1-8",
         "allowed_modes": {"xd2d"},
         "net_layer": 1,
     },
     "a6_server": {
         "die_offset": 0x40,
         "port_stride": 2,
-        "default_macros": "0-7",
         "allowed_modes": {"d2d"},
         "net_layer": 0,
     },
@@ -153,17 +149,14 @@ def _eid_port_number(eid32):
 
 # ── CLI flag detection ───────────────────────────────────────────────────────
 
-def _argv_has_flag(name):
-    """Return True when *name* (e.g. ``"-macros"``) was explicitly passed on the CLI."""
-    return any(arg.startswith(name) for arg in sys.argv[1:])
-
-
 def _has_explicit_macros():
-    return _argv_has_flag("-macros") or _argv_has_flag("--macros")
+    from sprinkler.utils.utils import argv_has_flag
+    return argv_has_flag("-macros")
 
 
 def _has_explicit_udie():
-    return _argv_has_flag("-udie") or _argv_has_flag("--udie")
+    from sprinkler.utils.utils import argv_has_flag
+    return argv_has_flag("-udie")
 
 
 # ── rootinfo-based port discovery ────────────────────────────────────────────
@@ -219,7 +212,7 @@ def discover_port_specs(args, run_log):
     Parameters
     ----------
     args : namespace
-    log : logger-like object with ``.info()`` / ``.warning()``
+    run_log : RunLog instance with ``.info()`` / ``.log(level, msg)``
 
     Returns
     -------
@@ -265,7 +258,7 @@ def discover_port_specs(args, run_log):
             return list(discovered.items())
         raise ValueError(
             f"-machine-type {machine_type}: rootinfo unavailable and neither "
-            f"-udie nor -macros specified; pass both explicitly")
+            f"-udie nor -macros specified")
 
     if has_udie and not has_macros:
         # Case 2: only -udie → use discovered macros for that udie
@@ -277,7 +270,7 @@ def discover_port_specs(args, run_log):
                 f"available: {avail_text}")
         raise ValueError(
             f"-udie {user_udie} specified but rootinfo unavailable and "
-            f"-macros not specified; pass -macros explicitly")
+            f"-macros not specified")
 
     if has_macros and not has_udie:
         # Case 3: only -macros → intersect with discovered per udie
@@ -300,8 +293,14 @@ def discover_port_specs(args, run_log):
         # No rootinfo: default to udie=0 (matches old behaviour)
         return [(0, user_macros)]
 
-    # Case 4: both specified → use as-is
+    # Case 4: both specified → use as-is, warn about unrecognised macros
     user_macros = parse_range(user_macros_text)
+    if discovered and user_udie in discovered:
+        missing = [m for m in user_macros if m not in discovered[user_udie]]
+        if missing:
+            run_log.log("WARN",
+                f"udie={user_udie}: macros {missing} not in discovered "
+                f"{discovered[user_udie]}, will attempt anyway")
     return [(user_udie, user_macros)]
 
 

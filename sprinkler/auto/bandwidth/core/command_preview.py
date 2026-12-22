@@ -70,12 +70,9 @@ class UrmaCommandAction:
 
         validate_phy_port_args(self.args)
         pair_spec = str(getattr(self.args, "pair_spec", "") or "").strip()
-        if pair_spec:
-            _, ranks, base_pairs = plan_eid_pairs(self.args, self.run_log)
-        else:
-            base_pairs = auto_discover_pairs()
-            ranks = sorted({p.get("client_rank") for p in base_pairs}
-                           | {p.get("server_rank") for p in base_pairs})
+        base_pairs = auto_discover_pairs(pair_spec or None)
+        ranks = sorted({p.get("client_rank") for p in base_pairs}
+                       | {p.get("server_rank") for p in base_pairs})
         machine_type = getattr(self.args, "machine_type", None)
         port_groups = discover_port_specs(self.args)
         resolver = UrmaShowResolver(UrmaCommandExecutor(self.args))

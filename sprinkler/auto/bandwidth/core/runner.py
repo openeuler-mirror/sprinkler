@@ -266,14 +266,9 @@ def run_physical_port_bandwidth(args, run_log):
     phase_args = SimpleNamespace(**{**vars(args), "mode": mode})
 
     pair_spec = str(getattr(args, "pair_spec", "") or "").strip()
-    if pair_spec:
-        _, ranks, base_pairs = plan_eid_pairs(phase_args, run_log)
-        base_pairs, skipped = partition_executable_pairs(base_pairs)
-    else:
-        base_pairs = auto_discover_pairs()
-        ranks = sorted({p.get("client_rank") for p in base_pairs}
-                       | {p.get("server_rank") for p in base_pairs})
-        skipped = 0
+    base_pairs = auto_discover_pairs(pair_spec or None)
+    ranks = sorted({p.get("client_rank") for p in base_pairs}
+                   | {p.get("server_rank") for p in base_pairs})
 
     machine_type = getattr(args, "machine_type", None)
     port_groups = discover_port_specs(args)

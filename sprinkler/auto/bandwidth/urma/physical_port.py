@@ -311,38 +311,46 @@ def validate_phy_port_args(args):
 
 # ── auto NPU discovery and sequential pairing ───────────────────────────────
 
-def auto_discover_pairs():
-    """Discover all local NPUs and pair them sequentially: (0,1), (2,3), …
+def auto_discover_pairs(pair_spec=None):
+    """Build base pairs from ``/proc/asdrv_ub/pair_info``.
 
-    Uses ``get_host_and_device_pairs()`` to enumerate available NPU ranks.
-    If the total count is odd, the last unpaired rank is silently ignored.
+    When *pair_spec* is given (e.g. ``"1-0,2-3"``), use those rank
+    combinations.  Otherwise discover all local NPUs and pair them
+    sequentially: (0,1), (2,3), … (odd count → last rank ignored).
 
     Returns
     -------
     list[dict]
         Base pairs suitable for :func:`resolve_physical_port_pairs`.
-        Each pair carries the same fields as ``plan_eid_pairs`` output
-        (kind, scope, runner, client/server rank/target/eid32/execute_eid).
     """
+    from sprinkler.auto.bandwidth.common.pairs import parse_pair_spec
     from sprinkler.config.host_device_pairs import get_host_and_device_pairs
 
     host_pairs = get_host_and_device_pairs()
-    ranks = sorted(host_pairs.keys())
-    if len(ranks) % 2 != 0:
-        ranks = ranks[:-1]
+
+    if pair_spec:
+        rank_combos = parse_pair_spec(pair_spec)
+    else:
+        ranks = sorted(host_pairs.keys())
+        if len(ranks) % 2 != 0:
+            ranks = ranks[:-1]
+        rank_combos = [(ranks[i], ranks[i + 1]) for i in range(0, len(ranks), 2)]
 
     pairs = []
-    for i in range(0, len(ranks), 2):
-        c_rank, s_rank = ranks[i], ranks[i + 1]
-        c_eid = RouteConf.format_eid32(host_pairs[c_rank][1])
-        s_eid = RouteConf.format_eid32(host_pairs[s_rank][1])
+    for c_rank, s_rank in rank_combos:
+        c_vals = host_pairs.get(c_rank)
+        s_vals = host_pairs.get(s_rank)
+        c_eid = RouteConf.format_eid32(c_vals[1]) if c_vals and len(c_vals) > 1 else ""
+        s_eid = RouteConf.format_eid32(s_vals[1]) if s_vals and len(s_vals) > 1 else ""
+        ok = bool(c_eid and s_eid)
         pairs.append(pair_result(
             "intra_d2d", "intra", "npu",
             client={"rank": c_rank, "target": f"NPU{c_rank}",
                     "eid32": c_eid, "execute_eid": c_eid},
             server={"rank": s_rank, "target": f"NPU{s_rank}",
                     "eid32": s_eid, "execute_eid": s_eid},
-            link="auto", ok=True, reason="ready"))
+            link="auto", ok=ok,
+            reason="ready" if ok else "execute_eid missing"))
     return pairs
 
 

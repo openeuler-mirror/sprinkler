@@ -279,7 +279,7 @@ def run_physical_port_bandwidth(args, run_log):
     total_rounds = total_specs * len(batches)
 
     run_log.info(f"phy_port phase={mode} base_pairs={len(base_pairs)} "
-                 f"ranks={ranks} skipped={skipped} auto_pair={not bool(pair_spec)} "
+                 f"ranks={ranks} auto_pair={not bool(pair_spec)} "
                  f"udies={len(port_groups)} batches={len(batches)} "
                  f"total_rounds={total_rounds}")
     for udie, macros in port_groups:

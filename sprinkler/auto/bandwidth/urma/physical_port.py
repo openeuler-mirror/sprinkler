@@ -213,8 +213,13 @@ def _parse_rootinfo_ports(addr_entries, machine_type):
     return {udie: sorted(macros) for udie, macros in sorted(result.items())}
 
 
-def discover_port_specs(args):
+def discover_port_specs(args, run_log):
     """Discover physical port specs from rootinfo, applying user overrides.
+
+    Parameters
+    ----------
+    args : namespace
+    log : logger-like object with ``.info()`` / ``.warning()``
 
     Returns
     -------
@@ -252,6 +257,7 @@ def discover_port_specs(args):
             f"udie={u} macros={ms}" for u, ms in sorted(discovered.items()))
     else:
         avail_text = "none (rootinfo unavailable)"
+    run_log.info("discover_port_specs: available ports: %s", avail_text)
 
     if not has_udie and not has_macros:
         # Case 1: no user input → use all discovered ports
@@ -274,14 +280,27 @@ def discover_port_specs(args):
             f"-macros not specified; pass -macros explicitly")
 
     if has_macros and not has_udie:
-        # Case 3: only -macros → apply to all discovered udies
+        # Case 3: only -macros → intersect with discovered per udie
         user_macros = parse_range(user_macros_text)
         if discovered:
-            return [(udie, user_macros) for udie in sorted(discovered)]
+            result = []
+            for udie in sorted(discovered):
+                valid = [m for m in user_macros if m in discovered[udie]]
+                if valid:
+                    result.append((udie, valid))
+                else:
+                    run_log.warning(
+                        "udie=%d: -macros %s has no overlap with valid %s, skipped",
+                        udie, user_macros, discovered[udie])
+            if not result:
+                raise ValueError(
+                    f"-macros {user_macros_text} has no overlap with any "
+                    f"discovered port; available: {avail_text}")
+            return result
         # No rootinfo: default to udie=0 (matches old behaviour)
         return [(0, user_macros)]
 
-    # Case 4: both specified → use as-is, log available options
+    # Case 4: both specified → use as-is
     user_macros = parse_range(user_macros_text)
     return [(user_udie, user_macros)]
 

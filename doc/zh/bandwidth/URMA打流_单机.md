@@ -121,8 +121,8 @@ sprinkler -uboe-env-check -rank 0-7
 |---------|-----------|------|
 | 未传 | 未传 | 自动发现所有 udie 和 macro，全量测试 |
 | 已传 | 未传 | 使用指定 udie，macro 从 rootinfo 自动填充 |
-| 未传 | 已传 | 所有发现的 udie 均使用指定 macro |
-| 已传 | 已传 | 使用用户指定的值（即使超出 rootinfo 范围） |
+| 未传 | 已传 | 所有发现的 udie 均使用指定 macro（但不超出 rootinfo 范围） |
+| 已传 | 已传 | 强制使用用户指定的值（即使超出 rootinfo 范围，但会 warning 提示） |
 
 省略 `-pair` 时自动发现所有 NPU 并两两顺序配对（奇数张卡忽略最后一张）。
 

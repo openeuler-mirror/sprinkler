@@ -257,7 +257,7 @@ def discover_port_specs(args, run_log):
             f"udie={u} macros={ms}" for u, ms in sorted(discovered.items()))
     else:
         avail_text = "none (rootinfo unavailable)"
-    run_log.info("discover_port_specs: available ports: %s", avail_text)
+    run_log.info(f"discover_port_specs: available ports: {avail_text}")
 
     if not has_udie and not has_macros:
         # Case 1: no user input → use all discovered ports
@@ -289,9 +289,9 @@ def discover_port_specs(args, run_log):
                 if valid:
                     result.append((udie, valid))
                 else:
-                    run_log.warning(
-                        "udie=%d: -macros %s has no overlap with valid %s, skipped",
-                        udie, user_macros, discovered[udie])
+                    run_log.log("WARN",
+                        f"udie={udie}: -macros {user_macros} has no overlap "
+                        f"with valid {discovered[udie]}, skipped")
             if not result:
                 raise ValueError(
                     f"-macros {user_macros_text} has no overlap with any "

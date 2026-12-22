@@ -271,7 +271,7 @@ def run_physical_port_bandwidth(args, run_log):
                    | {p.get("server_rank") for p in base_pairs})
 
     machine_type = getattr(args, "machine_type", None)
-    port_groups = discover_port_specs(args, log=run_log)
+    port_groups = discover_port_specs(args, run_log=run_log)
     batches = partition_non_conflicting(base_pairs)
 
     total_specs = sum(len(macros_to_port_specs(udie, macros, machine_type))

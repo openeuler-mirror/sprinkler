@@ -74,7 +74,7 @@ class UrmaCommandAction:
         ranks = sorted({p.get("client_rank") for p in base_pairs}
                        | {p.get("server_rank") for p in base_pairs})
         machine_type = getattr(self.args, "machine_type", None)
-        port_groups = discover_port_specs(self.args)
+        port_groups = discover_port_specs(self.args, run_log=self.run_log)
         resolver = UrmaShowResolver(UrmaCommandExecutor(self.args))
         all_expanded = []
         for udie, macros in port_groups:

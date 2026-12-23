@@ -7,6 +7,7 @@ import os
 import shlex
 import socket
 import subprocess
+import sys
 import datetime
 import posixpath
 import threading
@@ -689,12 +690,37 @@ def _load_shared_no_pass_credentials(hwpw, rtpw):
             values.get("RootPassword", default_root_password))
 
 
+class _StreamTee:
+    """Write feature output both to the caller's stdout and to the captured buffer."""
+
+    def __init__(self, *streams):
+        self._streams = streams
+
+    def write(self, text):
+        size = 0
+        for stream in self._streams:
+            try:
+                size = max(size, stream.write(text) or 0)
+            except Exception:
+                pass
+        if "\n" in text:
+            self.flush()
+        return size
+
+    def flush(self):
+        for stream in self._streams:
+            try:
+                stream.flush()
+            except Exception:
+                pass
+
+
 def _run_remote_no_pass(request):
     """Configure CPU-OS-to-NPU-OS passwordless SSH on each remote CPU OS."""
     output = io.StringIO()
     errors = []
     overall_ok = True
-    with redirect_stdout(output):
+    with redirect_stdout(_StreamTee(sys.stdout, output)):
         hwpw = str(request.options.get("hwpw") or "")
         rtpw = str(request.options.get("rtpw") or "")
         config_file, password, root_password = _load_shared_no_pass_credentials(hwpw, rtpw)
@@ -903,7 +929,9 @@ def _remote_no_pass_target(request, target, password, root_password):
                 if candidate and len(candidate) >= 2:
                     pairs[rank] = candidate
             total = len(pairs)
-            print(f"开始配置: {total} 对  (并发 {min(jobs, total or 1)})")
+            workers = max(1, min(jobs, total or 1))
+            print(f"开始配置: {total} 对")
+            print(f"并发数: {workers}")
             if not total:
                 print("失败: 没有可配置的 host/device pair")
                 return False, [f"{target.host}: no host/device pair"]
@@ -954,17 +982,25 @@ def _remote_no_pass_target(request, target, password, root_password):
             if ssh_config_text:
                 _sftp_write_text(sftp, config_path, ssh_config_text)
 
+            print_lock = threading.Lock()
+
+            def report(payload):
+                with print_lock:
+                    print(payload["line"], flush=True)
+                return payload
+
             def process_pair(entry):
                 idx = entry["idx"]
                 host_alias = entry["host_alias"]
-                prefix = f"[{idx}/{total}] {host_alias}"
+                prefix = (f"[{idx}/{total}] {host_alias} "
+                          f"{entry['source_ip'] or '-'} -> {entry['target_ip'] or '-'}")
                 if not entry["valid"]:
-                    return {"kind": "ssh_fail", "host": host_alias,
-                            "line": f"{prefix} 跳过(无效IP)"}
+                    return report({"kind": "ssh_fail", "host": host_alias,
+                                   "line": f"{prefix}  跳过(无效IP)"})
                 try:
                     if _remote_quick_ssh_check(client, host_alias):
-                        return {"kind": "ssh_success",
-                                "line": f"{prefix} 已配置"}
+                        return report({"kind": "ssh_success",
+                                       "line": f"{prefix}  已配置"})
                     target_ip = entry["target_ip"]
                     source_ip = entry["source_ip"]
                     if _is_ipv6(target_ip):
@@ -974,30 +1010,27 @@ def _remote_no_pass_target(request, target, password, root_password):
                         ping_args = ["ping", "-c", "3", "-W", "2", "-w", "3", target_ip]
                     rc, _out, _err = _paramiko_exec(client, shlex.join(ping_args), 5)
                     if rc != 0:
-                        return {"kind": "ping_fail", "host": host_alias,
-                                "pair": f"{source_ip}->{target_ip}",
-                                "line": f"{prefix} 失败(Ping不通)"}
+                        return report({"kind": "ping_fail", "host": host_alias,
+                                       "pair": f"{source_ip}->{target_ip}",
+                                       "line": f"{prefix}  失败(Ping不通)"})
                     if _remote_setup_npu_key(client, host_alias, target_ip, source_ip,
                                              SSH_LOGIN_USER, root_password, pub_key,
                                              askpass_path):
-                        return {"kind": "ssh_success", "line": f"{prefix} 成功"}
-                    return {"kind": "ssh_fail", "host": host_alias,
-                            "line": f"{prefix} 失败(SSH配置)"}
+                        return report({"kind": "ssh_success", "line": f"{prefix}  成功"})
+                    return report({"kind": "ssh_fail", "host": host_alias,
+                                   "line": f"{prefix}  失败(SSH配置)"})
                 except Exception as exc:
-                    return {"kind": "ssh_fail", "host": host_alias,
-                            "line": f"{prefix} 失败(处理异常: {exc})"}
+                    return report({"kind": "ssh_fail", "host": host_alias,
+                                   "line": f"{prefix}  失败(处理异常: {exc})"})
 
             try:
-                results = run_parallel(
-                    entries, process_pair,
-                    workers=max(1, min(jobs, total or 1)), label="no-pass")
+                results = run_parallel(entries, process_pair, workers=workers,
+                                       label="no-pass")
             finally:
                 try:
                     sftp.remove(askpass_path)
                 except Exception:
                     pass
-            for item in results:
-                print(item["line"])
             ssh_success = sum(1 for item in results if item["kind"] == "ssh_success")
             ssh_fail = sum(1 for item in results if item["kind"] == "ssh_fail")
             ping_fail = sum(1 for item in results if item["kind"] == "ping_fail")
@@ -1024,7 +1057,8 @@ def no_pass_request_execute(args):
         print(f"error: {exc}")
         return 1
     result = run_feature(request)
-    if result.data and result.data.get("output"):
+    # Remote no_pass streams progress live; only the buffered local output needs replay.
+    if result.data and result.data.get("output") and all(t.is_local for t in request.targets):
         print(result.data["output"], end="")
     for error in result.errors:
         print(f"error: {error}")

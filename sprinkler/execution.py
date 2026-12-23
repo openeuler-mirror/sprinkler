@@ -155,10 +155,6 @@ def create_request_runner(request: RunRequest, run_log=None):
 
 
 def execute_commands(request: RunRequest, commands, on_result=None, run_log=None):
+    """Run commands on all targets; pass a list per target for different command lists."""
     runner = create_request_runner(request, run_log)
-    return runner.run(list(request.targets), list(commands), on_result=on_result)
-
-
-def execute_command_jobs(request: RunRequest, jobs, on_result=None, run_log=None):
-    runner = create_request_runner(request, run_log)
-    return runner.run_jobs(jobs, on_result=on_result)
+    return runner.run(list(request.targets), commands, on_result=on_result)

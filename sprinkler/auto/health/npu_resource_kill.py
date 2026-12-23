@@ -4,13 +4,13 @@ Kill all processes that are occupying the NPU.
 
 import re
 from collections import defaultdict
+from dataclasses import replace
 from typing import Dict, List
 
 from sprinkler.base.log import RunLog
 from sprinkler.cli_adapter import request_from_args
 from sprinkler.execution import (
     RunResult,
-    execute_command_jobs,
     execute_commands,
     register_feature,
     run_feature,
@@ -113,13 +113,19 @@ def _run_request(request, run_log=None):
 
     kill_outcomes = {}
     if kill_tasks:
-        jobs = [
-            (target, [f"kill -9 {process['pid']}" for process in unique])
-            for _index, target, unique, _item in kill_tasks
+        command_lists = [
+            [f"kill -9 {process['pid']}" for process in unique]
+            for _index, _target, unique, _item in kill_tasks
         ]
+        kill_request = replace(
+            request, targets=tuple(target for _index, target, _unique, _item in kill_tasks))
         try:
-            batches = execute_command_jobs(request, jobs, run_log=run_log)
-            for (index, _target, _unique, _item), kill_results in zip(kill_tasks, batches):
+            flat_results = execute_commands(
+                kill_request, command_lists, run_log=run_log) or []
+            offset = 0
+            for (index, _target, _unique, _item), commands in zip(kill_tasks, command_lists):
+                kill_results = flat_results[offset:offset + len(commands)]
+                offset += len(commands)
                 kill_outcomes[index] = (kill_results, None)
         except Exception as exc:
             for index, _target, _unique, _item in kill_tasks:

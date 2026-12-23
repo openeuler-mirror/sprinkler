@@ -10,7 +10,6 @@ from sprinkler.base.log import RunLog
 from sprinkler.cli_adapter import request_from_args
 from sprinkler.execution import (
     RunResult,
-    execute_command_jobs,
     execute_commands,
     register_feature,
     run_feature,
@@ -104,14 +103,18 @@ def _run_request(request, run_log=None):
     stop_outcomes = {}
     if pending:
         stop_commands = [command for command, _ in STOP_COMMANDS]
-        stop_jobs = [(request.targets[index], stop_commands) for index in pending]
+        pending_request = replace(
+            request, targets=tuple(request.targets[index] for index in pending))
         try:
-            stop_batches = execute_command_jobs(request, stop_jobs, run_log=run_log)
+            flat_stop_results = execute_commands(
+                pending_request, stop_commands, run_log=run_log) or []
         except Exception as exc:
             for index in pending:
                 stop_outcomes[index] = {"error": str(exc)}
         else:
-            for index, stop_results in zip(pending, stop_batches):
+            step = len(STOP_COMMANDS)
+            for pos, index in enumerate(pending):
+                stop_results = flat_stop_results[pos * step:(pos + 1) * step]
                 if len(stop_results) != len(STOP_COMMANDS):
                     stop_outcomes[index] = {"count_error": True}
                 else:
@@ -121,18 +124,21 @@ def _run_request(request, run_log=None):
                 if "stop_results" in stop_outcomes[index]
             ]
             if after_pending:
-                after_jobs = [
-                    (request.targets[index], check_commands) for index in after_pending
-                ]
+                after_request = replace(
+                    request,
+                    targets=tuple(request.targets[index] for index in after_pending))
                 try:
-                    after_batches = execute_command_jobs(
-                        request, after_jobs, run_log=run_log)
+                    flat_after_results = execute_commands(
+                        after_request, check_commands, run_log=run_log) or []
                 except Exception as exc:
                     for index in after_pending:
                         stop_outcomes[index]["after_results"] = []
                         stop_outcomes[index]["after_error"] = str(exc)
                 else:
-                    for index, after_results in zip(after_pending, after_batches):
+                    check_step = len(check_commands)
+                    for pos, index in enumerate(after_pending):
+                        after_results = flat_after_results[
+                            pos * check_step:(pos + 1) * check_step]
                         stop_outcomes[index]["after_results"] = after_results
                         stop_outcomes[index]["after_error"] = ""
 

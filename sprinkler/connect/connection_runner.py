@@ -52,25 +52,28 @@ class ConnectionRunner:
 
     def run(self, targets, commands=None, on_result=None, deferred_provider=None):
         target_list = self._normalize_targets(targets)
-        command_list = self._normalize_commands(commands)
         if not target_list:
             raise ValueError("targets cannot be empty")
+        command_lists = self._normalize_command_lists(commands, len(target_list))
 
         batches = self._run_jobs(
-            [(target, command_list) for target in target_list],
+            list(zip(target_list, command_lists)),
             on_result=on_result, deferred_provider=deferred_provider)
         return [result for batch in batches for result in batch]
 
-    def run_jobs(self, jobs, on_result=None, deferred_provider=None):
-        """Run one command list per target; return one result batch per job."""
-        normalized = []
-        for target, commands in jobs:
-            normalized.append((ConnectionTarget.from_value(target),
-                               self._normalize_commands(commands)))
-        if not normalized:
-            raise ValueError("jobs cannot be empty")
-        return self._run_jobs(normalized, on_result=on_result,
-                              deferred_provider=deferred_provider)
+    def _normalize_command_lists(self, commands, target_count):
+        if commands is None or isinstance(commands, str):
+            command_list = self._normalize_commands(commands)
+            return [command_list for _ in range(target_count)]
+        values = list(commands)
+        if values and all(isinstance(item, (list, tuple)) for item in values):
+            if len(values) != target_count:
+                raise ValueError("per-target commands count must match targets")
+            return [self._normalize_commands(item) for item in values]
+        if any(isinstance(item, (list, tuple)) for item in values):
+            raise ValueError("commands must be all strings or one command list per target")
+        command_list = self._normalize_commands(values)
+        return [command_list for _ in range(target_count)]
 
     def _run_jobs(self, jobs, on_result=None, deferred_provider=None):
         max_workers = self._resolve_parallel(len(jobs))

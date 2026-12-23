@@ -5,6 +5,7 @@
 
 import os
 import shlex
+from dataclasses import replace
 from pathlib import Path
 
 from sprinkler.base.log import RunLog
@@ -13,7 +14,6 @@ from sprinkler.connect.targets import local_target
 from sprinkler.execution import (
     RunRequest,
     RunResult,
-    execute_command_jobs,
     execute_commands,
     register_feature,
     run_feature,
@@ -104,13 +104,14 @@ def _run_request(request, run_log=None):
     write_commands = [read_mem_command, write_command, read_nr_command, read_mem_command]
     write_results = {}
     if pending:
+        pending_request = replace(
+            request, targets=tuple(request.targets[index] for index in pending))
         try:
-            batches = execute_command_jobs(
-                request,
-                [(request.targets[index], write_commands) for index in pending],
-                run_log=run_log)
-            for index, sub_results in zip(pending, batches):
-                write_results[index] = (sub_results, None)
+            flat_results = execute_commands(
+                pending_request, write_commands, run_log=run_log) or []
+            step = len(write_commands)
+            for pos, index in enumerate(pending):
+                write_results[index] = (flat_results[pos * step:(pos + 1) * step], None)
         except Exception as exc:
             for index in pending:
                 write_results[index] = ([], exc)

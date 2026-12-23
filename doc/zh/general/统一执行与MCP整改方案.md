@@ -564,11 +564,12 @@ MCP 接入前必须处理以下问题：
   的写入/复查阶段、`stop_firewall` 的停止/复查阶段会并发取得每个 target 的
   结果再汇总，不再逐台串行；`ping_check` 的 ping lane 并发数也遵循
   `request.parallel`。
-- 共享执行器新增 `ConnectionRunner.run_jobs()` /
-  `execute_command_jobs(request, jobs)`：支持每个 target 不同的命令列表，并按
-  job 返回结果批次；原 `execute_commands` 的“同一命令列表广播到所有 target”
-  接口保持不变。`npu_resource_kill`、`config_hugepage`、`stop_firewall`
-  已切到共享 job 调度，不再自己创建线程池。
+- 共享执行器接口统一：`ConnectionRunner.run(targets, commands)` 与
+  `execute_commands(request, commands)` 的 `commands` 支持两种形式：
+  `list[str]` 表示同一命令列表广播到所有 target；`list[list[str]]` 表示与
+  `targets` 一一对应的每 target 命令列表。两种形式仍返回扁平的按 target 顺序
+  结果、使用同一个线程池和 `request.parallel`。`npu_resource_kill`、
+  `config_hugepage`、`stop_firewall` 也使用这一统一接口，不再自己创建线程池。
 - `-mode uboe-xboard` 在 `urma_bandwidth`/`urma_cmd`/`pairs` 下报“已迁移到
   `-cluster-bw`，当前暂不支持”；`-cluster-bw -mode uboe-xboard` 也先报暂不支持。
 - MCP 元数据：新增 `mcp_schemas.py`，为 20 个 MCP feature 提供中文专用描述，为
@@ -579,7 +580,7 @@ MCP 接入前必须处理以下问题：
 - 使用的环境：`/Users/pengzy1008/miniconda3/envs/sprinkler/bin/python`，
   Python 3.12.16；`setup.py` 的 `install_requires` 已安装（openpyxl、paramiko、
   telnetlib3、pandas 等），仓库没有 `requirements.txt`。
-- 全量测试：269 条，0 失败，3 个 PTA 脚本导入错误（`test_all2all.py`、
+- 全量测试：271 条，0 失败，3 个 PTA 脚本导入错误（`test_all2all.py`、
   `test_allreduce.py`、`test_gpt.py` 依赖 `torch`/`torch_npu`，不是普通单元测试）。
 - 尚未做真实 SSH / 真实 NPU 端到端验证。
 

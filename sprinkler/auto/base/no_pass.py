@@ -933,9 +933,7 @@ def _remote_no_pass_target(request, target, password, root_password):
                 return False, [f"{target.host}: public key missing"]
             pub_key = pub_key.strip()
 
-            ssh_success = ssh_fail = ping_fail = 0
-            fail_hosts = []
-            ping_fail_pairs = []
+            entries = []
             ssh_config_text = ""
             for idx, (rank, raw) in enumerate(sorted(pairs.items()), 1):
                 source_ip = str(raw[0] or "").strip()
@@ -945,41 +943,59 @@ def _remote_no_pass_target(request, target, password, root_password):
                     source_ip = _normalize_ipv6(source_ip)
                 if target_ip and not _is_ipv6(target_ip):
                     target_ip = _normalize_ipv6(target_ip)
-                if not source_ip or not target_ip:
-                    print(f"[{idx}/{total}] {host_alias} 跳过(无效IP)")
-                    ssh_fail += 1
-                    fail_hosts.append(host_alias)
-                    continue
-                ssh_config_text = _remote_ssh_config_text(
-                    ssh_config_text, host_alias, target_ip, source_ip, key_file)
+                valid = bool(source_ip and target_ip)
+                if valid:
+                    ssh_config_text = _remote_ssh_config_text(
+                        ssh_config_text, host_alias, target_ip, source_ip, key_file)
+                entries.append({"idx": idx, "host_alias": host_alias,
+                                "source_ip": source_ip, "target_ip": target_ip,
+                                "valid": valid})
+            if ssh_config_text:
                 _sftp_write_text(sftp, config_path, ssh_config_text)
 
-                if _remote_quick_ssh_check(client, host_alias):
-                    print(f"[{idx}/{total}] {host_alias} 已配置")
-                    ssh_success += 1
-                    continue
+            def process_pair(entry):
+                idx = entry["idx"]
+                host_alias = entry["host_alias"]
+                prefix = f"[{idx}/{total}] {host_alias}"
+                if not entry["valid"]:
+                    return {"kind": "ssh_fail", "host": host_alias,
+                            "line": f"{prefix} 跳过(无效IP)"}
+                try:
+                    if _remote_quick_ssh_check(client, host_alias):
+                        return {"kind": "ssh_success",
+                                "line": f"{prefix} 已配置"}
+                    target_ip = entry["target_ip"]
+                    source_ip = entry["source_ip"]
+                    if _is_ipv6(target_ip):
+                        ping_args = ["ping6", "-c", "3", "-W", "2", "-w", "3", target_ip,
+                                     "-I", source_ip]
+                    else:
+                        ping_args = ["ping", "-c", "3", "-W", "2", "-w", "3", target_ip]
+                    rc, _out, _err = _paramiko_exec(client, shlex.join(ping_args), 5)
+                    if rc != 0:
+                        return {"kind": "ping_fail", "host": host_alias,
+                                "pair": f"{source_ip}->{target_ip}",
+                                "line": f"{prefix} 失败(Ping不通)"}
+                    if _remote_setup_npu_key(client, host_alias, target_ip, SSH_LOGIN_USER,
+                                             password, root_password, pub_key):
+                        return {"kind": "ssh_success", "line": f"{prefix} 成功"}
+                    return {"kind": "ssh_fail", "host": host_alias,
+                            "line": f"{prefix} 失败(SSH配置)"}
+                except Exception as exc:
+                    return {"kind": "ssh_fail", "host": host_alias,
+                            "line": f"{prefix} 失败(处理异常: {exc})"}
 
-                if _is_ipv6(target_ip):
-                    ping_args = ["ping6", "-c", "3", "-W", "2", "-w", "3", target_ip,
-                                 "-I", source_ip]
-                else:
-                    ping_args = ["ping", "-c", "3", "-W", "2", "-w", "3", target_ip]
-                rc, _out, _err = _paramiko_exec(client, shlex.join(ping_args), 5)
-                if rc != 0:
-                    print(f"[{idx}/{total}] {host_alias} 失败(Ping不通)")
-                    ping_fail += 1
-                    ping_fail_pairs.append(f"{source_ip}->{target_ip}")
-                    continue
-
-                if _remote_setup_npu_key(client, host_alias, target_ip, SSH_LOGIN_USER,
-                                         password, root_password, pub_key):
-                    ssh_success += 1
-                    print(f"[{idx}/{total}] {host_alias} 成功")
-                else:
-                    ssh_fail += 1
-                    fail_hosts.append(host_alias)
-                    print(f"[{idx}/{total}] {host_alias} 失败(SSH配置)")
-
+            results = run_parallel(
+                entries, process_pair,
+                workers=max(1, min(jobs, total or 1)), label="no-pass")
+            for item in results:
+                print(item["line"])
+            ssh_success = sum(1 for item in results if item["kind"] == "ssh_success")
+            ssh_fail = sum(1 for item in results if item["kind"] == "ssh_fail")
+            ping_fail = sum(1 for item in results if item["kind"] == "ping_fail")
+            fail_hosts = [item["host"] for item in results if item["kind"] == "ssh_fail"]
+            ping_fail_pairs = [item["pair"] for item in results
+                               if item["kind"] == "ping_fail"]
             print(f"汇总: 总{total} SSH成功{ssh_success} SSH失败{ssh_fail} Ping失败{ping_fail}")
             if fail_hosts:
                 print("SSH失败: " + ", ".join(fail_hosts))

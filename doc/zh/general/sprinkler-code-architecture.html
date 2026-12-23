@@ -1,0 +1,872 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>sprinkler 代码功能模块架构</title>
+  <style>
+    :root {
+      --bg: #f4f1e9;
+      --paper: #fffdf7;
+      --ink: #14212c;
+      --muted: #5a6872;
+      --line: #d9d4c8;
+      --navy: #0c1a27;
+      --blue: #146c8d;
+      --cyan: #087e8b;
+      --green: #28735a;
+      --amber: #aa6a13;
+      --red: #b04b3c;
+      --violet: #69567a;
+      --shadow: 0 18px 44px rgba(15, 34, 48, .09);
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+      --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+              "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 8% 2%, rgba(8, 126, 139, .08), transparent 28rem),
+        radial-gradient(circle at 100% 20%, rgba(170, 106, 19, .07), transparent 25rem),
+        var(--bg);
+      font-family: var(--sans);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--blue); text-underline-offset: 3px; }
+    code, .mono { font-family: var(--mono); font-size: .92em; }
+
+    /* ── Hero ─────────────────────────────────────────────────────────── */
+    .hero {
+      position: relative;
+      overflow: hidden;
+      padding: 58px 28px 72px;
+      color: #f7faf7;
+      background: linear-gradient(125deg, #081725 0%, #0d2a3d 54%, #0c4b59 100%);
+    }
+    .hero::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-image: radial-gradient(rgba(255,255,255,.14) 1px, transparent 1.2px);
+      background-size: 27px 27px;
+      mask-image: linear-gradient(to bottom, black, transparent 86%);
+      opacity: .55;
+    }
+    .hero::after {
+      content: "";
+      position: absolute;
+      width: 780px;
+      height: 780px;
+      right: -220px;
+      top: -490px;
+      border-radius: 50%;
+      border: 1px solid rgba(109, 222, 215, .25);
+      box-shadow: 0 0 0 70px rgba(52, 163, 172, .05), 0 0 0 150px rgba(52, 163, 172, .035);
+      pointer-events: none;
+    }
+    .hero-inner, .container { width: min(1180px, 100%); margin: 0 auto; position: relative; z-index: 1; }
+    .eyebrow {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      color: #9bd8dc;
+      font: 600 12px/1.4 var(--mono);
+      letter-spacing: .14em;
+      text-transform: uppercase;
+    }
+    .eyebrow .dot { width: 8px; height: 8px; border-radius: 50%; background: #71e0c2; box-shadow: 0 0 18px #71e0c2; }
+    h1 {
+      max-width: 960px;
+      margin: 22px 0 20px;
+      font-size: clamp(36px, 6.4vw, 70px);
+      line-height: 1.05;
+      letter-spacing: -.055em;
+      font-weight: 760;
+    }
+    h1 em { color: #73dfda; font-style: normal; }
+    .hero-lead {
+      max-width: 760px;
+      margin: 0;
+      color: #c1d5df;
+      font-size: clamp(16px, 1.7vw, 20px);
+    }
+    .hero-stats {
+      display: flex;
+      gap: 28px;
+      flex-wrap: wrap;
+      margin-top: 38px;
+      padding-top: 26px;
+      border-top: 1px solid rgba(175, 222, 228, .22);
+    }
+    .hero-stat strong { display: block; font-size: 30px; letter-spacing: -.04em; line-height: 1; }
+    .hero-stat span { display: block; margin-top: 8px; color: #a6c3ce; font-size: 12px; letter-spacing: .04em; }
+    .chip-row { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 24px; }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border: 1px solid rgba(186, 225, 227, .25);
+      border-radius: 999px;
+      background: rgba(3, 19, 28, .3);
+      color: #c5e2e4;
+      font: 12px/1.5 var(--mono);
+    }
+
+    /* ── Navigation ───────────────────────────────────────────────────── */
+    .toc {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      border-bottom: 1px solid var(--line);
+      background: rgba(244, 241, 233, .92);
+      backdrop-filter: blur(14px);
+    }
+    .toc-inner { display: flex; gap: 6px; overflow-x: auto; padding: 10px 28px; width: min(1180px, 100%); margin: 0 auto; }
+    .toc a {
+      flex: 0 0 auto;
+      padding: 6px 11px;
+      color: var(--muted);
+      border-radius: 7px;
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .toc a:hover, .toc a.active { color: var(--ink); background: #e3ded2; }
+
+    /* ── Common layout ────────────────────────────────────────────────── */
+    main { width: min(1180px, 100%); margin: 0 auto; padding: 0 28px 80px; }
+    .section { padding-top: 58px; scroll-margin-top: 56px; }
+    .section-head { max-width: 850px; margin-bottom: 25px; }
+    .kicker { color: var(--cyan); font: 700 12px/1.3 var(--mono); letter-spacing: .15em; text-transform: uppercase; }
+    h2 { margin: 8px 0 10px; font-size: clamp(26px, 3vw, 38px); line-height: 1.15; letter-spacing: -.035em; }
+    h3 { margin: 0; font-size: 18px; letter-spacing: -.02em; }
+    .section-lead { color: var(--muted); font-size: 16px; margin: 0; }
+    .small { color: var(--muted); font-size: 13px; }
+    .card {
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      background: var(--paper);
+      box-shadow: 0 5px 20px rgba(20, 33, 44, .035);
+    }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+
+    /* ── Outcomes ─────────────────────────────────────────────────────── */
+    .outcome-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 20px; }
+    .outcome { padding: 20px; border-top: 3px solid var(--accent, var(--blue)); }
+    .outcome .num { font: 700 11px/1 var(--mono); color: var(--accent, var(--blue)); letter-spacing: .1em; }
+    .outcome h3 { margin-top: 10px; font-size: 16px; }
+    .outcome p { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+
+    /* ── Request journey ──────────────────────────────────────────────── */
+    .journey {
+      display: flex;
+      align-items: stretch;
+      gap: 0;
+      overflow-x: auto;
+      margin-top: 22px;
+      padding-bottom: 5px;
+    }
+    .journey-step {
+      flex: 1 0 155px;
+      position: relative;
+      min-height: 142px;
+      padding: 17px 18px 16px;
+      border: 1px solid var(--line);
+      background: var(--paper);
+    }
+    .journey-step:first-child { border-radius: 13px 0 0 13px; }
+    .journey-step:last-child { border-radius: 0 13px 13px 0; }
+    .journey-step + .journey-step { border-left: none; }
+    .journey-step:not(:last-child)::after {
+      content: "→";
+      position: absolute;
+      right: -13px;
+      top: 42%;
+      z-index: 2;
+      width: 25px;
+      height: 25px;
+      border-radius: 50%;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      color: var(--cyan);
+      text-align: center;
+      line-height: 24px;
+      font-weight: 800;
+    }
+    .journey-step .step-num { color: var(--cyan); font: 700 11px var(--mono); letter-spacing: .1em; }
+    .journey-step h3 { margin: 8px 0 7px; font-size: 15px; }
+    .journey-step p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+    .journey.highlight .journey-step { background: #fffaf0; }
+
+    /* ── Architecture stack ───────────────────────────────────────────── */
+    .stack { display: flex; flex-direction: column; gap: 11px; margin-top: 24px; }
+    .layer {
+      display: grid;
+      grid-template-columns: 116px 1fr;
+      gap: 20px;
+      align-items: stretch;
+      border: 1px solid var(--line);
+      border-left: 5px solid var(--accent, var(--blue));
+      border-radius: 14px;
+      background: var(--paper);
+      box-shadow: 0 4px 14px rgba(20, 33, 44, .028);
+    }
+    .layer-side {
+      padding: 20px 0 20px 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    .layer-index { font: 700 11px var(--mono); letter-spacing: .12em; color: var(--accent, var(--blue)); }
+    .layer-side strong { display: block; margin-top: 6px; font-size: 16px; line-height: 1.25; }
+    .layer-side small { display: block; margin-top: 7px; color: var(--muted); font-size: 11px; line-height: 1.45; }
+    .layer-main { padding: 17px 18px 17px 0; }
+    .layer-main > p { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+    .boxes { display: flex; flex-wrap: wrap; gap: 9px; }
+    .box {
+      display: inline-flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 150px;
+      flex: 1 1 180px;
+      max-width: 300px;
+      padding: 11px 13px;
+      border: 1px solid #e5dfd3;
+      border-radius: 9px;
+      background: #fbf8f0;
+    }
+    .box b { font-size: 13px; }
+    .box span { color: var(--muted); font-size: 11px; line-height: 1.45; }
+    .box .path { font: 11px var(--mono); color: var(--accent, var(--blue)); }
+    .box.emphasis { border-color: color-mix(in srgb, var(--accent, var(--blue)) 36%, #e5dfd3); background: color-mix(in srgb, var(--accent, var(--blue)) 5%, #fbf8f0); }
+    .layer-note { margin-top: 11px; padding-left: 12px; border-left: 2px solid var(--line); color: var(--muted); font-size: 12px; }
+    .arrownd { text-align: center; color: #a8a295; font: 13px var(--mono); line-height: 1; }
+
+    /* ── Modules ──────────────────────────────────────────────────────── */
+    .module-card { padding: 22px; border-top: 3px solid var(--accent, var(--blue)); }
+    .module-card h3 { display: flex; align-items: center; gap: 8px; font-size: 17px; }
+    .module-card h3 .tag {
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: color-mix(in srgb, var(--accent, var(--blue)) 13%, white);
+      color: var(--accent, var(--blue));
+      font: 700 10px var(--mono);
+      letter-spacing: .06em;
+    }
+    .module-card p { margin: 9px 0 13px; color: var(--muted); font-size: 13px; }
+    .module-list { list-style: none; padding: 0; margin: 0; font-size: 13px; }
+    .module-list li { position: relative; margin: 7px 0; padding-left: 14px; }
+    .module-list li::before { content: ""; position: absolute; left: 0; top: .72em; width: 5px; height: 5px; border-radius: 50%; background: var(--accent, var(--blue)); }
+    .module-list code, .file-row code { color: var(--ink); }
+    .file-row { display: grid; grid-template-columns: 260px 1fr; gap: 20px; padding: 13px 0; border-top: 1px solid var(--line); font-size: 13px; }
+    .file-row:last-child { border-bottom: 1px solid var(--line); }
+    .file-row .file-name { font-family: var(--mono); color: var(--blue); font-size: 12px; overflow-wrap: anywhere; }
+    .file-row p { margin: 0; color: var(--muted); }
+
+    /* ── Tool map / filters ───────────────────────────────────────────── */
+    .filter-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+    .filter-row button {
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 5px 13px;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .filter-row button:hover, .filter-row button[aria-pressed="true"] { background: var(--ink); color: white; border-color: var(--ink); }
+    .tool-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    .tool {
+      padding: 13px 14px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #fffaf1;
+    }
+    .tool[hidden] { display: none; }
+    .tool .tool-id { font: 700 12px var(--mono); color: var(--blue); }
+    .tool .tool-desc { display: block; margin-top: 5px; font-size: 12px; color: var(--muted); }
+    .tool .kind { display: inline-block; margin-top: 8px; padding: 2px 7px; border-radius: 4px; background: #e8e2d6; color: #594b38; font-size: 10px; }
+    .details { margin-top: 18px; border: 1px solid var(--line); border-radius: 12px; padding: 0 18px; background: #f9f5ec; }
+    .details summary { padding: 14px 0; cursor: pointer; font-weight: 700; font-size: 14px; }
+    .details p, .details ul { font-size: 13px; color: var(--muted); }
+    .details ul { columns: 2; padding-left: 20px; }
+
+    /* ── Callouts / concurrency / modes ──────────────────────────────── */
+    .callout {
+      margin-top: 18px;
+      padding: 18px 21px;
+      border-radius: 12px;
+      border: 1px solid #c8dfd5;
+      background: #eef8f2;
+      color: #264a3d;
+      font-size: 13px;
+    }
+    .callout strong { color: #163a2d; }
+    .callout.warn { border-color: #e6d2aa; background: #fff5de; color: #5a431b; }
+    .callout.warn strong { color: #3e2d0e; }
+    .metric-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 18px 0; }
+    .metric { padding: 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+    .metric strong { display: block; font-size: 25px; letter-spacing: -.04em; }
+    .metric span { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; }
+    .mode-card { padding: 20px; }
+    .mode-card .tag { display: inline-block; margin-bottom: 8px; padding: 2px 8px; border-radius: 4px; background: #e3edf0; color: #1f596b; font: 700 10px var(--mono); letter-spacing: .06em; }
+    .mode-card h3 { font-size: 17px; }
+    .mode-card p { margin: 7px 0 0; color: var(--muted); font-size: 13px; }
+    .flow-inline { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 12px; font: 11px var(--mono); color: var(--muted); }
+    .flow-inline span { padding: 3px 6px; border-radius: 4px; background: #f0ece1; }
+    .two-col { display: grid; grid-template-columns: 1.05fr .95fr; gap: 18px; align-items: start; }
+    .step-list { list-style: none; margin: 0; padding: 0; counter-reset: step; }
+    .step-list li { position: relative; padding: 0 0 18px 44px; margin: 0; }
+    .step-list li::before { counter-increment: step; content: counter(step, decimal-leading-zero); position: absolute; left: 0; top: 0; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; background: var(--ink); color: white; font: 700 10px var(--mono); }
+    .step-list li::after { content: ""; position: absolute; left: 14px; top: 31px; bottom: 0; width: 1px; background: var(--line); }
+    .step-list li:last-child::after { display: none; }
+    .step-list b { display: block; font-size: 14px; }
+    .step-list span { color: var(--muted); font-size: 12px; }
+    footer { border-top: 1px solid var(--line); padding: 28px; color: var(--muted); font-size: 12px; text-align: center; }
+    .footer-inner { width: min(1180px, 100%); margin: 0 auto; }
+    .pink { --accent: #ad5176; }
+    .teal { --accent: #0a7d86; }
+    .green { --accent: #28775c; }
+    .amber { --accent: #ac6a13; }
+    .violet { --accent: #6a5679; }
+    .blue { --accent: #146c8d; }
+    .red { --accent: #b04b3c; }
+
+    @media (max-width: 980px) {
+      .outcome-grid, .metric-strip { grid-template-columns: repeat(2, 1fr); }
+      .grid-3, .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .tool-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .two-col { grid-template-columns: 1fr; }
+      .layer { grid-template-columns: 90px 1fr; gap: 13px; }
+      .file-row { grid-template-columns: 1fr; gap: 4px; }
+    }
+    @media (max-width: 620px) {
+      .hero { padding: 38px 20px 48px; }
+      .toc-inner { padding: 8px 20px; }
+      main { padding: 0 20px 55px; }
+      .layer { display: block; border-left-width: 4px; }
+      .layer-side { padding: 14px 16px 0; }
+      .layer-main { padding: 10px 16px 16px; }
+      .grid-2, .grid-3, .grid-4, .tool-grid, .outcome-grid, .metric-strip { grid-template-columns: 1fr; }
+      .details ul { columns: 1; }
+      .journey-step { flex-basis: 180px; }
+    }
+    @media print {
+      .toc, .filter-row { display: none; }
+      .hero { padding: 26px; }
+      .section { break-inside: avoid; }
+      body { background: white; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="hero-inner">
+      <div class="eyebrow">
+        <span class="dot"></span> SPRINKLER · ARCHITECTURE ATLAS · mcp_adapt
+        <span>· HEAD 45ba209</span>
+      </div>
+      <h1>sprinkler 代码<br><em>功能模块架构</em></h1>
+      <p class="hero-lead">从 CLI / MCP 输入，到统一的 RunRequest 契约、功能注册表、共享并发调度、连接器和结构化结果，一页看清当前代码的分层与边界。</p>
+      <div class="hero-stats">
+        <div class="hero-stat"><strong>20</strong><span>当前 MCP 工具</span></div>
+        <div class="hero-stat"><strong>19</strong><span>仅 CLI 的连接模式</span></div>
+        <div class="hero-stat"><strong>1</strong><span>共享并发入口</span></div>
+        <div class="hero-stat"><strong>276</strong><span>全量测试（3 个 PTA 导入错误）</span></div>
+      </div>
+      <div class="chip-row">
+        <span class="chip">RunRequest → RunResult</span>
+        <span class="chip">FeatureSpec registry</span>
+        <span class="chip">ConnectionRunner</span>
+        <span class="chip">parallel_scope</span>
+        <span class="chip">snapshot planning</span>
+      </div>
+    </div>
+  </header>
+
+  <nav class="toc" aria-label="页面目录">
+    <div class="toc-inner">
+      <a href="#overview" class="active">总览</a>
+      <a href="#journey">请求链路</a>
+      <a href="#layers">分层架构</a>
+      <a href="#modules">功能模块</a>
+      <a href="#tools">MCP 工具</a>
+      <a href="#concurrency">并发模型</a>
+      <a href="#modes">运行模式</a>
+      <a href="#boundary">边界与现状</a>
+    </div>
+  </nav>
+
+  <main>
+    <section class="section" id="overview">
+      <div class="section-head">
+        <div class="kicker">01 / One page, one picture</div>
+        <h2>当前代码的核心变化</h2>
+        <p class="section-lead">主线原来是“每个功能自己解析 args、自己连本地/远端”。现在，功能实现收在处理器后面，CLI 和 MCP 只是两个输入适配器。</p>
+      </div>
+      <div class="outcome-grid">
+        <article class="card outcome teal">
+          <div class="num">CONTRACT</div>
+          <h3>一份请求/结果契约</h3>
+          <p><code>RunRequest</code> 统一 feature / targets / options / parallel / timeout；<code>RunResult</code> 统一 ok / data / targets / errors。</p>
+        </article>
+        <article class="card outcome blue">
+          <div class="num">REGISTRY</div>
+          <h3>FeatureSpec 注册表</h3>
+          <p>功能按需懒加载注册，<code>option_names</code>、<code>supports_local</code>、<code>connection_type</code> 同时服务于校验与展示。</p>
+        </article>
+        <article class="card outcome amber">
+          <div class="num">RUNNER</div>
+          <h3>一个共享执行入口</h3>
+          <p><code>execute_commands</code> 把命令交给 <code>ConnectionRunner</code>，两条输入路径得到同样的本地/远端和并发语义。</p>
+        </article>
+        <article class="card outcome violet">
+          <div class="num">CONCURRENCY</div>
+          <h3>统一并发 helper</h3>
+          <p>生产代码唯一的 <code>ThreadPoolExecutor</code> 在 <code>concurrency.py</code>；请求级 <code>parallel_scope</code> 控制并发上限。</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="journey">
+      <div class="section-head">
+        <div class="kicker">02 / Request journey</div>
+        <h2>一次请求的旅程</h2>
+        <p class="section-lead">无论是终端上的 <code>sprinkler -flops</code>，还是 MCP 的 <code>tools/call</code>，最后都会汇入同一条链路。</p>
+      </div>
+      <div class="journey" aria-label="请求处理链路图">
+        <div class="journey-step">
+          <div class="step-num">01 · INPUT</div>
+          <h3>CLI args / MCP JSON-RPC</h3>
+          <p><code>sprinkler.run</code> 或 <code>sprinkler.mcp_server</code> 接收输入。CLI 仍使用 argparse；MCP 走 stdio JSON-RPC。</p>
+        </div>
+        <div class="journey-step">
+          <div class="step-num">02 · ADAPTER</div>
+          <h3>输入适配</h3>
+          <p><code>cli_adapter.request_from_args()</code>、<code>mcp_adapter.request_from_tool_arguments()</code> 做字段校验、默认值和 target 转换。</p>
+        </div>
+        <div class="journey-step">
+          <div class="step-num">03 · CONTRACT</div>
+          <h3>RunRequest</h3>
+          <p>feature、targets、options、parallel（默认 8）、timeout（60）、connect_timeout（4）、connection_type。</p>
+        </div>
+        <div class="journey-step">
+          <div class="step-num">04 · DISPATCH</div>
+          <h3>run_feature()</h3>
+          <p>查 <code>FeatureSpec</code>、检查本地支持、建立 <code>parallel_scope</code>、调用 handler，异常统一转 <code>RunResult</code>。</p>
+        </div>
+        <div class="journey-step">
+          <div class="step-num">05 · HANDLER</div>
+          <h3>功能处理器</h3>
+          <p>handler 只依赖请求对象；生成命令、解析响应、计算业务结果。功能不需要知道输入来自 CLI 还是 MCP。</p>
+        </div>
+        <div class="journey-step">
+          <div class="step-num">06 · EXECUTE</div>
+          <h3>执行与连接</h3>
+          <p><code>execute_commands()</code> → <code>ConnectionRunner</code> → <code>local_os</code> 或具体 SSH/BMC/… connector。</p>
+        </div>
+        <div class="journey-step">
+          <div class="step-num">07 · RESULT</div>
+          <h3>RunResult</h3>
+          <p>CLI 打印/写日志；MCP 直接 <code>to_dict()</code> 成 <code>structuredContent</code> 并设置 <code>isError</code>。</p>
+        </div>
+      </div>
+      <div class="callout"><strong>设计原则：</strong> 业务逻辑只有一份；CLI 与 MCP 只在参数解析、输出形式上不同。handler 不直接读全局 args（已迁移功能），也不自己分支“本地跑 subprocess / 远端跑 SSH”。</div>
+    </section>
+
+    <section class="section" id="layers">
+      <div class="section-head">
+        <div class="kicker">03 / Layered architecture</div>
+        <h2>五层架构</h2>
+        <p class="section-lead">自顶向下：输入、适配、契约与调度、目标与执行、功能实现。</p>
+      </div>
+
+      <div class="stack">
+        <article class="layer teal">
+          <div class="layer-side"><span class="layer-index">LAYER 01</span><strong>交互层</strong><small>Command line &amp; MCP transport</small></div>
+          <div class="layer-main">
+            <div class="boxes">
+              <div class="box emphasis"><b>CLI</b><span>传统 argparse 参数入口，由 <code>sprinkler.run:main</code> 分发；保留 19 个连接模式。</span><span class="path">sprinkler/run.py · auto/auto.py</span></div>
+              <div class="box emphasis"><b>MCP stdio server</b><span>JSON-RPC 2.0；支持 initialize / tools/list / tools/call / ping；<code>sprinkler-mcp</code> console script。</span><span class="path">sprinkler/mcp_server.py</span></div>
+            </div>
+          </div>
+        </article>
+        <div class="arrownd">↓ 输入归一化 ↓</div>
+        <article class="layer blue">
+          <div class="layer-side"><span class="layer-index">LAYER 02</span><strong>适配层</strong><small>Arguments → RunRequest</small></div>
+          <div class="layer-main">
+            <div class="boxes">
+              <div class="box"><b>CLI 适配</b><span><code>request_from_args</code> / <code>option_passed</code>：把 argparse 的参数映射到请求字段，检查默认值是否被显式传入。</span><span class="path">sprinkler/cli_adapter.py</span></div>
+              <div class="box"><b>MCP 适配</b><span>严格校验顶层字段、target 字段和 options；把 MCP targets 转成 <code>ConnectionTarget</code>；无 targets 时为支持本地的功能生成 local_target。</span><span class="path">sprinkler/mcp_adapter.py</span></div>
+              <div class="box"><b>MCP Schema</b><span>功能描述、option 的 type/enum/default/description，用于生成 <code>tools/list</code> 的 inputSchema。</span><span class="path">sprinkler/mcp_schemas.py</span></div>
+            </div>
+          </div>
+        </article>
+        <div class="arrownd">↓</div>
+        <article class="layer amber">
+          <div class="layer-side"><span class="layer-index">LAYER 03</span><strong>契约 &amp; 调度</strong><small>Request, result, registry, concurrency</small></div>
+          <div class="layer-main">
+            <div class="boxes">
+              <div class="box emphasis"><b>RunRequest / RunResult</b><span>请求不可变 dataclass：feature、targets、options、parallel=8、timeout=60、connect_timeout=4、connection_type。结果：ok、data、targets、errors、log_dir。</span><span class="path">sprinkler/execution.py</span></div>
+              <div class="box emphasis"><b>FeatureSpec registry</b><span><code>_FEATURE_MODULES</code> 懒加载 20 个 MCP feature；<code>register_feature</code> / <code>get_feature</code> / <code>list_features</code>。</span><span class="path">sprinkler/execution.py</span></div>
+              <div class="box emphasis"><b>run_feature()</b><span>功能入口：未知功能、本地支持校验、<code>parallel_scope(request.parallel)</code>、异常 → <code>RunResult(ok=False)</code>。</span><span class="path">sprinkler/execution.py</span></div>
+              <div class="box emphasis"><b>并发 helper</b><span><code>parallel_scope</code> / <code>current_parallel</code> / <code>run_parallel</code>；唯一直接 import ThreadPoolExecutor 的生产模块。</span><span class="path">sprinkler/concurrency.py</span></div>
+            </div>
+          </div>
+        </article>
+        <div class="arrownd">↓</div>
+        <article class="layer green">
+          <div class="layer-side"><span class="layer-index">LAYER 04</span><strong>目标 &amp; 执行层</strong><small>Targets, runners, connectors</small></div>
+          <div class="layer-main">
+            <div class="boxes">
+              <div class="box"><b>ConnectionTarget / TargetContext</b><span><code>is_local</code>（source=local_host）、<code>local_target()</code>、<code>get_run_targets()</code>、<code>has_remote_target_selection()</code>。无远端选择→本地 target，否则解析 ip/node/sp/ca/xlsx/remote_plan。</span><span class="path">sprinkler/connect/targets/</span></div>
+              <div class="box"><b>create_request_runner</b><span>本地 → <code>local_os</code>；远端 → <code>request.connection_type</code>。拒绝本地/远端混合请求。</span><span class="path">sprinkler/execution.py</span></div>
+              <div class="box"><b>ConnectionRunner</b><span>共享 target 调度器；<code>run(targets, commands)</code> 支持共享命令列表或每 target 命令列表；结果按 target 顺序展开；每个 target 内部命令顺序执行。</span><span class="path">sprinkler/connect/connection_runner.py</span></div>
+              <div class="box"><b>Connectors</b><span><code>LocalOSConnector</code>（bash -c/subprocess）；SSH OS/BMC/switch、Telnet BMC/COM、CPU/NPU 1213 SOL、NPU OS、SFTP、SMN 串口会话。</span><span class="path">sprinkler/connect/</span></div>
+              <div class="box"><b>execute_commands()</b><span>命令型功能的公共入口：<code>execute_commands(request, commands)</code>。commands 两种形态：<code>list[str]</code> 广播，<code>list[list[str]]</code> 按 target 对齐。</span><span class="path">sprinkler/execution.py</span></div>
+              <div class="box"><b>RunLog / result views</b><span>日志、results.json/csv、target log、进度、通过/失败视图和带宽报表（<code>BandwidthReport</code> 等）。</span><span class="path">sprinkler/base/ · auto/bandwidth/report.py</span></div>
+            </div>
+          </div>
+        </article>
+        <div class="arrownd">↓</div>
+        <article class="layer violet">
+          <div class="layer-side"><span class="layer-index">LAYER 05</span><strong>功能实现层</strong><small>Feature modules &amp; domain planners</small></div>
+          <div class="layer-main">
+            <div class="boxes">
+              <div class="box emphasis"><b>基础 / 健康检查</b><span>cpu_perf_query · check_board_id · flops · npu_resource_check · npu_resource_kill · device_online · cluster_eth · config_hugepage · stop_firewall</span></div>
+              <div class="box emphasis"><b>运行时 / 安全 / 配置</b><span>check_version · ssh_check · execute_npu · pn_check · cluster_nopass · no_pass</span></div>
+              <div class="box emphasis"><b>URMA / 硬件连通性</b><span>pairs · npu_ip · ping_check · urma_bandwidth · urma_cmd（以及 EID 规划、URMA traffic、UBOE 等子模块）</span></div>
+              <div class="box"><b>领域规划子模块</b><span><code>EidPairPlanContext</code>（legacy args / request / snapshot）、<code>PairPlanSnapshot</code>、<code>collect_target_snapshot()</code>、<code>PingCheckRunner</code>、<code>UrmaTrafficRunner</code>、<code>UrmaShowResolver</code>。</span><span class="path">auto/bandwidth/</span></div>
+            </div>
+            <div class="layer-note">功能处理器只消费 <code>request</code>；连接、并发、重试/日志细节交给下层。目前 20 个功能由 <code>sprinkler.execution.list_features()</code> 返回。</div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="modules">
+      <div class="section-head">
+        <div class="kicker">04 / Module ownership</div>
+        <h2>模块职责地图</h2>
+        <p class="section-lead">按“谁负责什么”来读代码，而不是按目录机械拆分。</p>
+      </div>
+      <div class="grid-3">
+        <article class="card module-card teal">
+          <h3>输入与服务边界 <span class="tag">ADAPTER</span></h3>
+          <p>只在最外层把不同输入翻译成同一个请求；MCP 服务不接触 argparse，也不执行 subprocess。</p>
+          <ul class="module-list">
+            <li><code>mcp_server.py</code>：JSON-RPC 状态无状态处理、stdout 重定向保护、工具调用。</li>
+            <li><code>mcp_adapter.py</code>：<code>request_from_tool_arguments</code>, <code>call_feature_tool</code>, <code>tool_definitions</code>。</li>
+            <li><code>cli_adapter.py</code>：<code>request_from_args</code>, <code>option_passed</code>。</li>
+            <li><code>mcp_schemas.py</code>：中文功能描述、option schema。</li>
+          </ul>
+        </article>
+        <article class="card module-card amber">
+          <h3>执行契约与注册 <span class="tag">CORE</span></h3>
+          <p>连接技术和业务算法之间的稳定边界。所有 MCP 功能共用这一套对象。</p>
+          <ul class="module-list">
+            <li><code>RunRequest</code>（frozen）与 <code>RunResult</code>。</li>
+            <li><code>FeatureSpec</code>, <code>register_feature</code>, <code>get_feature</code>, <code>list_features</code>, <code>run_feature</code>。</li>
+            <li><code>create_request_runner</code> 选择 local / remote connector。</li>
+            <li><code>execute_commands</code> 的两种 commands 形态。</li>
+            <li><code>concurrency.py</code>：请求级 scope + 唯一线程池入口。</li>
+          </ul>
+        </article>
+        <article class="card module-card green">
+          <h3>目标与连接 <span class="tag">TRANSPORT</span></h3>
+          <p>用 <code>ConnectionTarget</code> 表达“去哪”；用 connector 表达“怎么去”。</p>
+          <ul class="module-list">
+            <li><code>connect/targets/</code>：target 数据模型、<code>TargetContext</code>、选择器、ip spec。</li>
+            <li><code>connect/connection_runner.py</code>：target 并发调度与结果收集。</li>
+            <li><code>connect/local_os.py</code>：本地 shell，结果结构与 SSH 统一。</li>
+            <li><code>connect/ssh/</code>, <code>connect/telnet/</code>, <code>connect/smn.py</code>, <code>connect/sftp/</code>。</li>
+          </ul>
+        </article>
+        <article class="card module-card blue">
+          <h3>功能处理器 <span class="tag">FEATURES</span></h3>
+          <p>每个功能一个 handler：校验 options、生成命令、解释输出，返回结构化结果。</p>
+          <ul class="module-list">
+            <li><code>auto/base/</code>：check_board_id, cpu_perf_query, cluster_eth, cluster_nopass, no_pass。</li>
+            <li><code>auto/health/</code>：flops, npu_resource_check/kill, device_online, config_hugepage, stop_firewall。</li>
+            <li><code>auto/runtime/</code>：check_version, ssh_check, npu_sol；<code>network/execute_npu.py</code>；<code>checker/serdes/pn.py</code>。</li>
+            <li><code>auto/bandwidth/</code>：EID 规划、ping check、URMA、UBOE、物理口。</li>
+          </ul>
+        </article>
+        <article class="card module-card violet">
+          <h3>URMA 领域流水线 <span class="tag">DOMAIN</span></h3>
+          <p>最复杂的一条业务管线：snapshot → pair plan → precheck → command plan → traffic → result。</p>
+          <ul class="module-list">
+            <li><code>planning/eid_pairs.py</code>：<code>EidPairPlanContext</code>、<code>PairPlanSnapshot</code>、<code>collect_target_snapshot</code>。</li>
+            <li><code>planning/ping_check.py</code> / <code>remote_ping_check.py</code>：<code>PingCheckRunner</code>、<code>PingPrecheck</code>、逐 target 隔离。</li>
+            <li><code>urma/</code>：<code>UrmaTrafficRunner</code>、<code>UrmaCommandBuilder</code>、<code>UrmaShowResolver</code>、<code>UrmaCommandExecutor</code>。</li>
+            <li><code>uboe/</code>：UBOE discovery/plan/precheck；<code>physical_port.py</code> 按物理口展开。</li>
+          </ul>
+        </article>
+        <article class="card module-card red">
+          <h3>支撑设施 <span class="tag">SUPPORT</span></h3>
+          <p>日志、结果视图、提示、共享工具是所有 handler 的横向依赖。</p>
+          <ul class="module-list">
+            <li><code>base/log.py</code> · <code>base/results.py</code> · <code>base/ranges.py</code></li>
+            <li><code>operations/</code>：无头 operation API（如 ping_check）。</li>
+            <li><code>utils/password_prompt.py</code>：线程安全/非交互密码提示。</li>
+            <li><code>utils/ssh_probe.py</code>、<code>logging.py</code>、<code>arguments.py</code></li>
+            <li><code>sprinkler/test/</code>：统一执行、MCP、每功能迁移、并发测试。</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="tools">
+      <div class="section-head">
+        <div class="kicker">05 / MCP surface</div>
+        <h2>当前 20 个 MCP 工具</h2>
+        <p class="section-lead">由 <code>list_features()</code> 实测。先前 19 个 <code>*_connect</code> 连接模式已从 MCP 注册表移除，只保留 CLI 入口。</p>
+      </div>
+      <div class="filter-row" role="group" aria-label="筛选工具分组">
+        <button type="button" data-filter="all" aria-pressed="true">全部 20</button>
+        <button type="button" data-filter="base" aria-pressed="false">基础 / 健康 · 9</button>
+        <button type="button" data-filter="runtime" aria-pressed="false">运行时 / 安全 · 6</button>
+        <button type="button" data-filter="bandwidth" aria-pressed="false">带宽 · 5</button>
+      </div>
+      <div class="tool-grid">
+        <div class="tool" data-group="base"><span class="tool-id">cpu_perf_query</span><span class="tool-desc">CPU 频率与调频策略查询</span><span class="kind">基础</span></div>
+        <div class="tool" data-group="base"><span class="tool-id">check_board_id</span><span class="tool-desc">按 rank 读取并校验 NPU Board ID</span><span class="kind">基础</span></div>
+        <div class="tool" data-group="base"><span class="tool-id">flops</span><span class="tool-desc">ascend-dmi FLOPS 算力测试</span><span class="kind">基础</span></div>
+        <div class="tool" data-group="base"><span class="tool-id">npu_resource_check</span><span class="tool-desc">npu-smi 资源占用检查</span><span class="kind">健康</span></div>
+        <div class="tool" data-group="base"><span class="tool-id">npu_resource_kill</span><span class="tool-desc">查询并 kill 占用 NPU 的进程</span><span class="kind">健康</span></div>
+        <div class="tool" data-group="base"><span class="tool-id">device_online</span><span class="tool-desc">设备上线数量与命名空间检查</span><span class="kind">健康</span></div>
+        <div class="tool" data-group="base"><span class="tool-id">cluster_eth</span><span class="tool-desc">读取默认路由 / 集群网卡</span><span class="kind">基础</span></div>
+        <div class="tool" data-group="base"><span class="tool-id">config_hugepage</span><span class="tool-desc">配置并验证 CPU 大页内存</span><span class="kind">配置</span></div>
+        <div class="tool" data-group="base"><span class="tool-id">stop_firewall</span><span class="tool-desc">检查并停止 firewalld/iptables</span><span class="kind">配置</span></div>
+        <div class="tool" data-group="runtime"><span class="tool-id">check_version</span><span class="tool-desc">BMC 版本查询</span><span class="kind">运行时</span></div>
+        <div class="tool" data-group="runtime"><span class="tool-id">ssh_check</span><span class="tool-desc">按 target kind 的 SSH/Telnet 连通性检查</span><span class="kind">运行时</span></div>
+        <div class="tool" data-group="runtime"><span class="tool-id">execute_npu</span><span class="tool-desc">向本机 npu0..npu7 下发命令集（仅本地）</span><span class="kind">运行时</span></div>
+        <div class="tool" data-group="runtime"><span class="tool-id">pn_check</span><span class="tool-desc">SerDes PN polarity 检查（仅本地）</span><span class="kind">运行时</span></div>
+        <div class="tool" data-group="runtime"><span class="tool-id">cluster_nopass</span><span class="tool-desc">批量配置并验证 SSH 免密</span><span class="kind">安全</span></div>
+        <div class="tool" data-group="runtime"><span class="tool-id">no_pass</span><span class="tool-desc">本机到本地 NPU 的 SSH 免密（仅本地）</span><span class="kind">安全</span></div>
+        <div class="tool" data-group="bandwidth"><span class="tool-id">pairs</span><span class="tool-desc">规划并输出 EID pairs</span><span class="kind">带宽</span></div>
+        <div class="tool" data-group="bandwidth"><span class="tool-id">npu_ip</span><span class="tool-desc">h2d 模式的 NPU EID/IP 信息</span><span class="kind">带宽</span></div>
+        <div class="tool" data-group="bandwidth"><span class="tool-id">ping_check</span><span class="tool-desc">h2d/d2h/d2d EID pair ping 连通性</span><span class="kind">带宽</span></div>
+        <div class="tool" data-group="bandwidth"><span class="tool-id">urma_bandwidth</span><span class="tool-desc">URMA 带宽/时延打流</span><span class="kind">带宽</span></div>
+        <div class="tool" data-group="bandwidth"><span class="tool-id">urma_cmd</span><span class="tool-desc">只生成 URMA 命令计划，不打流</span><span class="kind">带宽</span></div>
+      </div>
+
+      <details class="details">
+        <summary>CLI 保留、但当前不注册到 MCP 的 19 个连接模式</summary>
+        <p>这些功能仍走 <code>RunRequest</code> / <code>execute_commands</code> 的公共执行路径，但 <code>_FEATURE_MODULES</code> 和 <code>tools/list</code> 中已移除 <code>*_connect</code>。入口改由 <code>sprinkler/connect/connect.py</code> 与 <code>connect/smn.py</code> 直接构造请求。</p>
+        <ul>
+          <li>cpu_os / cpu_bmc / cpu_1213</li>
+          <li>npu_bmc / npu_1213 / npu_os</li>
+          <li>sfu_bmc / sfu_com / roce_bmc / roce_com</li>
+          <li>smn_os / smn_bmc / 5808_front</li>
+          <li>cpu_1213_smn / npu_1213_smn / sfu_com_smn</li>
+          <li>cpu_bmc_smn / npu_bmc_smn / sfu_bmc_smn</li>
+        </ul>
+      </details>
+    </section>
+
+    <section class="section" id="concurrency">
+      <div class="section-head">
+        <div class="kicker">06 / Concurrency</div>
+        <h2>统一并发模型</h2>
+        <p class="section-lead">并发入口收口后，所有功能都通过 <code>run_parallel()</code> 创建短生命周期线程池，再受请求级 scope 约束。</p>
+      </div>
+      <div class="metric-strip">
+        <div class="metric"><strong>28 → 1</strong><span>原先 28 处直接 pool，迁移后只有 concurrency.py 有 ThreadPoolExecutor</span></div>
+        <div class="metric"><strong>min(...)</strong><span>实际 worker：显式上限、请求 scope、items 数量三者取小</span></div>
+        <div class="metric"><strong>0 / 1</strong><span>items 空/单元素直接返回，不创建池</span></div>
+        <div class="metric"><strong>ContextVar</strong><span>每个 worker 通过 copy_context() 继承请求级 scope</span></div>
+      </div>
+      <div class="two-col">
+        <div class="card" style="padding: 22px;">
+          <div class="kicker">CALL PATH</div>
+          <ul class="step-list" style="margin-top: 16px;">
+            <li><b>run_feature(request)</b><span>进入 <code>parallel_scope(request.parallel)</code></span></li>
+            <li><b>handler → run_parallel(items, fn, workers=...)</b><span>省略 workers 时使用当前 scope；显式 workers 只能更小</span></li>
+            <li><b>concurrency.py</b><span>按 min(scope, workers, len(items)) 创建 ThreadPoolExecutor</span></li>
+            <li><b>返回输入顺序的结果</b><span>异常沿旧语义传播；单元素/空输入不进池</span></li>
+            <li><b>scope 复位</b><span>异常/正常退出都会 reset ContextVar，不污染后续请求</span></li>
+          </ul>
+        </div>
+        <div>
+          <div class="callout">
+            <strong>已经做到的：</strong>所有功能共享同一份并发实现；调整 worker 选择、线程命名、scope 策略只需要改 <code>concurrency.py</code> 和 <code>run_feature()</code>。生产代码只有<strong>一个</strong> <code>ThreadPoolExecutor</code> import/创建点。
+          </div>
+          <div class="callout warn">
+            <strong>尚未做到的：</strong>scope 是“单次 <code>run_parallel</code> 调用的上限”，不是整个请求的总线程预算。URMA 等功能的嵌套调用（外层 target 池 → 内层 phase/stop/UBOE 池）仍可能让合计线程数超过 <code>request.parallel</code>。per-request 共享 executor / 全局预算尚未实现。
+          </div>
+          <div class="callout">
+            <strong>不属于线程池：</strong>URMA 每个运行进程还有一个 stdout reader <code>threading.Thread</code>；<code>npu_set_device</code> 等处也有直接线程。这些不计入 <code>run_parallel</code> scope。
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="modes">
+      <div class="section-head">
+        <div class="kicker">07 / Execution modes</div>
+        <h2>四个关键运行模式</h2>
+        <p class="section-lead">目标解析、连接器选择和并发路径，取决于 <code>RunRequest.targets</code> 与功能类型。</p>
+      </div>
+      <div class="grid-2">
+        <article class="card mode-card teal">
+          <span class="tag">LOCAL</span>
+          <h3>本地单机</h3>
+          <p>无远端选择时，<code>TargetContext.get_run_targets()</code> 生成带 <code>source=local_host</code> 的本地 <code>ConnectionTarget</code>；<code>create_request_runner</code> 自动选 <code>LocalOSConnector</code>，用 <code>bash -c</code> 执行命令，结果结构与非本地一致。</p>
+          <div class="flow-inline"><span>args/MCP</span><span>→</span><span>local_target</span><span>→</span><span>local_os</span><span>→</span><span>RunResult</span></div>
+        </article>
+        <article class="card mode-card blue">
+          <span class="tag">REMOTE</span>
+          <h3>远端多 target</h3>
+          <p>targets 来自 <code>-ip/-node/-sp/-ca/-xlsx/remote_plan</code> 或 MCP <code>targets</code>。按 <code>request.connection_type</code> 选择 SSH/BMC/Telnet/… connector；<code>ConnectionRunner</code> 以 <code>request.parallel</code> 并发每个 target，target 内的命令串行。</p>
+          <div class="flow-inline"><span>ConnectionTarget[]</span><span>→</span><span>ConnectionRunner</span><span>→</span><span>connector</span><span>→</span><span>flat results</span></div>
+        </article>
+        <article class="card mode-card amber">
+          <span class="tag">SNAPSHOT</span>
+          <h3>控制机规划（pairs / ping / URMA）</h3>
+          <p><code>collect_target_snapshot()</code> 通过 SSH 读取每台 target 的 topology / host_device_pairs / inventory，生成 <code>PairPlanSnapshot</code>；<code>EidPairPlanContext.from_snapshot()</code> 在控制机本地为该 target 规划 pair。每 target 独立生成结果，失败不拖垮其他 target。</p>
+          <div class="flow-inline"><span>target</span><span>→</span><span>snapshot</span><span>→</span><span>EidPairPlanContext</span><span>→</span><span>pairs</span></div>
+        </article>
+        <article class="card mode-card violet">
+          <span class="tag">URMA REMOTE</span>
+          <h3>URMA 远端控制语义</h3>
+          <p>不再做“本机 server + 远端 client”。控制机为每台 target 各自规划本机 single-machine URMA；<code>urma_bandwidth</code> 经 target CPU OS → NPU OS 下发 <code>urma_perftest</code> 命令。每台 target 的成败单独写入 <code>data.target_results</code>；<code>uboe-xboard</code> 从 urma 入口移除。</p>
+          <div class="flow-inline"><span>target snapshot</span><span>→</span><span>plan</span><span>→</span><span>ping precheck</span><span>→</span><span>traffic</span><span>→</span><span>target_results</span></div>
+        </article>
+      </div>
+
+      <div class="card" style="padding: 22px; margin-top: 18px;">
+        <div class="kicker">URMA PIPELINE DETAIL</div>
+        <h3 style="margin-top: 7px;">URMA 功能内部如何拆层</h3>
+        <div class="journey" style="margin-top: 14px;">
+          <div class="journey-step"><div class="step-num">PLAN</div><h3>EID pair 规划</h3><p><code>EidPairPlanContext</code>：legacy args / <code>from_request</code> / <code>from_snapshot</code>。</p></div>
+          <div class="journey-step"><div class="step-num">PRECHECK</div><h3>Ping / UBOE env</h3><p><code>PingCheckRunner</code>（可注入 runner/targets）；UBOE 额外做 card/iface/bond_ip 预检。</p></div>
+          <div class="journey-step"><div class="step-num">RESOLVE</div><h3>URMA show</h3><p><code>UrmaShowResolver</code> 解析 urma_admin show；<code>UrmaCommandExecutor</code> 识别本地/远端 side。</p></div>
+          <div class="journey-step"><div class="step-num">BUILD</div><h3>命令生成</h3><p><code>UrmaCommandBuilder</code> 生成 server/client 命令；<code>urma_cmd</code> 在此返回，不实际打流。</p></div>
+          <div class="journey-step"><div class="step-num">TRAFFIC</div><h3>UrmaTrafficRunner</h3><p>启动 session、持续时间、停止 session、解析带宽结果；支持 intra / xboard / mixed / physical / UBOE。</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="boundary">
+      <div class="section-head">
+        <div class="kicker">08 / Boundaries</div>
+        <h2>当前边界与遗留</h2>
+        <p class="section-lead">这张图是当前分支的真实状态，不是最终目标态；以下限制在页面中保留，避免把“已统一”理解过头。</p>
+      </div>
+      <div class="grid-2">
+        <article class="card" style="padding: 21px;">
+          <h3>已经完成</h3>
+          <ul class="module-list">
+            <li>20 个 MCP 工具的注册、调用、严格 schema 与结构化返回。</li>
+            <li>CLI 与 MCP 共用 <code>RunRequest</code> / <code>RunResult</code> / <code>FeatureSpec</code>。</li>
+            <li>本地/远端统一 <code>execute_commands</code>；支持广播和每 target 命令列表。</li>
+            <li>统一并发 helper；28 个直接线程池迁移完成；scope 按请求设置。</li>
+            <li>URMA/pairs/ping 的 snapshot 规划、每 target 隔离和并发。</li>
+            <li>多个<code>target_results</code> 字段约定、日志/报表统一走 RunResult。</li>
+          </ul>
+        </article>
+        <article class="card" style="padding: 21px;">
+          <h3>尚未统一 / 仍需注意</h3>
+          <ul class="module-list">
+            <li>并发 scope 不是跨嵌套层的总预算；URMA 内部仍可能有 target 加 inner pool 的叠加。</li>
+            <li>复杂功能仍保留自己的流程调度（URMA/ping/SMN/ssh_check/cluster_nopass），只是它们最终都调用统一 helper。</li>
+            <li>19 个连接模式只在 CLI，不在 MCP registry。</li>
+            <li><code>-cluster-bw</code> 尚未完整请求化；<code>-uboe-xboard</code> 当前明确不支持。</li>
+            <li>其余旧功能（svm、cluster-mpi、pta、prbs、bios、upgrade、日志等）仍走旧 args 路径。</li>
+            <li>没有真实 SSH / 真实 NPU 端到端验证；测试以 mock 和结构验证为主。</li>
+          </ul>
+        </article>
+      </div>
+
+      <details class="details">
+        <summary>尚未迁移的主要功能清单（与当前文档同步）</summary>
+        <ul>
+          <li>带宽 / 打流：cluster-bw、svm-bandwidth、cluster-mpi、mpirun-bw、pta-*、hixl-bandwidth、uboe-env-check</li>
+          <li>PRBS / SerDes：prbs</li>
+          <li>运行时检查：cpu-check、npu-check、sfu-check、L1-check、L2-check、bios-inspect</li>
+          <li>BMC / 交换机 / 升级：version-query、status-query、upgrade-*、npu-sol*、power-control、podmanager-check</li>
+          <li>日志及其他 OS 功能：plog*、check-log、collect-logs、fault-match、npu_set_device、rtc_sync</li>
+          <li>配置：superpod-conf、sp-info、modify-pwd；query-path 原本未实现</li>
+        </ul>
+      </details>
+
+      <div class="callout" style="margin-top: 18px;">
+        <strong>核验：</strong> <code>python</code> 测试全量 <strong>276</strong> 条，<strong>0 failures</strong>；仅 3 个 PTA 脚本因缺少 <code>torch</code>/<code>torch_npu</code> 在导入时 error（非普通单元测试）。快速定位：<code>pytest</code>/unittest 见 <code>sprinkler/test/</code>。
+      </div>
+    </section>
+
+    <section class="section" id="files">
+      <div class="section-head">
+        <div class="kicker">09 / Source map</div>
+        <h2>关键文件索引</h2>
+        <p class="section-lead">看代码时从这几个入口进入即可。</p>
+      </div>
+      <div class="card" style="padding: 0 22px;">
+        <div class="file-row"><span class="file-name">sprinkler/execution.py</span><p>契约与功能注册中心：RunRequest / RunResult / FeatureSpec / run_feature / create_request_runner / execute_commands。</p></div>
+        <div class="file-row"><span class="file-name">sprinkler/concurrency.py</span><p>全仓唯一线程池创建点；parallel_scope / current_parallel / run_parallel。</p></div>
+        <div class="file-row"><span class="file-name">sprinkler/mcp_server.py</span><p>stdio JSON-RPC MCP 服务；initialize、tools/list、tools/call、ping。</p></div>
+        <div class="file-row"><span class="file-name">sprinkler/mcp_adapter.py</span><p>MCP arguments → RunRequest，严格字段校验，结果转 JSON。</p></div>
+        <div class="file-row"><span class="file-name">sprinkler/mcp_schemas.py</span><p>功能描述、option schema 元数据。</p></div>
+        <div class="file-row"><span class="file-name">sprinkler/cli_adapter.py</span><p>CLI argparse → RunRequest 的兼容适配层。</p></div>
+        <div class="file-row"><span class="file-name">sprinkler/connect/connection_runner.py</span><p>共享 target 调度器、每 target 命令列表归一化、结果收集。</p></div>
+        <div class="file-row"><span class="file-name">sprinkler/connect/local_os.py</span><p>本地 subprocess connector，结果结构与远端一致。</p></div>
+        <div class="file-row"><span class="file-name">sprinkler/connect/targets/</span><p>ConnectionTarget、TargetContext、TargetSelector、local_target。</p></div>
+        <div class="file-row"><span class="file-name">sprinkler/auto/bandwidth/planning/eid_pairs.py</span><p>EID pair 规划、snapshot、from_request、npu_ip。</p></div>
+        <div class="file-row"><span class="file-name">sprinkler/auto/bandwidth/planning/ping_check.py</span><p>PingCheckRunner / PingPrecheck / ping lane 并发与结果解析。</p></div>
+        <div class="file-row"><span class="file-name">sprinkler/auto/bandwidth/urma/</span><p>UrmaTrafficRunner / UrmaCommandBuilder / UrmaShowResolver / UrmaCommandExecutor。</p></div>
+        <div class="file-row"><span class="file-name">doc/zh/general/统一执行与MCP整改方案.md</span><p>完整整改记录（包含阶段汇总和 39→20 的变化说明）。</p></div>
+      </div>
+      <p class="small" style="margin-top: 14px;">配套文档：<a href="./统一执行与MCP整改方案.md">统一执行与MCP整改方案</a> · <a href="./MCP服务配置指南.md">MCP服务配置指南</a></p>
+    </section>
+  </main>
+
+  <footer>
+    <div class="footer-inner">
+      sprinkler code architecture atlas · branch <span class="mono">mcp_adapt</span> · HEAD <span class="mono">45ba209</span><br>
+      内容依据当前仓库代码与 <code>list_features()</code> 生成；与主线基线 <span class="mono">origin/master 8159799</span> 对比归纳。
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var buttons = Array.prototype.slice.call(document.querySelectorAll('[data-filter]'));
+      var tools = Array.prototype.slice.call(document.querySelectorAll('.tool[data-group]'));
+      buttons.forEach(function (button) {
+        button.addEventListener('click', function () {
+          var group = button.getAttribute('data-filter');
+          buttons.forEach(function (other) { other.setAttribute('aria-pressed', other === button ? 'true' : 'false'); });
+          tools.forEach(function (tool) {
+            tool.hidden = group !== 'all' && tool.getAttribute('data-group') !== group;
+          });
+        });
+      });
+
+      var links = Array.prototype.slice.call(document.querySelectorAll('.toc a[href^="#"]'));
+      var sections = links.map(function (link) { return document.querySelector(link.getAttribute('href')); }).filter(Boolean);
+      if ('IntersectionObserver' in window && sections.length) {
+        var observer = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (!entry.isIntersecting) return;
+            links.forEach(function (link) {
+              link.classList.toggle('active', link.getAttribute('href') === '#' + entry.target.id);
+            });
+          });
+        }, { rootMargin: '-20% 0px -66% 0px', threshold: 0 });
+        sections.forEach(function (section) { observer.observe(section); });
+      }
+    }());
+  </script>
+</body>
+</html>

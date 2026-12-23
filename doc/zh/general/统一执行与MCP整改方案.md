@@ -3,6 +3,7 @@
 > 状态：统一请求/结果契约、本地/SSH 底座、CLI/MCP 适配、功能迁移与测试
 > 已落地；连接模式、运行时检查、带宽功能和 URMA 语义整改见第 15 节阶段汇总。
 > 尚未迁移的功能按第 13 节剩余清单继续。
+> 图形化代码架构总览见 [sprinkler-code-architecture.html](./sprinkler-code-architecture.html)。
 
 ## 1. 背景与目标
 

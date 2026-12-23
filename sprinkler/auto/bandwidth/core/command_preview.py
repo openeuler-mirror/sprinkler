@@ -65,19 +65,26 @@ class UrmaCommandAction:
 
     def run_physical_port(self):
         from sprinkler.auto.bandwidth.urma.physical_port import (
-            validate_phy_port_args, resolve_physical_port_pairs, auto_discover_pairs)
+            validate_phy_port_args, resolve_physical_port_pairs,
+            auto_discover_pairs, discover_port_specs, macros_to_port_specs)
 
         validate_phy_port_args(self.args)
         pair_spec = str(getattr(self.args, "pair_spec", "") or "").strip()
-        if pair_spec:
-            _, ranks, base_pairs = plan_eid_pairs(self.args, self.run_log)
-        else:
-            base_pairs = auto_discover_pairs()
-            ranks = sorted({p.get("client_rank") for p in base_pairs}
-                           | {p.get("server_rank") for p in base_pairs})
+        base_pairs = auto_discover_pairs(pair_spec or None)
+        failed_pairs = [p for p in base_pairs if not p.get("ok", True)]
+        ok_pairs = [p for p in base_pairs if p.get("ok", True)]
+        ranks = sorted({p.get("client_rank") for p in base_pairs}
+                       | {p.get("server_rank") for p in base_pairs})
+        machine_type = getattr(self.args, "machine_type", None)
+        port_groups = discover_port_specs(self.args, run_log=self.run_log)
         resolver = UrmaShowResolver(UrmaCommandExecutor(self.args))
-        expanded = resolve_physical_port_pairs(base_pairs, resolver, self.args)
-        pairs = resolver.fill(expanded)
+        all_expanded = list(failed_pairs)
+        for udie, macros in port_groups:
+            specs = macros_to_port_specs(udie, macros, machine_type)
+            expanded = resolve_physical_port_pairs(
+                ok_pairs, resolver, self.args, target_specs=specs)
+            all_expanded.extend(expanded)
+        pairs = resolver.fill(all_expanded)
         builder = UrmaCommandBuilder(self.args)
         return builder.plan_commands(pairs), ranks, pairs
 

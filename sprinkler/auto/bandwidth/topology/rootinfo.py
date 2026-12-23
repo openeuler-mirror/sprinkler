@@ -402,6 +402,22 @@ class RootInfoTopology:
                 for value in topo_devices if value in root_by_device or value in root_by_rank}
 
     @classmethod
+    def rank_port_entries(cls, root_data, net_layer):
+        """Return raw ``rank_addr_list`` dicts from the first rank that has entries
+        for *net_layer*.  Each dict contains ``addr``, ``ports``, ``plane_id``, etc.
+        as they appear in hccl_rootinfo.json — no conversion is applied.
+
+        Returns an empty list when no rank contains data for the given net_layer.
+        """
+        for rank_item in root_data.get("rank_list") or []:
+            if not isinstance(rank_item, dict):
+                continue
+            addrs = cls.level_addrs(rank_item, net_layer)
+            if addrs:
+                return addrs
+        return []
+
+    @classmethod
     def port_eids(cls, root_data, net_layer=None):
         out = {}
         for rank in root_data.get("rank_list") or []:

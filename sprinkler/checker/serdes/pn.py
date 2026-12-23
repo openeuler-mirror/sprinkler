@@ -503,6 +503,10 @@ def _run_remote_request(request, run_log=None):
         # shortcut: unlike local mode this does not upload a missing serdestool;
         # it must already be at runner.serdes_bin on the NPU OS.
         run_log.info(f"target={target.host} npu_total={len(items)}")
+        run_log.info(
+            f"pn_dispatch npu_parallel={min(int(request.parallel or 1), len(items))} "
+            f"commands_per_npu={len(runner.ports) * len(runner.directions)} "
+            f"command_total={len(items) * len(runner.ports) * len(runner.directions)}")
         outcomes = _fetch_remote_pn_outcomes(request, target, runner, items, run_log)
         def execute(eid, command, timeout, _outcomes=outcomes):
             return dict(_outcomes.get((eid, command)) or {
@@ -554,39 +558,53 @@ def _run_remote_request(request, run_log=None):
 
 
 def _fetch_remote_pn_outcomes(request, target, runner, items, run_log):
-    """Run all serdestool commands on one target CPU OS through execute_commands."""
-    commands = []
-    metadata = []
-    for item in items:
-        if item.get("error"):
-            continue
-        for port in runner.ports:
-            macro, lane_start, lanes = port_layout(runner.mode, port)
-            for direction in runner.directions:
-                command = build_command(runner.serdes_bin, runner.udie, direction,
-                                        macro, lane_start, lanes)
-                commands.append(npu_os_command(item["execute_eid"], command))
-                metadata.append((item["execute_eid"], command))
-    if not commands:
-        return {}
-    try:
-        results = execute_commands(
-            replace(request, targets=(target,), timeout=runner.timeout, parallel=1),
-            [commands]) or []
-    except Exception as exc:
-        run_log.fail(f"[{target.host}] 执行 PN 命令失败: {exc}")
-        results = []
-    if len(results) != len(metadata):
-        run_log.fail(f"[{target.host}] PN 命令结果数量异常: 期望 {len(metadata)}，实际 {len(results)}")
+    """Run each NPU's serdestool commands in parallel through execute_commands.
+
+    The old implementation sent all 4 x 10 x 2 commands on one CPU connection
+    serially, so remote mode was much slower than local mode's per-NPU threads.
+    """
+    def fetch_item(item):
+        commands = []
+        metadata = []
+        if not item.get("error"):
+            for port in runner.ports:
+                macro, lane_start, lanes = port_layout(runner.mode, port)
+                for direction in runner.directions:
+                    command = build_command(runner.serdes_bin, runner.udie, direction,
+                                            macro, lane_start, lanes)
+                    commands.append(npu_os_command(item["execute_eid"], command))
+                    metadata.append((item["execute_eid"], command))
+        if not commands:
+            return {}, []
+        try:
+            results = execute_commands(
+                replace(request, targets=(target,), timeout=runner.timeout, parallel=1),
+                [commands]) or []
+        except Exception as exc:
+            return {}, [f"[{target.host}] {item.get('target')} 执行 PN 命令失败: {exc}"]
+        errors = []
+        if len(results) != len(metadata):
+            errors.append(f"[{target.host}] {item.get('target')} PN 命令结果数量异常: "
+                          f"期望 {len(metadata)}，实际 {len(results)}")
+        outcomes = {}
+        for (eid, command), result in zip(metadata, results):
+            outcome = dict(result or {})
+            if outcome.get("error_type") == "timeout":
+                outcome = {**outcome, "rc": 124,
+                           "stderr": outcome.get("stderr") or f"timeout after {runner.timeout}s"}
+            elif not outcome.get("ok") and not outcome.get("rc"):
+                outcome["rc"] = 125
+            outcomes[(eid, command)] = outcome
+        return outcomes, errors
+
+    blocks = run_parallel(items, fetch_item,
+                          workers=min(int(request.parallel or 1), len(items) or 1),
+                          label="pn-check-remote")
     outcomes = {}
-    for (eid, command), result in zip(metadata, results):
-        outcome = dict(result or {})
-        if outcome.get("error_type") == "timeout":
-            outcome = {**outcome, "rc": 124,
-                       "stderr": outcome.get("stderr") or f"timeout after {runner.timeout}s"}
-        elif not outcome.get("ok") and not outcome.get("rc"):
-            outcome["rc"] = 125
-        outcomes[(eid, command)] = outcome
+    for block_outcomes, errors in blocks:
+        outcomes.update(block_outcomes)
+        for message in errors:
+            run_log.fail(message)
     return outcomes
 
 def pn_check_request_execute(args):

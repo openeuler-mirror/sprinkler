@@ -9,7 +9,6 @@ import socket
 import subprocess
 import datetime
 import posixpath
-import tempfile
 import threading
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -593,30 +592,11 @@ def _read_config(config_file: Path) -> dict:
 
 def no_pass_check(args):
     """免密配置入口函数"""
-    from sprinkler.auto.base._defaults import get_default_passwords
-
-    default_password, default_root_password = get_default_passwords()
-
     hwpw = (getattr(args, "hwpw", "") or "") if args is not None else ""
     rtpw = (getattr(args, "rtpw", "") or "") if args is not None else ""
 
     user = SSH_LOGIN_USER
-    config_file = config_file_path()
-
-    updates = {}
-    if hwpw:
-        updates["HwPassword"] = hwpw
-    if rtpw:
-        updates["RootPassword"] = rtpw
-    if not config_file.exists():
-        updates.setdefault("HwPassword", default_password)
-        updates.setdefault("RootPassword", default_root_password)
-    if updates:
-        _save_config(config_file, updates)
-
-    values = _read_config(config_file)
-    password = values.get("HwPassword", default_password)
-    root_password = values.get("RootPassword", default_root_password)
+    config_file, password, root_password = _load_shared_no_pass_credentials(hwpw, rtpw)
 
     if not user or not password:
         ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -688,15 +668,53 @@ def _no_pass_request(request, run_log=None):
                      data={"output": output.getvalue()})
 
 
+def _load_shared_no_pass_credentials(hwpw, rtpw):
+    """Load/update the same local config file local mode uses; all targets share it."""
+    from sprinkler.auto.base._defaults import get_default_passwords
+
+    default_password, default_root_password = get_default_passwords()
+    config_file = config_file_path()
+    updates = {}
+    if hwpw:
+        updates["HwPassword"] = hwpw
+    if rtpw:
+        updates["RootPassword"] = rtpw
+    if not config_file.exists():
+        updates.setdefault("HwPassword", default_password)
+        updates.setdefault("RootPassword", default_root_password)
+    if updates:
+        _save_config(config_file, updates)
+    values = _read_config(config_file)
+    return (config_file, values.get("HwPassword", default_password),
+            values.get("RootPassword", default_root_password))
+
+
 def _run_remote_no_pass(request):
     """Configure CPU-OS-to-NPU-OS passwordless SSH on each remote CPU OS."""
     output = io.StringIO()
     errors = []
     overall_ok = True
     with redirect_stdout(output):
+        hwpw = str(request.options.get("hwpw") or "")
+        rtpw = str(request.options.get("rtpw") or "")
+        config_file, password, root_password = _load_shared_no_pass_credentials(hwpw, rtpw)
+        if request.options.get("showpw"):
+            ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            print(f"{ts} - 密码配置: {config_file}")
+            print(f"{ts} - HwPassword: {password}")
+            print(f"{ts} - RootPassword: {root_password}")
+            return RunResult(feature=request.feature, ok=True,
+                             data={"output": output.getvalue()})
+        if not password:
+            print("错误: 用户名和密码不能为空")
+            return RunResult(feature=request.feature, ok=False,
+                             data={"output": output.getvalue()},
+                             errors=["no_pass: 用户名和密码不能为空"])
+        print(f"密码配置: {config_file}")
         for target in request.targets:
             try:
-                ok, target_errors = _remote_no_pass_target(request, target)
+                ok, target_errors = _remote_no_pass_target(
+                    request, target, password, root_password)
             except Exception as exc:
                 ok, target_errors = False, [f"{target.host}: {exc}"]
                 print(f"[FAIL] {target.host}: {exc}")
@@ -863,18 +881,13 @@ def _remote_setup_npu_key(cpu_client, host_alias, target_ip, username, password,
             channel.close()
 
 
-def _remote_no_pass_target(request, target):
+def _remote_no_pass_target(request, target, password, root_password):
     """Equivalent of NoPassConfigurator.run, executed against one remote CPU OS."""
     import paramiko  # noqa: F401  (may be injected in tests)
-    from sprinkler.auto.base._defaults import get_default_passwords
     from sprinkler.connect.base import ResultProcessor
     from sprinkler.connect.ssh.os import SSHOSConnector
 
-    options = request.options
-    hwpw = str(options.get("hwpw") or "")
-    rtpw = str(options.get("rtpw") or "")
-    showpw = bool(options.get("showpw", False))
-    jobs = int(options.get("jobs") or 8)
+    jobs = int(request.options.get("jobs") or 8)
 
     connector = SSHOSConnector(args=request, result_processor=ResultProcessor())
     client = connector.connect_client(target)
@@ -885,43 +898,6 @@ def _remote_no_pass_target(request, target):
             ssh_dir = posixpath.join(home, ".ssh")
             key_file = posixpath.join(ssh_dir, "id_ed25519_ipv6")
             config_path = posixpath.join(ssh_dir, "config")
-            cfg_path = posixpath.join(home, ".sprinkler", "config.conf")
-
-            cfg_text = _sftp_read_text(sftp, cfg_path)
-            default_password, default_root_password = get_default_passwords()
-            updates = {}
-            if hwpw:
-                updates["HwPassword"] = hwpw
-            if rtpw:
-                updates["RootPassword"] = rtpw
-            if cfg_text is None:
-                updates.setdefault("HwPassword", default_password)
-                updates.setdefault("RootPassword", default_root_password)
-            with tempfile.TemporaryDirectory() as td:
-                temp_cfg = Path(td) / "config.conf"
-                if cfg_text is not None:
-                    temp_cfg.write_text(cfg_text, encoding="utf-8")
-                if updates:
-                    _save_config(temp_cfg, updates)
-                new_cfg_text = temp_cfg.read_text(encoding="utf-8")
-                values = _read_config(temp_cfg)
-            if new_cfg_text != cfg_text:
-                rc, _out, err = _paramiko_exec(
-                    client, "mkdir -p {} && chmod 700 {}".format(
-                        shlex.quote(posixpath.dirname(cfg_path)),
-                        shlex.quote(posixpath.dirname(cfg_path))), 15)
-                if rc != 0:
-                    raise RuntimeError(f"创建远端配置目录失败: {err}")
-                _sftp_write_text(sftp, cfg_path, new_cfg_text)
-
-            password = values.get("HwPassword", default_password)
-            root_password = values.get("RootPassword", default_root_password)
-            if showpw:
-                ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                print(f"{ts} - 密码配置: {cfg_path}")
-                print(f"{ts} - HwPassword: {password}")
-                print(f"{ts} - RootPassword: {root_password}")
-                return True, []
 
             from sprinkler.auto.bandwidth.planning.eid_pairs import collect_target_snapshot
             snapshot = collect_target_snapshot(target, request)

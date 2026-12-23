@@ -2,7 +2,9 @@
 
 > **<span style="font-size:20px;">sprinkler -execute-npu /path/to/cmds.txt</span>**
 >
-> **<span style="font-size:20px;">sprinkler -execute-npu</span>**（不指定路径时交互输入）
+> **<span style="font-size:20px;">sprinkler -execute-npu -file /path/to/cmds.txt</span>**（等价的 -file 写法）
+>
+> **<span style="font-size:20px;">sprinkler -execute-npu -rank 4-7 -file /path/to/cmds.txt</span>**（只执行指定 NPU）
 
 在可达的 NPU OS 上并行执行命令集文件中的命令，按 NPU 汇总每条命令的执行结果并落盘完整日志。
 
@@ -23,13 +25,15 @@ ls /dev/davinci*
 df -h
 ```
 
-### 2. 交互输入命令集路径
+### 2. `-file` 方式与限定 rank
 
 ```bash
-sprinkler -execute-npu
+sprinkler -execute-npu -file /path/to/cmds.txt
+sprinkler -execute-npu -rank 4-7 -file /path/to/cmds.txt
 ```
 
-不带路径时会在终端交互询问命令集路径（输入 `q` 取消）；非交互环境下必须通过参数指定文件。
+`-file <path>` 和 `-execute-npu <path>` 都能指定命令集文件。两者都没给时会直接报错退出（不再交互询问，
+避免自动化环境卡住）。`-rank` 只探测指定的 NPU；不传时仍按原有逻辑探测 npu0..npu7 及设备对中的实际 dev_id。
 
 ### 3. 调整单条命令超时
 
@@ -43,7 +47,9 @@ SPRINKLER_EXECUTE_NPU_TIMEOUT=60 sprinkler -execute-npu /path/to/cmds.txt
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `-execute-npu` | — | 触发 NPU 命令集执行；可跟命令集文件路径，不带路径时交互输入 |
+| `-execute-npu` | — | 触发 NPU 命令集执行；可跟命令集文件路径 |
+| `-file` | — | 命令集文件路径（与 `-execute-npu <path>` 等价） |
+| `-rank` | — | 只探测/执行这些 NPU；不传时保持原有全量探测逻辑 |
 | `SPRINKLER_EXECUTE_NPU_TIMEOUT` | `30` | 单条命令超时时间（秒），通过环境变量设置 |
 
 ## 执行结果样例

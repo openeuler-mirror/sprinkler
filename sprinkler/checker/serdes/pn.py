@@ -367,18 +367,27 @@ def pn_check_execute(args, npu_items=None, execute=None, manage_tools=None, run_
     for line in render_matrix(rows, ranks, runner.ports, runner.directions, runner.udie, runner.mode):
         run_log.info(line)
 
+    total_passed = sum(1 for row in rows if row.get("ok"))
+    partial = 0 < total_passed < len(rows)
+
     for item in items:
         npu_rows = [row for row in rows if row["npu"] == int(item["rank"])]
         passed = sum(1 for row in npu_rows if row.get("ok"))
-        level = "PASS" if npu_rows and passed == len(npu_rows) else "FAIL"
+        if npu_rows and passed == len(npu_rows):
+            level = "PASS"
+        elif passed:
+            level = "WARN"
+        else:
+            level = "FAIL"
         run_log.log(level, f"{item['target']} ok={passed} total={len(npu_rows)}")
 
     failed = [row for row in rows if not row.get("ok")]
+    report_failure = run_log.warn if partial else run_log.fail
     for row in failed[:50]:
-        run_log.fail(f"{row.get('target')} P{row.get('port')}/{row.get('dir')} "
-                     f"reason={row.get('reason')}")
+        report_failure(f"{row.get('target')} P{row.get('port')}/{row.get('dir')} "
+                       f"reason={row.get('reason')}")
     if len(failed) > 50:
-        run_log.fail(f"... {len(failed) - 50} more failures, see results.json")
+        report_failure(f"... {len(failed) - 50} more failures, see results.json")
 
     passed = len(rows) - len(failed)
     run_log.info(f"pn_summary npu_total={len(items)} port_total={len(runner.ports)} "

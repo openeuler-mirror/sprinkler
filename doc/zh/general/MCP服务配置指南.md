@@ -229,7 +229,7 @@ host/port/user/password/name/kind 的语义说明。Agent 可以直接按返回�
 | `ping_check` | `rank`、`mode`（可省略）、`same_plane`、`pair_spec`、`xboard_pair_spec`、`link_mode`、`d2d_mode`、`d2d_main`、`server_rank`、`remote_plan`；`targets` 缺省表示本地，远端目标必须是 CPU OS |
 | `npu_ip` | 同 `pairs` 的规划 options；固定使用 h2d 模式，可用本地或远端 CPU OS 目标 |
 | `pairs` | `mode`、`rank`、`pair_spec`、`xboard_pair_spec`、`link_mode`、`same_plane`、`d2d_mode`、`d2d_main`、`server_rank`、`remote_plan` |
-| `execute_npu` | `command_file`：命令集路径；缺省时非交互环境会直接失败。当前仅支持本地 CPU OS 目标 |
+| `execute_npu` | `command_file`：命令集路径；`rank`：NPU rank 范围（如 `"4-7"`）。缺省 `command_file` 时会直接失败，不再交互询问。当前仅支持本地 CPU OS 目标 |
 | `pn_check` | `rank`、`udie`（0/1）、`port_mode`（x2/x4）、`pn_ports`；当前仅支持本地 CPU OS 目标 |
 | `no_pass` | `hwpw`、`rtpw`、`showpw`、`jobs`；配置本机到本地 NPU 的 SSH 免密，仅支持本地目标 |
 | `cluster_nopass` | `all_p2p`、`fix_pub`、`node`；在请求 targets 上配置 SSH 免密及验证，仅支持远端 CPU OS 目标 |

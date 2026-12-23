@@ -19,7 +19,7 @@ def _node_label(target):
     return str(getattr(target, "name", "") or getattr(target, "host", "") or "target")
 
 
-@register_feature("npu_resource_check", target_type="cpu_os")
+@register_feature("npu_resource_check", target_type="cpu_os", default_timeout=120)
 def _run_request(request, run_log=None):
     try:
         results = execute_commands(request, ["npu-smi info"], run_log=run_log) or []

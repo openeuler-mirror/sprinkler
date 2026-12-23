@@ -72,6 +72,7 @@ class FeatureSpec:
     supports_local: bool = True
     option_names: tuple[str, ...] = ()
     connection_type: str = "ssh_os"
+    default_timeout: int = 60
 
 
 _FEATURES: dict[str, FeatureSpec] = {}
@@ -100,11 +101,13 @@ _FEATURE_MODULES = {
 
 
 def register_feature(name: str, *, target_type: str = "", supports_local: bool = True,
-                     option_names: tuple[str, ...] = (), connection_type: str = "ssh_os"):
+                     option_names: tuple[str, ...] = (), connection_type: str = "ssh_os",
+                     default_timeout: int = 60):
     def decorator(handler):
         _FEATURES[name] = FeatureSpec(
             name=name, handler=handler, target_type=target_type, supports_local=supports_local,
-            option_names=tuple(option_names), connection_type=connection_type)
+            option_names=tuple(option_names), connection_type=connection_type,
+            default_timeout=default_timeout)
         return handler
 
     return decorator

@@ -31,7 +31,11 @@ def request_from_args(args, feature: str, *, options: Mapping[str, Any] | None =
     def value(name, override, default):
         if override is not None:
             return override
-        return positive_int_or_default(getattr(args, name, None), default, f"-{name.replace('_', '-')}")
+        raw = getattr(args, name, None)
+        # CLI argparse 给 -timeout 的默认值是 60；功能自己的默认超时应在不传 -timeout 时生效。
+        if name == "timeout" and not option_passed("-timeout") and raw == 60:
+            raw = default
+        return positive_int_or_default(raw, default, f"-{name.replace('_', '-')}")
 
     targets = TargetContext(args).get_run_targets(
         spec.target_type or "cpu_os", allow_local=spec.supports_local)
@@ -40,7 +44,7 @@ def request_from_args(args, feature: str, *, options: Mapping[str, Any] | None =
         targets=tuple(targets),
         options=dict(options or {}),
         parallel=value("parallel", parallel, 8),
-        timeout=value("timeout", timeout, 60),
+        timeout=value("timeout", timeout, spec.default_timeout),
         connect_timeout=value("connect_timeout", connect_timeout, 4),
         connection_type=spec.connection_type,
     )

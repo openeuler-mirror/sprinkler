@@ -10,7 +10,7 @@
 命令集格式：UTF-8 文本，一行一条命令；空行和以 # 开头的行忽略。
 
 执行流程：
-    1. 取命令集路径（-execute-npu <path>；不带路径则运行时交互询问）
+    1. 取命令集路径（-execute-npu <path>；也兼容 -file <path>；不用交互输入）
     2. 免密探测 npu0..npu7（ssh -o BatchMode=yes，不弹密码）
        - 全部不可达 -> 退出并提示先执行 -no-pass
        - 部分不可达 -> 打印可达/不可达清单，只在可达 NPU 上执行
@@ -35,7 +35,8 @@ from types import SimpleNamespace
 from typing import List, Optional, Sequence, Tuple
 
 from sprinkler.arguments import get_args
-from sprinkler.cli_adapter import request_from_args
+from sprinkler.base.ranges import parse_range
+from sprinkler.cli_adapter import option_passed, request_from_args
 from sprinkler.concurrency import run_parallel
 from sprinkler.execution import RunResult, register_feature, run_feature
 from sprinkler.logging import Colors
@@ -138,7 +139,7 @@ def _alias_index(alias: str) -> int:
     return int(digits) if digits else 0
 
 
-def _npu_aliases() -> List[str]:
+def _npu_aliases(ranks: Optional[Sequence[int]] = None) -> List[str]:
     """候选 NPU 别名：默认 npu0..npu7，若能解析到设备对则并入其 dev_id。"""
     ids = set(range(DEFAULT_NPU_COUNT))
     try:
@@ -154,6 +155,8 @@ def _npu_aliases() -> List[str]:
     except Exception:
         # 取不到真实设备表时按默认 8 卡探测，不让探测阶段因此失败。
         pass
+    if ranks:
+        ids &= {int(rank) for rank in ranks}
     return [NPU_ALIAS_FORMAT.format(index) for index in sorted(ids)]
 
 
@@ -203,36 +206,15 @@ def _read_commands(path: Path) -> List[Tuple[int, str]]:
     return commands
 
 
-def _ask_command_file() -> Optional[Path]:
-    """交互询问命令集路径，返回 None 表示用户取消。"""
-    if not sys.stdin.isatty():
-        print(_c("[FAIL] 非交互环境无法询问，请用 -execute-npu <命令集路径> 指定文件", Colors.RED))
-        return None
-
-    print("未通过 -execute-npu 指定命令集路径，请现在输入。")
-    while True:
-        try:
-            raw = input("命令集文件路径（输入 q 取消）: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return None
-        if not raw:
-            continue
-        if raw.lower() in {"q", "quit", "exit"}:
-            return None
-        path = Path(raw).expanduser()
-        if path.is_file():
-            return path
-        print(_c("文件不存在或不是普通文件: {}".format(path), Colors.YELLOW))
-
-
 def _resolve_command_file(raw: Optional[str]) -> Optional[Path]:
     text = (raw or "").strip()
     # 兼容历史上 default="None" 的字符串默认值，避免把 "None" 当成路径。
     if text.lower() in {"", "none"}:
         text = ""
     if not text:
-        return _ask_command_file()
+        print(_c("[FAIL] 未指定命令集路径，请用 -execute-npu <命令集路径> 或 -file <命令集路径>",
+                 Colors.RED))
+        return None
     path = Path(text).expanduser()
     if not path.is_file():
         print(_c("[FAIL] 命令集文件不存在: {}".format(path), Colors.RED))
@@ -402,7 +384,17 @@ def execute_npu(args=None) -> int:
         print(_c("[FAIL] 命令集为空或只有注释: {}".format(command_file), Colors.RED))
         return EXIT_CANNOT_RUN
 
-    aliases = _npu_aliases()
+    rank_text = str(getattr(args, "rank", "") or "").strip()
+    try:
+        ranks = parse_range(rank_text) if rank_text else None
+    except ValueError as exc:
+        print(_c("[FAIL] -rank 参数非法: {}".format(exc), Colors.RED))
+        return EXIT_CANNOT_RUN
+    aliases = _npu_aliases(ranks)
+    if not aliases:
+        print(_c("[FAIL] -rank {} 未匹配到任何 NPU（候选: npu0..npu7）".format(rank_text),
+                 Colors.RED))
+        return EXIT_CANNOT_RUN
     print("=" * 78)
     print(_c("NPU 命令集执行", Colors.BOLD))
     print("=" * 78)
@@ -447,20 +439,39 @@ def execute_npu(args=None) -> int:
     return EXIT_OK if all(item.fail_count == 0 for item in executions) else EXIT_COMMAND_FAILED
 
 
+def _command_file_from_args(args) -> str:
+    raw = getattr(args, "execute_npu", None)
+    if raw is not None and str(raw).strip():
+        return str(raw).strip()
+    file_path = getattr(args, "file", None)
+    if file_path:
+        return str(file_path).strip()
+    # 用户可能把命令集文件误放到通用 -cmd；只在它是唯一的已存在文件时兼容。
+    commands = [str(value).strip() for value in (getattr(args, "cmd", None) or [])
+                if str(value).strip()]
+    if len(commands) == 1 and Path(commands[0]).expanduser().is_file():
+        return commands[0]
+    return ""
+
+
 def _request_from_args(args):
+    options = {"command_file": _command_file_from_args(args)}
+    rank = str(getattr(args, "rank", "") or "").strip()
+    if rank and (rank != "0-7" or option_passed("-rank")):
+        options["rank"] = rank
     return request_from_args(
-        args, "execute_npu",
-        options={"command_file": getattr(args, "execute_npu", "") or ""})
+        args, "execute_npu", options=options)
 
 
 @register_feature(
     "execute_npu", target_type="cpu_os", supports_local=True,
-    option_names=("command_file",), connection_type="local_os")
+    option_names=("command_file", "rank"), connection_type="local_os")
 def _run_request(request, run_log=None):
     if any(not target.is_local for target in request.targets):
         return RunResult(feature=request.feature, ok=False,
                          errors=["execute_npu currently supports local targets only"])
-    args = SimpleNamespace(execute_npu=request.options.get("command_file") or "")
+    args = SimpleNamespace(execute_npu=request.options.get("command_file") or "",
+                           rank=request.options.get("rank", ""))
     output = io.StringIO()
     with redirect_stdout(output):
         rc = execute_npu(args)

@@ -83,6 +83,21 @@ def _check_paramiko_installed(run_log: RunLog) -> bool:
 
 
 def _resolve_targets(args: Any) -> list[NodeCred]:
+    request_nodes = getattr(args, "_request_nodes", None)
+    if request_nodes is not None:
+        result = []
+        seen = set()
+        for node in request_nodes:
+            if not node.host or not _validate_ip(node.host):
+                continue
+            if (node.host, node.user) in seen:
+                continue
+            seen.add((node.host, node.user))
+            result.append(node)
+        if not result:
+            raise ValueError("未解析到任何目标IP")
+        return result
+
     try:
         targets = TargetContext(args).get_targets("cpu_os")
     except FileNotFoundError as exc:
@@ -800,6 +815,11 @@ def _args_from_request(request):
         if name in request.options:
             setattr(args, name, request.options[name])
     args.parallel = request.parallel
+    args._request_nodes = [
+        NodeCred(host=str(target.host).strip(), user=target.user or "root",
+                 password=target.password or "")
+        for target in request.targets
+    ]
     args.ip = ",".join(
         f"{target.host}:{target.port}" if target.port != 22 else target.host
         for target in request.targets)

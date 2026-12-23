@@ -30,6 +30,7 @@ The result is rendered as a matrix: rows are local NPU ranks, columns are
 import re
 import subprocess
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 from sprinkler.auto.bandwidth.common.route_conf import RouteConf
@@ -40,7 +41,7 @@ from sprinkler.checker.serdes.tool import DEFAULT_NPU_PATH, ensure_tools
 from sprinkler.config.host_device_pairs import get_host_and_device_pairs
 from sprinkler.connect.npu_access import npu_os_command
 from sprinkler.concurrency import run_parallel
-from sprinkler.execution import RunResult, register_feature, run_feature
+from sprinkler.execution import RunResult, execute_commands, register_feature, run_feature
 from sprinkler.utils.utils import positive_int_or_default
 
 CHECK_ID = "serdes_pn"
@@ -409,11 +410,10 @@ def _request_from_args(args):
 @register_feature(
     "pn_check", target_type="cpu_os", supports_local=True,
     option_names=("rank", "udie", "port_mode", "pn_ports"),
-    connection_type="local_os")
+    connection_type="ssh_os")
 def _run_request(request, run_log=None):
     if any(not target.is_local for target in request.targets):
-        return RunResult(feature=request.feature, ok=False,
-                         errors=["pn_check currently supports local targets only"])
+        return _run_remote_request(request, run_log=run_log)
     args = SimpleNamespace(
         rank=request.options.get("rank", ""),
         udie=request.options.get("udie", 0),
@@ -427,6 +427,167 @@ def _run_request(request, run_log=None):
         errors=[] if rc == 0 else [f"pn_check exited with {rc}"],
     )
 
+
+def _run_remote_request(request, run_log=None):
+    """Run pn_check against remote CPU OS targets using the same NPU commands as local mode."""
+    args = SimpleNamespace(
+        rank=request.options.get("rank", ""),
+        udie=request.options.get("udie", 0),
+        port_mode=request.options.get("port_mode", "x2"),
+        pn_ports=request.options.get("pn_ports", "all"),
+        parallel=request.parallel,
+    )
+    if run_log is None:
+        run_log = RunLog(args, default_check_id=CHECK_ID)
+        run_log.info(f"log_dir={run_log.path or 'disabled'}")
+    try:
+        runner = PnCheckRunner(args, run_log=run_log)
+    except Exception as exc:
+        return run_log.fail_error(CHECK_ID, exc)
+
+    lanes = PORT_MODES[runner.mode]["lanes"]
+    run_log.info(f"pn_plan udie={runner.udie} mode={runner.mode} lanes_per_port={lanes} "
+                 f"port_total={len(runner.ports)} direction_total={len(runner.directions)}")
+    run_log.info(f"serdes_bin={runner.serdes_bin}")
+    run_log.info("port_map " + " ".join(
+        f"P{port}=m{macro}d{lane_start}"
+        for port in runner.ports
+        for macro, lane_start, _lanes in [port_layout(runner.mode, port)]))
+
+    try:
+        from sprinkler.auto.bandwidth.planning.eid_pairs import collect_target_snapshot
+
+        requested = parse_range(str(args.rank or "")) if str(args.rank or "").strip() else None
+        selected = set(requested) if requested else None
+        target_items = []
+        snapshot_failed = False
+        for target in request.targets:
+            try:
+                snapshot = collect_target_snapshot(target, request)
+            except Exception as exc:
+                run_log.fail(f"[{target.host}] 获取远端 NPU 信息失败: {exc}")
+                snapshot_failed = True
+                continue
+            items = []
+            for entry in (snapshot.inventory or {}).get("ranks") or []:
+                try:
+                    rank = int(entry.get("rank"))
+                except (TypeError, ValueError):
+                    continue
+                if selected is not None and rank not in selected:
+                    continue
+                execute_eid = str(entry.get("execute_eid") or "").strip()
+                if not execute_eid:
+                    run_log.info(f"NPU{rank} skipped: npu eid missing")
+                    continue
+                items.append({"rank": rank, "target": f"{target.host}:NPU{rank}",
+                              "execute_eid": execute_eid})
+            target_items.append((target, items))
+        all_items = [item for _target, items in target_items for item in items]
+        run_log.info(f"remote_npu_total={len(all_items)}")
+        if not all_items:
+            run_log.fail("no remote NPU with an EID found")
+            run_log.write_results([])
+            run_log.auto_details(CHECK_ID, 0, 0)
+            run_log.finish_log_dir()
+            return RunResult(feature=request.feature, ok=False, data={"rc": 1},
+                             errors=["pn_check: no remote NPU with an EID found"])
+    except Exception as exc:
+        return run_log.fail_error(CHECK_ID, exc)
+
+    rows = []
+    for target, items in target_items:
+        if not items:
+            snapshot_failed = True
+            continue
+        # shortcut: unlike local mode this does not upload a missing serdestool;
+        # it must already be at runner.serdes_bin on the NPU OS.
+        run_log.info(f"target={target.host} npu_total={len(items)}")
+        outcomes = _fetch_remote_pn_outcomes(request, target, runner, items, run_log)
+        def execute(eid, command, timeout, _outcomes=outcomes):
+            return dict(_outcomes.get((eid, command)) or {
+                "rc": 125, "stdout": "", "stderr": "no pn command result", "elapsed": 0})
+        runner.execute = execute
+        rows.extend(runner.run(items))
+
+    run_log.write_results(rows)
+    for target, items in target_items:
+        if not items:
+            continue
+        target_rows = [row for row in rows if row.get("target", "").startswith(f"{target.host}:NPU")]
+        ranks = [int(item["rank"]) for item in items]
+        for line in render_matrix(target_rows, ranks, runner.ports, runner.directions,
+                                  runner.udie, runner.mode):
+            run_log.info(line)
+
+    total_passed = sum(1 for row in rows if row.get("ok"))
+    partial = 0 < total_passed < len(rows)
+    for item in all_items:
+        npu_rows = [row for row in rows if row["npu"] == int(item["rank"]) and
+                    row.get("target") == item["target"]]
+        passed = sum(1 for row in npu_rows if row.get("ok"))
+        if npu_rows and passed == len(npu_rows):
+            level = "PASS"
+        elif passed:
+            level = "WARN"
+        else:
+            level = "FAIL"
+        run_log.log(level, f"{item['target']} ok={passed} total={len(npu_rows)}")
+
+    failed = [row for row in rows if not row.get("ok")]
+    report_failure = run_log.warn if partial else run_log.fail
+    for row in failed[:50]:
+        report_failure(f"{row.get('target')} P{row.get('port')}/{row.get('dir')} "
+                       f"reason={row.get('reason')}")
+    if len(failed) > 50:
+        report_failure(f"... {len(failed) - 50} more failures, see results.json")
+
+    passed = len(rows) - len(failed)
+    run_log.info(f"pn_summary npu_total={len(all_items)} port_total={len(runner.ports)} "
+                 f"command_total={len(rows)} pass={passed} fail={len(failed)}")
+    run_log.auto_details(CHECK_ID, passed, len(rows))
+    run_log.finish_log_dir()
+    rc = 0 if rows and passed == len(rows) and not snapshot_failed else 1
+    return RunResult(feature=request.feature, ok=rc == 0,
+                     data={"rc": rc, "rows": rows},
+                     errors=[] if rc == 0 else [f"pn_check exited with {rc}"])
+
+
+def _fetch_remote_pn_outcomes(request, target, runner, items, run_log):
+    """Run all serdestool commands on one target CPU OS through execute_commands."""
+    commands = []
+    metadata = []
+    for item in items:
+        if item.get("error"):
+            continue
+        for port in runner.ports:
+            macro, lane_start, lanes = port_layout(runner.mode, port)
+            for direction in runner.directions:
+                command = build_command(runner.serdes_bin, runner.udie, direction,
+                                        macro, lane_start, lanes)
+                commands.append(npu_os_command(item["execute_eid"], command))
+                metadata.append((item["execute_eid"], command))
+    if not commands:
+        return {}
+    try:
+        results = execute_commands(
+            replace(request, targets=(target,), timeout=runner.timeout, parallel=1),
+            [commands]) or []
+    except Exception as exc:
+        run_log.fail(f"[{target.host}] 执行 PN 命令失败: {exc}")
+        results = []
+    if len(results) != len(metadata):
+        run_log.fail(f"[{target.host}] PN 命令结果数量异常: 期望 {len(metadata)}，实际 {len(results)}")
+    outcomes = {}
+    for (eid, command), result in zip(metadata, results):
+        outcome = dict(result or {})
+        if outcome.get("error_type") == "timeout":
+            outcome = {**outcome, "rc": 124,
+                       "stderr": outcome.get("stderr") or f"timeout after {runner.timeout}s"}
+        elif not outcome.get("ok") and not outcome.get("rc"):
+            outcome["rc"] = 125
+        outcomes[(eid, command)] = outcome
+    return outcomes
 
 def pn_check_request_execute(args):
     run_log = RunLog(args, default_check_id=CHECK_ID)

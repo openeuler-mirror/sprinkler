@@ -8,6 +8,8 @@ import shlex
 import socket
 import subprocess
 import datetime
+import posixpath
+import tempfile
 import threading
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -19,7 +21,7 @@ from sprinkler.cli_adapter import request_from_args
 from sprinkler.concurrency import run_parallel
 from sprinkler.execution import RunResult, register_feature, run_feature
 from sprinkler.logging import Colors
-from sprinkler.utils.ssh_probe import probe_many, probe_ssh
+from sprinkler.utils.ssh_probe import SSH_PROBE_OPTIONS, probe_many, probe_ssh
 from sprinkler.utils.utils import default_log_root
 
 # 免密最终总是配置给 root：非 root 登录只用于 su 到 root 写公钥。
@@ -665,11 +667,10 @@ def _request_from_args(args):
 
 @register_feature(
     "no_pass", target_type="cpu_os", supports_local=True,
-    option_names=NO_PASS_OPTIONS, connection_type="local_os")
+    option_names=NO_PASS_OPTIONS, connection_type="ssh_os")
 def _no_pass_request(request, run_log=None):
     if any(not target.is_local for target in request.targets):
-        return RunResult(feature=request.feature, ok=False,
-                         errors=["no_pass currently supports local targets only"])
+        return _run_remote_no_pass(request)
     args = SimpleNamespace(
         hwpw=request.options.get("hwpw", ""),
         rtpw=request.options.get("rtpw", ""),
@@ -686,6 +687,335 @@ def _no_pass_request(request, run_log=None):
     return RunResult(feature=request.feature, ok=True,
                      data={"output": output.getvalue()})
 
+
+def _run_remote_no_pass(request):
+    """Configure CPU-OS-to-NPU-OS passwordless SSH on each remote CPU OS."""
+    output = io.StringIO()
+    errors = []
+    overall_ok = True
+    with redirect_stdout(output):
+        for target in request.targets:
+            try:
+                ok, target_errors = _remote_no_pass_target(request, target)
+            except Exception as exc:
+                ok, target_errors = False, [f"{target.host}: {exc}"]
+                print(f"[FAIL] {target.host}: {exc}")
+            overall_ok = overall_ok and ok
+            errors.extend(target_errors)
+    return RunResult(feature=request.feature, ok=overall_ok,
+                     data={"output": output.getvalue()}, errors=errors)
+
+
+def _sftp_read_text(sftp, path):
+    try:
+        with sftp.open(path, "rb") as handle:
+            return handle.read().decode("utf-8", errors="replace")
+    except (IOError, OSError, FileNotFoundError):
+        return None
+
+
+def _sftp_write_text(sftp, path, text, mode=0o600):
+    with sftp.open(path, "w") as handle:
+        handle.write(text.encode("utf-8"))
+    try:
+        sftp.chmod(path, mode)
+    except Exception:
+        pass
+
+
+def _paramiko_exec(client, command, timeout=30):
+    """Run one command over an existing paramiko client and return (rc, stdout, stderr)."""
+    try:
+        _stdin, stdout, stderr = client.exec_command(command, timeout=timeout)
+        out = stdout.read().decode("utf-8", errors="replace")
+        err = stderr.read().decode("utf-8", errors="replace")
+        rc = int(stdout.channel.recv_exit_status())
+        return rc, out, err
+    except Exception as exc:
+        return 124, "", str(exc)
+
+
+def _remote_mkdir(client, path):
+    rc, _out, err = _paramiko_exec(
+        client, "mkdir -p {} && chmod 700 {}".format(shlex.quote(path), shlex.quote(path)), 15)
+    if rc != 0:
+        raise RuntimeError(f"创建远端目录失败 {path}: {err}")
+
+
+def _remote_ssh_config_text(text, host_alias, target_ip, source_ip, key_file):
+    """Mirror NoPassConfigurator._add_ssh_config_entry for the remote ssh config."""
+    lines = text.splitlines(keepends=True)
+    new_lines = []
+    skip = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith(f"Host {host_alias} ") or stripped == f"Host {host_alias}":
+            skip = True
+        elif skip and line.strip() == "":
+            skip = False
+            continue
+        elif skip and not line.startswith(" "):
+            skip = False
+        if not skip:
+            new_lines.append(line)
+    text = "".join(new_lines)
+
+    address_family = "inet6" if _is_ipv6(target_ip) else "inet"
+    bind_address = f"    BindAddress {source_ip}\n" if _is_ipv6(target_ip) else ""
+    host_match = f"{host_alias} {target_ip}"
+    entry = f"""
+Host {host_match}
+    HostName {target_ip}
+    User {SSH_TARGET_USER}
+    IdentityFile {key_file}
+{bind_address}    AddressFamily {address_family}
+    IdentitiesOnly yes
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+"""
+    return text + entry
+
+
+def _remote_quick_ssh_check(client, host_alias):
+    command = shlex.join(["ssh", *SSH_PROBE_OPTIONS, "-o", "ConnectTimeout=5",
+                          host_alias, "true"])
+    rc, _out, _err = _paramiko_exec(client, command, 8)
+    return rc == 0
+
+
+def _remote_setup_npu_key(cpu_client, host_alias, target_ip, username, password,
+                          root_password, pub_key_content):
+    """Log in to the NPU OS through the CPU OS tunnel and append the public key."""
+    import paramiko
+
+    channel = None
+    np_client = None
+    try:
+        transport = cpu_client.get_transport()
+        # shortcut: the tunnel uses CPU OS routing, without the IPv6 BindAddress
+        # that the ssh config gets below; add a source-bound transport if a host needs it.
+        channel = transport.open_channel("direct-tcpip", (target_ip, 22),
+                                         ("127.0.0.1", 0), timeout=5)
+        np_client = paramiko.SSHClient()
+        np_client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        np_client.connect(
+            hostname=target_ip, port=22, username=username, password=password,
+            sock=channel, timeout=5, auth_timeout=5,
+            look_for_keys=False, allow_agent=False,
+        )
+    except paramiko.AuthenticationException:
+        print("认证失败: 密码错误")
+        if np_client is not None:
+            np_client.close()
+        if channel is not None:
+            channel.close()
+        return False
+    except (paramiko.SSHException, OSError, TimeoutError) as exc:
+        print(f"SSH连接失败: {exc}")
+        if np_client is not None:
+            np_client.close()
+        if channel is not None:
+            channel.close()
+        return False
+
+    try:
+        need_su = username != SSH_TARGET_USER
+        if need_su and not root_password:
+            print("缺少root密码(root_password)，无法su切root写公钥")
+            return False
+        if need_su:
+            def su_run(cmd_body, timeout=15):
+                cmd = (f"echo {shlex.quote(root_password)} | "
+                       f"su - root -c {shlex.quote(cmd_body)}")
+                return _paramiko_exec(np_client, cmd, timeout)
+
+            setup_root = (
+                "mkdir -p /root/.ssh && chmod 700 /root/.ssh && "
+                f"(grep -qF '{pub_key_content}' /root/.ssh/authorized_keys 2>/dev/null || "
+                f"echo '{pub_key_content}' >> /root/.ssh/authorized_keys) && "
+                "chmod 600 /root/.ssh/authorized_keys && "
+                "sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config && "
+                "sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config"
+            )
+            rc, _out, err = su_run(setup_root)
+            if rc != 0:
+                print(f"写入root公钥/放开root登录失败: {err or rc}")
+                return False
+            su_run("pkill -HUP sshd 2>/dev/null; true")
+            print("已写入root公钥并放开root登录")
+            return True
+        cmd = (
+            f"mkdir -p ~/.ssh && chmod 700 ~/.ssh && "
+            f"grep -qF '{pub_key_content}' ~/.ssh/authorized_keys 2>/dev/null || "
+            f"echo '{pub_key_content}' >> ~/.ssh/authorized_keys && "
+            f"chmod 600 ~/.ssh/authorized_keys"
+        )
+        rc, _out, err = _paramiko_exec(np_client, cmd, 15)
+        if rc == 0:
+            print("公钥写入成功")
+            return True
+        print(f"公钥写入失败: {err}")
+        return False
+    finally:
+        if np_client is not None:
+            np_client.close()
+        if channel is not None:
+            channel.close()
+
+
+def _remote_no_pass_target(request, target):
+    """Equivalent of NoPassConfigurator.run, executed against one remote CPU OS."""
+    import paramiko  # noqa: F401  (may be injected in tests)
+    from sprinkler.auto.base._defaults import get_default_passwords
+    from sprinkler.connect.base import ResultProcessor
+    from sprinkler.connect.ssh.os import SSHOSConnector
+
+    options = request.options
+    hwpw = str(options.get("hwpw") or "")
+    rtpw = str(options.get("rtpw") or "")
+    showpw = bool(options.get("showpw", False))
+    jobs = int(options.get("jobs") or 8)
+
+    connector = SSHOSConnector(args=request, result_processor=ResultProcessor())
+    client = connector.connect_client(target)
+    try:
+        sftp = client.open_sftp()
+        try:
+            home = sftp.normalize(".")
+            ssh_dir = posixpath.join(home, ".ssh")
+            key_file = posixpath.join(ssh_dir, "id_ed25519_ipv6")
+            config_path = posixpath.join(ssh_dir, "config")
+            cfg_path = posixpath.join(home, ".sprinkler", "config.conf")
+
+            cfg_text = _sftp_read_text(sftp, cfg_path)
+            default_password, default_root_password = get_default_passwords()
+            updates = {}
+            if hwpw:
+                updates["HwPassword"] = hwpw
+            if rtpw:
+                updates["RootPassword"] = rtpw
+            if cfg_text is None:
+                updates.setdefault("HwPassword", default_password)
+                updates.setdefault("RootPassword", default_root_password)
+            with tempfile.TemporaryDirectory() as td:
+                temp_cfg = Path(td) / "config.conf"
+                if cfg_text is not None:
+                    temp_cfg.write_text(cfg_text, encoding="utf-8")
+                if updates:
+                    _save_config(temp_cfg, updates)
+                new_cfg_text = temp_cfg.read_text(encoding="utf-8")
+                values = _read_config(temp_cfg)
+            if new_cfg_text != cfg_text:
+                rc, _out, err = _paramiko_exec(
+                    client, "mkdir -p {} && chmod 700 {}".format(
+                        shlex.quote(posixpath.dirname(cfg_path)),
+                        shlex.quote(posixpath.dirname(cfg_path))), 15)
+                if rc != 0:
+                    raise RuntimeError(f"创建远端配置目录失败: {err}")
+                _sftp_write_text(sftp, cfg_path, new_cfg_text)
+
+            password = values.get("HwPassword", default_password)
+            root_password = values.get("RootPassword", default_root_password)
+            if showpw:
+                ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                print(f"{ts} - 密码配置: {cfg_path}")
+                print(f"{ts} - HwPassword: {password}")
+                print(f"{ts} - RootPassword: {root_password}")
+                return True, []
+
+            from sprinkler.auto.bandwidth.planning.eid_pairs import collect_target_snapshot
+            snapshot = collect_target_snapshot(target, request)
+            pairs = {}
+            for entry in (snapshot.inventory or {}).get("ranks") or []:
+                rank = int(entry.get("rank"))
+                candidate = snapshot.host_device_pairs.get(rank)
+                if candidate is None:
+                    candidate = snapshot.host_device_pairs.get(entry.get("device_id"))
+                if candidate and len(candidate) >= 2:
+                    pairs[rank] = candidate
+            total = len(pairs)
+            print(f"开始配置: {total} 对  (并发 {min(jobs, total or 1)})")
+            if not total:
+                print("失败: 没有可配置的 host/device pair")
+                return False, [f"{target.host}: no host/device pair"]
+
+            # Match the local configurator: old key/config are regenerated.
+            for path in (config_path, key_file, key_file + ".pub"):
+                try:
+                    sftp.remove(path)
+                except (IOError, OSError, FileNotFoundError):
+                    pass
+            _remote_mkdir(client, ssh_dir)
+            rc, _out, err = _paramiko_exec(
+                client, shlex.join(["ssh-keygen", "-t", "ed25519", "-N", "", "-f", key_file]), 15)
+            if rc != 0:
+                print(f"SSH密钥准备失败: {err or rc}")
+                return False, [f"{target.host}: ssh-keygen failed: {err or rc}"]
+            pub_key = _sftp_read_text(sftp, key_file + ".pub")
+            if not pub_key:
+                print("SSH密钥准备失败: 公钥读取失败")
+                return False, [f"{target.host}: public key missing"]
+            pub_key = pub_key.strip()
+
+            ssh_success = ssh_fail = ping_fail = 0
+            fail_hosts = []
+            ping_fail_pairs = []
+            ssh_config_text = ""
+            for idx, (rank, raw) in enumerate(sorted(pairs.items()), 1):
+                source_ip = str(raw[0] or "").strip()
+                target_ip = str(raw[1] or "").strip()
+                host_alias = f"npu{rank}"
+                if source_ip and not _is_ipv6(source_ip):
+                    source_ip = _normalize_ipv6(source_ip)
+                if target_ip and not _is_ipv6(target_ip):
+                    target_ip = _normalize_ipv6(target_ip)
+                if not source_ip or not target_ip:
+                    print(f"[{idx}/{total}] {host_alias} 跳过(无效IP)")
+                    ssh_fail += 1
+                    fail_hosts.append(host_alias)
+                    continue
+                ssh_config_text = _remote_ssh_config_text(
+                    ssh_config_text, host_alias, target_ip, source_ip, key_file)
+                _sftp_write_text(sftp, config_path, ssh_config_text)
+
+                if _remote_quick_ssh_check(client, host_alias):
+                    print(f"[{idx}/{total}] {host_alias} 已配置")
+                    ssh_success += 1
+                    continue
+
+                if _is_ipv6(target_ip):
+                    ping_args = ["ping6", "-c", "3", "-W", "2", "-w", "3", target_ip,
+                                 "-I", source_ip]
+                else:
+                    ping_args = ["ping", "-c", "3", "-W", "2", "-w", "3", target_ip]
+                rc, _out, _err = _paramiko_exec(client, shlex.join(ping_args), 5)
+                if rc != 0:
+                    print(f"[{idx}/{total}] {host_alias} 失败(Ping不通)")
+                    ping_fail += 1
+                    ping_fail_pairs.append(f"{source_ip}->{target_ip}")
+                    continue
+
+                if _remote_setup_npu_key(client, host_alias, target_ip, SSH_LOGIN_USER,
+                                         password, root_password, pub_key):
+                    ssh_success += 1
+                    print(f"[{idx}/{total}] {host_alias} 成功")
+                else:
+                    ssh_fail += 1
+                    fail_hosts.append(host_alias)
+                    print(f"[{idx}/{total}] {host_alias} 失败(SSH配置)")
+
+            print(f"汇总: 总{total} SSH成功{ssh_success} SSH失败{ssh_fail} Ping失败{ping_fail}")
+            if fail_hosts:
+                print("SSH失败: " + ", ".join(fail_hosts))
+            if ping_fail_pairs:
+                print("Ping失败: " + ", ".join(ping_fail_pairs))
+            return (ssh_fail == 0 and ping_fail == 0), [
+                f"{target.host}: {item} failed" for item in fail_hosts + ping_fail_pairs
+            ]
+        finally:
+            sftp.close()
+    finally:
+        client.close()
 
 def no_pass_request_execute(args):
     try:

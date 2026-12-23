@@ -28,7 +28,7 @@ import sys
 import time
 import unicodedata
 from contextlib import redirect_stdout
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,7 +38,7 @@ from sprinkler.arguments import get_args
 from sprinkler.base.ranges import parse_range
 from sprinkler.cli_adapter import option_passed, request_from_args
 from sprinkler.concurrency import run_parallel
-from sprinkler.execution import RunResult, register_feature, run_feature
+from sprinkler.execution import RunResult, execute_commands, register_feature, run_feature
 from sprinkler.logging import Colors
 from sprinkler.utils.ssh_probe import probe_ssh
 from sprinkler.utils.utils import default_log_root, read_text_command_file
@@ -465,11 +465,10 @@ def _request_from_args(args):
 
 @register_feature(
     "execute_npu", target_type="cpu_os", supports_local=True,
-    option_names=("command_file", "rank"), connection_type="local_os")
+    option_names=("command_file", "rank"), connection_type="ssh_os")
 def _run_request(request, run_log=None):
     if any(not target.is_local for target in request.targets):
-        return RunResult(feature=request.feature, ok=False,
-                         errors=["execute_npu currently supports local targets only"])
+        return _run_remote_request(request)
     args = SimpleNamespace(execute_npu=request.options.get("command_file") or "",
                            rank=request.options.get("rank", ""))
     output = io.StringIO()
@@ -481,6 +480,185 @@ def _run_request(request, run_log=None):
         errors=[] if rc == EXIT_OK else [f"execute_npu exited with {rc}"],
     )
 
+
+def _remote_ssh_command(alias, remote_command):
+    """Build the same ssh invocation that _ssh_run runs locally, for a remote CPU OS."""
+    return shlex.join(["ssh", *SSH_OPTIONS, alias, str(remote_command or "")])
+
+
+def _run_remote_request(request):
+    """Run the command set through each remote CPU OS's own NPU ssh aliases."""
+    raw = str(request.options.get("command_file") or "").strip()
+    if not raw:
+        message = "未指定命令集路径，请用 -execute-npu <命令集路径> 或 -file <命令集路径>"
+        return RunResult(feature=request.feature, ok=False,
+                         data={"rc": EXIT_CANNOT_RUN, "output": message + "\n"},
+                         errors=[message])
+    path = Path(raw).expanduser()
+    if not path.is_file():
+        message = f"命令集文件不存在: {path}"
+        return RunResult(feature=request.feature, ok=False,
+                         data={"rc": EXIT_CANNOT_RUN, "output": message + "\n"},
+                         errors=[message])
+    commands = _read_commands(path)
+    if not commands:
+        message = f"命令集为空或只有注释: {path}"
+        return RunResult(feature=request.feature, ok=False,
+                         data={"rc": EXIT_CANNOT_RUN, "output": message + "\n"},
+                         errors=[message])
+
+    output = io.StringIO()
+    with redirect_stdout(output):
+        rc = _execute_npu_remote(request, path, commands)
+    return RunResult(
+        feature=request.feature, ok=rc == EXIT_OK,
+        data={"rc": rc, "output": output.getvalue()},
+        errors=[] if rc == EXIT_OK else [f"execute_npu exited with {rc}"],
+    )
+
+
+def _remote_probe_results(request, target, aliases):
+    """Probe npu aliases from the remote CPU OS via its ssh config (BatchMode)."""
+    command = [_remote_ssh_command(alias, "true") for alias in aliases]
+    subrequest = replace(request, targets=(target,), timeout=PROBE_TIMEOUT + 2, parallel=1)
+    try:
+        results = execute_commands(subrequest, command) or []
+    except Exception as exc:
+        return [(alias, False, str(exc)) for alias in aliases]
+    probes = []
+    for alias, result in zip(aliases, results):
+        ok = bool(result.get("ok"))
+        detail = ""
+        if not ok:
+            detail = str(result.get("stderr") or result.get("stdout") or
+                         result.get("error_type") or "SSH探测失败").strip()
+            if "Could not resolve hostname" in detail:
+                detail = "{}（远端 ~/.ssh/config 中没有该别名，需先在目标上执行 -no-pass）".format(detail)
+        probes.append((alias, ok, detail))
+    return probes
+
+
+def _execute_npu_remote(request, command_file, commands):
+    rank_text = str(request.options.get("rank") or "").strip()
+    try:
+        ranks = parse_range(rank_text) if rank_text else None
+    except ValueError as exc:
+        print(_c("[FAIL] -rank 参数非法: {}".format(exc), Colors.RED))
+        return EXIT_CANNOT_RUN
+    if ranks:
+        aliases = [NPU_ALIAS_FORMAT.format(rank) for rank in sorted(set(ranks))]
+    else:
+        aliases = [NPU_ALIAS_FORMAT.format(index) for index in range(DEFAULT_NPU_COUNT)]
+    if not aliases:
+        print(_c("[FAIL] -rank {} 未匹配到任何 NPU（候选: npu0..npu7）".format(rank_text),
+                 Colors.RED))
+        return EXIT_CANNOT_RUN
+
+    targets = list(request.targets)
+    print("=" * 78)
+    print(_c("NPU 命令集执行", Colors.BOLD))
+    print("=" * 78)
+    print("  命令集: {} （{} 条命令）".format(command_file, len(commands)))
+    print("  目标 CPU OS: {} 台".format(len(targets)))
+    print("  目标 NPU: {} 台 ({})".format(len(aliases), " ".join(aliases)))
+    print()
+
+    timeout = _command_timeout()
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    log_root = default_log_root() / "execute_npu" / stamp
+    all_ok = True
+    any_reachable = False
+    any_executed = False
+
+    for target in targets:
+        label = str(getattr(target, "label", None) or target.host or target.name or "target")
+        if len(targets) > 1:
+            print("\n" + "=" * 78)
+            print("节点: {}".format(label))
+            print("=" * 78)
+
+        probes = _remote_probe_results(request, target, aliases)
+        reachable = [alias for alias, ok, detail in probes if ok]
+        unreachable = [(alias, detail) for alias, ok, detail in probes if not ok]
+        _print_probe_result(reachable, unreachable, len(aliases))
+
+        if not reachable:
+            print(_c("[FAIL] {} 台 NPU 全部无法免密登录，未执行任何命令。".format(len(aliases)),
+                     Colors.RED))
+            print("       请在目标 CPU OS 上先执行: {}".format(
+                _c("sprinkler -no-pass", Colors.YELLOW)))
+            all_ok = False
+            continue
+        any_reachable = True
+        if unreachable:
+            print("  {} 仅在 {} 台可达 NPU 上执行。".format(
+                _c("部分不可达:", Colors.YELLOW), len(reachable)))
+            print()
+
+        print("[2/3] 并行执行（每台 NPU 按行执行，单条超时 {}s）".format(timeout))
+        executions = _run_remote_commands(request, target, reachable, commands, timeout)
+        if executions is None:
+            all_ok = False
+            continue
+        any_executed = True
+        executions.sort(key=lambda item: _alias_index(item.alias))
+        print("  完成。")
+
+        target_log_dir = log_root / _safe_label(label) if len(targets) > 1 else log_root
+        _write_logs(target_log_dir, command_file, executions)
+        print("[3/3] 汇总")
+        _print_summary(executions, target_log_dir, command_file)
+        if not all(item.fail_count == 0 for item in executions):
+            all_ok = False
+
+    if not any_reachable:
+        return EXIT_CANNOT_RUN
+    if not any_executed:
+        return EXIT_CANNOT_RUN
+    return EXIT_OK if all_ok else EXIT_COMMAND_FAILED
+
+
+def _safe_label(label):
+    return "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in str(label or "target"))
+
+
+def _run_remote_commands(request, target, aliases, commands, timeout):
+    """Execute each ssh alias command on one target and map results to NpuExecution."""
+    command_list = []
+    metadata = []
+    for alias in aliases:
+        for index, (lineno, command) in enumerate(commands, 1):
+            wrapped = "bash -lc {}".format(shlex.quote(command))
+            command_list.append(_remote_ssh_command(alias, wrapped))
+            metadata.append((alias, index, lineno, command))
+    if not command_list:
+        return []
+    try:
+        results = execute_commands(
+            replace(request, targets=(target,), timeout=timeout, parallel=1),
+            [command_list]) or []
+    except Exception as exc:
+        print(_c("[FAIL] 执行命令集失败: {}".format(exc), Colors.RED))
+        return None
+    if len(results) != len(metadata):
+        print(_c("[FAIL] 执行结果数量异常: 期望 {}，实际 {}".format(
+            len(metadata), len(results)), Colors.RED))
+        return None
+    by_alias = {alias: NpuExecution(alias=alias) for alias in aliases}
+    for (alias, index, lineno, command), result in zip(metadata, results):
+        timed_out = result.get("error_type") == "timeout"
+        rc = 124 if timed_out else int(result.get("rc") or 0)
+        stderr = str(result.get("stderr") or "")
+        if timed_out and not stderr:
+            stderr = "命令超时（{}s）".format(timeout)
+        by_alias[alias].results.append(CommandResult(
+            index=index, lineno=lineno, command=command, rc=rc,
+            stdout=str(result.get("stdout") or ""), stderr=stderr,
+            elapsed=float(result.get("elapsed") or 0.0), timed_out=timed_out,
+        ))
+    for execution in by_alias.values():
+        execution.elapsed = sum(item.elapsed for item in execution.results)
+    return list(by_alias.values())
 
 def execute_npu_request(args):
     """Run the local execute-npu entry through the unified request pipeline."""

@@ -104,13 +104,13 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
   | .venv/bin/python -m sprinkler.mcp_server
 ```
 
-应看到一行 JSON 结果，包含 `cpu_perf_query`、`npu-bin-check`、`flops` 等原始工具名。
+应看到一行 JSON 结果，包含 `cpu_perf_query`、`npu_bin_check`、`flops` 等原始工具名。
 
 接入 DSH 后，在新会话中确认工具列表出现：
 
 ```text
 mcp__sprinkler__cpu_perf_query
-mcp__sprinkler__npu-bin-check
+mcp__sprinkler__npu_bin_check
 mcp__sprinkler__flops
 mcp__sprinkler__npu_resource_check
 mcp__sprinkler__npu_resource_kill
@@ -216,7 +216,7 @@ host/port/user/password/name/kind 的语义说明。Agent 可以直接按返回�
 | 功能 | options |
 | --- | --- |
 | `cpu_perf_query` | 无 |
-| `npu-bin-check` | `ranks`: 编号数组（如 `[0,1]`）或范围字符串（如 `"0-1"`） |
+| `npu_bin_check` | `ranks`: 编号数组（如 `[0,1]`）或范围字符串（如 `"0-1"`） |
 | `flops` | `dmi_type`：`mxfp4`/`fp8` 等；`rank`：范围字符串；`target`：算力告警阈值；`driver_path`、`cann_path`、`dmi_path`：环境脚本路径 |
 | `npu_resource_check` | 无 |
 | `npu_resource_kill` | 无 |

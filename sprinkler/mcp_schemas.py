@@ -2,7 +2,7 @@
 
 FEATURE_DESCRIPTIONS = {
     "cpu_perf_query": "检查 CPU OS 的 CPU 型号/当前频率与调频策略；ok=true 要求当前策略和所有在线 CPU 的 governor 为 performance。",
-    "npu-bin-check": "用 npu-smi info -t board 读取 NPU Board ID，并按 ranks 检查各卡是否一致（分 bin）。",
+    "npu_bin_check": "用 npu-smi info -t board 读取 NPU Board ID，并按 ranks 检查各卡是否一致（分 bin）。",
     "flops": "在目标 CPU OS 的 NPU 上执行 ascend-dmi FLOPS 算力测试；耗时较长，MCP 调用建议显式传 timeout=660。",
     "npu_resource_check": "执行 npu-smi info，汇总目标 CPU OS 上各 NPU 的 HBM 内存与大页占用。",
     "npu_resource_kill": "查找占用 NPU 的进程并执行 kill -9；破坏性操作，调用前确认目标。",

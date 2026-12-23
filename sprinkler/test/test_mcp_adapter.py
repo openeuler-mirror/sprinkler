@@ -36,7 +36,8 @@ class McpAdapterTest(unittest.TestCase):
     def test_feature_descriptions_match_registered_features(self):
         names = {item["name"] for item in tool_definitions()}
         self.assertEqual(set(FEATURE_DESCRIPTIONS), names)
-        self.assertFalse(any(name == "npu_bin_check" for name in FEATURE_DESCRIPTIONS))
+        self.assertNotIn("check_board_id", FEATURE_DESCRIPTIONS)
+        self.assertNotIn("npu-bin-check", FEATURE_DESCRIPTIONS)
 
     def test_tool_definitions_expose_feature_schema(self):
         definitions = {item["name"]: item for item in tool_definitions()}

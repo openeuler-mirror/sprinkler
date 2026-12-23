@@ -18,6 +18,7 @@ from sprinkler.auto.bandwidth.common.route_conf import RouteConf
 from sprinkler.auto.bandwidth.common.utils import int_value, DEFAULT_ROOTINFO
 from sprinkler.config.host_device_pairs import parse_host_device_pairs_text, host_device_pairs_command
 from sprinkler.connect.npu_access import npu_os_command, is_local_cpu_host
+from sprinkler.utils.utils import rootinfo_rank_layout
 
 REMOTE_DEVICE_TIMEOUT = 15
 REMOTE_READ_CHUNK = 65536
@@ -117,24 +118,9 @@ def remote_device_ranks(rootinfo_text=None):
     Falls back to identity (device id == rank) when no rootinfo is readable.
     """
     data = _load_rootinfo(rootinfo_text)
-    items = sorted((item for item in data.get("rank_list") or [] if isinstance(item, dict)),
-                   key=lambda item: int_value(item.get("device_id")) if int_value(item.get("device_id")) is not None
-                   else 10 ** 9)
-    layout = []
-    group = 0
-    seen = set()
-    previous = None
-    for index, item in enumerate(items):
-        device_id = int_value(item.get("device_id"), index)
-        local_id = int_value(item.get("local_id"), index)
-        if seen and (local_id in seen or previous is not None and local_id <= previous):
-            group += 1
-            seen = set()
-        layout.append((device_id, group, local_id))
-        seen.add(local_id)
-        previous = local_id
-    width = max((local_id for _device, _group, local_id in layout), default=-1) + 1
-    return {device: group * max(width, 1) + local_id for device, group, local_id in layout}
+    entries = rootinfo_rank_layout(data)
+    return {int_value(item.get("device_id"), index): rank
+            for index, (item, _group, _local_id, rank) in enumerate(entries)}
 
 
 def remote_device_pairs(executor, cpu_host, device_ids=None, rootinfo_text=None):

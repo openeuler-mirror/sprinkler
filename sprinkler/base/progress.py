@@ -54,6 +54,7 @@ class ConsoleProgress:
         self._rendered = False
         self._lock = threading.RLock()
         self._last_render = 0.0
+        self._suspend_depth = 0
 
     def add_total(self, count: int) -> None:
         """Register more work units (e.g. deferred commands)."""
@@ -83,6 +84,27 @@ class ConsoleProgress:
         with self._lock:
             self.done = max(self.done, self.total)
 
+    def suspend(self) -> None:
+        """Temporarily clear/hide the bar for interactive prompts or prints."""
+        if not self.enabled:
+            return
+        with self._lock:
+            self._suspend_depth += 1
+            if self._suspend_depth == 1 and self._rendered:
+                self.stream.write("\r\033[K")
+                self.stream.flush()
+
+    def resume(self) -> None:
+        if not self.enabled:
+            return
+        with self._lock:
+            if self._suspend_depth:
+                self._suspend_depth -= 1
+            if self._suspend_depth:
+                return
+            self._last_render = 0.0
+        self._render()
+
     def close(self) -> None:
         if not self.enabled or not self._rendered:
             return
@@ -104,6 +126,8 @@ class ConsoleProgress:
         if not self.enabled:
             return
         with self._lock:
+            if self._suspend_depth > 0 and not final:
+                return
             now = time.time()
             if not final and now - self._last_render < 0.05:
                 return

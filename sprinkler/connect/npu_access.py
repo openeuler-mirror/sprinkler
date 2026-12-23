@@ -20,11 +20,12 @@ def npu_ssh_argv(execute_eid, command, tty=True):
     options = NPU_SSH_OPTIONS if tty else NPU_UPLOAD_OPTIONS
     return ["ssh", *shlex.split(options), f"root@{host}", str(command or "")]
 
-def npu_os_command(execute_eid, command):
+def npu_os_command(execute_eid, command, tty=True):
     host = str(execute_eid or "").strip()
     if not host:
         raise ValueError("NPU SSH host missing")
-    return f"ssh {NPU_SSH_OPTIONS} {shlex.quote(f'root@{host}')} {shlex.quote(str(command or ''))}"
+    options = NPU_SSH_OPTIONS if tty else NPU_UPLOAD_OPTIONS
+    return f"ssh {options} {shlex.quote(f'root@{host}')} {shlex.quote(str(command or ''))}"
 
 def npu_side_command(side, command):
     execute_eid = str((side or {}).get("execute_eid") or "").strip()

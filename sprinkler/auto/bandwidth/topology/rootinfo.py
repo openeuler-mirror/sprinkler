@@ -6,6 +6,7 @@ from pathlib import Path
 
 from sprinkler.auto.bandwidth.common.route_conf import RouteConf, RouteEndpoint
 from sprinkler.auto.bandwidth.common import unique_ints, int_value, link_names
+from sprinkler.utils.utils import rootinfo_rank_layout
 
 # d2d 链路固定使用 net_layer=0。
 # A5(Atlas 850): link_type=PEER2PEER, 边两端都有 local_a/local_b, NPU 间直连;
@@ -135,15 +136,8 @@ class RootInfoTopology:
     @classmethod
     def build_entries(cls, root_data):
         entries = {}
-        rank_items = [item for item in root_data.get("rank_list") or [] if isinstance(item, dict)]
-        items = sorted(rank_items,
-                       key=lambda item: (int_value(item.get("device_id"), 10**9),
-                                         int_value(item.get("local_id"), 10**9)))
-        layout = cls.rank_layout(items)
-        width = max((local_id for _item, _group, local_id in layout), default=-1) + 1
-        for index, (item, group, local_id) in enumerate(layout):
+        for index, (item, group, local_id, rank) in enumerate(rootinfo_rank_layout(root_data)):
             device_id = int_value(item.get("device_id"), index)
-            rank = group * max(width, 1) + local_id
             link0, link1 = cls.rank_plane_links(item)
             link2 = cls.pick_layer2_link(cls.level_addrs(item, 2))
             entries[rank] = RankEntry(rank=rank, device_id=device_id, local_id=local_id, group=group,
@@ -166,22 +160,6 @@ class RootInfoTopology:
         return (not any(cls.level_addrs(item, 1) for item in items)
                 and any(cls.plane_of(addr) in {0, 1}
                         for item in items for addr in cls.level_addrs(item, 0)))
-
-    @staticmethod
-    def rank_layout(items):
-        layout = []
-        group = 0
-        seen = set()
-        previous = None
-        for index, item in enumerate(items):
-            local_id = int_value(item.get("local_id"), index)
-            if seen and (local_id in seen or previous is not None and local_id <= previous):
-                group += 1
-                seen = set()
-            layout.append((item, group, local_id))
-            seen.add(local_id)
-            previous = local_id
-        return layout
 
     @staticmethod
     def level_addrs(rank, net_layer):

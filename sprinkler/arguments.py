@@ -264,7 +264,7 @@ class ArgumentGroups:
                            help='check L2 front switch (use with -ip)')
         group.add_argument('-check-item', dest='check_item', type=str, default=None,
                            help='Select the items to be checked, supported: credit/port/link/config/card/disk/all '
-                                '(L1/L2: port/credit/lane/snr/all)')
+                                '(NPU: snr) (L1/L2: port/credit/lane/snr/all)')
         group.add_argument('-parallel', dest='parallel', type=int, default=8,
                            help='Parallel workers for runtime check')
 
@@ -364,7 +364,7 @@ class ArgumentGroups:
                                 "(default: 0-7, valid: 0-16)")
         group.add_argument("-target", dest="target", type=float, default=None,
                            help="for -prbs: BER target (default: 1e-9), lanes whose "
-                                "max BER exceeds it are marked FAIL; for 5808 -check-item snr: "
+                                "max BER exceeds it are marked FAIL; for 5808/NPU -check-item snr: "
                                 "SNR minimum (default: 380000); for --flops: explicit TFLOPS "
                                 "warning threshold (e.g. 3000), rows whose TFLOPS is below it "
                                 "are marked WARN")

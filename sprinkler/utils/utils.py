@@ -134,3 +134,108 @@ def read_text_command_file(file_path):
         return data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise ValueError(f"-file must be a UTF-8 text command file: {path}") from exc
+
+
+HCCL_ROOTINFO_PATH = "/etc/hccl_rootinfo.json"
+
+
+def int_value(value, default=None):
+    if isinstance(value, bool) or value is None:
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    text = str(value).strip()
+    if text.lstrip("-").isdecimal():
+        return int(text)
+    return default
+
+
+def rootinfo_rank_layout(root_data):
+    """返回 rootinfo rank_list 的 ``[(item, group, local_id, rank), ...]``（按 device_id/local_id 排序）。"""
+    if not isinstance(root_data, dict):
+        return []
+    rank_items = [item for item in root_data.get("rank_list") or [] if isinstance(item, dict)]
+    items = sorted(
+        rank_items,
+        key=lambda item: (int_value(item.get("device_id"), 10**9),
+                          int_value(item.get("local_id"), 10**9)),
+    )
+    layout = []
+    group = 0
+    seen = set()
+    previous = None
+    for index, item in enumerate(items):
+        local_id = int_value(item.get("local_id"), index)
+        if seen and (local_id in seen or previous is not None and local_id <= previous):
+            group += 1
+            seen = set()
+        layout.append((item, group, local_id))
+        seen.add(local_id)
+        previous = local_id
+    width = max((local_id for _item, _group, local_id in layout), default=-1) + 1
+    return [(item, group, local_id, group * max(width, 1) + local_id)
+            for item, group, local_id in layout]
+
+
+def rootinfo_port_addrs(rank_item):
+    """从 rank 条目中选端口列表：优先 net_layer=1（A5），否则 net_layer=0（A6）。"""
+    for layer in (1, 0):
+        addrs = []
+        for level in rank_item.get("level_list") or []:
+            if not isinstance(level, dict):
+                continue
+            if int_value(level.get("net_layer"), -1) != layer:
+                continue
+            addrs.extend(addr for addr in level.get("rank_addr_list") or []
+                         if isinstance(addr, dict) and addr.get("ports"))
+        if addrs:
+            return layer, addrs
+    return None, []
+
+
+def rootinfo_port_macros(addr_entries, stride=1):
+    """解析 rootinfo ``rank_addr_list`` 的 ``"udie/port"`` 为排序后的 ``[(udie, macro), ...]``。"""
+    raw = []
+    for addr in addr_entries or []:
+        if not isinstance(addr, dict):
+            continue
+        for port_text in addr.get("ports") or []:
+            parts = str(port_text).split("/")
+            if len(parts) != 2:
+                continue
+            udie = int_value(parts[0])
+            port_num = int_value(parts[1])
+            if udie is None or port_num is None:
+                continue
+            raw.append((udie, port_num))
+    if not raw:
+        return []
+    nums = [port_num for _udie, port_num in raw]
+    is_raw_format = (
+        stride > 1
+        and all(port_num % stride == 0 for port_num in nums)
+        and max(nums) >= stride * 8
+    )
+    return sorted({
+        (udie, port_num // stride if is_raw_format else port_num)
+        for udie, port_num in raw
+    })
+
+
+def parse_rootinfo_rank_macros(root_data):
+    """解析 rootinfo，返回 ``{rank: [(udie, macro), ...]}``。
+
+    ``ports`` 格式为 ``"udie/port"``；A5（net_layer=1, stride=1）直接是 macro，
+    A6（net_layer=0, stride=2）旧格式直接是 macro、新格式偶数端口需 ``//2``。
+    """
+    result = {}
+    for item, _group, _local_id, rank in rootinfo_rank_layout(root_data):
+        layer, addrs = rootinfo_port_addrs(item)
+        if not addrs:
+            continue
+        ports = rootinfo_port_macros(addrs, stride=1 if layer == 1 else 2)
+        if ports:
+            result[rank] = ports
+    return result

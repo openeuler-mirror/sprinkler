@@ -1,7 +1,9 @@
 """Shared pure tools, mode parsing, and default paths for bandwidth planning."""
 
+from sprinkler.utils.utils import HCCL_ROOTINFO_PATH, int_value
+
 DEFAULT_ROUTE_CONF = "/lib/route.conf"
-DEFAULT_ROOTINFO = "/etc/hccl_rootinfo.json"
+DEFAULT_ROOTINFO = HCCL_ROOTINFO_PATH
 
 DEFAULT_MODE_TEXT = "h2d,d2d"
 INTRA_MODES = ("h2d", "d2h", "d2d")
@@ -47,18 +49,6 @@ def text_value(value):
     if value is None:
         return ""
     return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else str(value)
-
-def int_value(value, default=None):
-    if isinstance(value, bool) or value is None:
-        return default
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
-    text = str(value).strip()
-    if text.lstrip("-").isdecimal():
-        return int(text)
-    return default
 
 def unique_ints(values):
     return sorted({item for value in values or [] for item in [int_value(value)] if item is not None})

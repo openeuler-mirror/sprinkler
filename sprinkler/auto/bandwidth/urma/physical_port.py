@@ -15,6 +15,7 @@ import re
 from sprinkler.auto.bandwidth.common.pairs import pair_result
 from sprinkler.auto.bandwidth.common.route_conf import RouteConf
 from sprinkler.base.ranges import parse_range
+from sprinkler.utils.utils import rootinfo_port_macros
 
 # ── machine-type configuration ──────────────────────────────────────────────
 #   die_offset    : hex offset per die (0x40); d1 base = 0x40, d2 base = 0x80.
@@ -180,42 +181,13 @@ def _parse_rootinfo_ports(addr_entries, machine_type):
     Port strings in rootinfo have format ``"X/Y"`` where X = udie, Y = port number.
     The port number may be a macro number directly (A5, A6 old) or a raw port
     value that needs dividing by ``port_stride`` (A6 new).
-
-    Detection heuristic: if **all** port numbers across all entries are multiples
-    of ``port_stride`` **and** max(port_number) > max plausible macro, the values
-    are raw port numbers; otherwise they are macro numbers.
     """
     cfg = MACHINE_CONFIGS.get(machine_type)
     if cfg is None:
         return {}
-    stride = cfg["port_stride"]
-
-    # Collect (udie, port_number) from all addr entries
-    raw = []
-    for addr in addr_entries:
-        for port_str in addr.get("ports") or []:
-            parts = str(port_str).split("/")
-            if len(parts) != 2:
-                continue
-            try:
-                udie_val, port_num = int(parts[0]), int(parts[1])
-            except ValueError:
-                continue
-            raw.append((udie_val, port_num))
-
-    if not raw:
-        return {}
-
-    # Detect format: are port numbers raw (need stride division) or already macros?
-    all_port_nums = [pn for _, pn in raw]
-    is_raw_format = (stride > 1
-                     and all(pn % stride == 0 for pn in all_port_nums)
-                     and max(all_port_nums) >= stride * 8)
-
     result = {}
-    for udie_val, port_num in raw:
-        macro = port_num // stride if is_raw_format else port_num
-        result.setdefault(udie_val, set()).add(macro)
+    for udie, macro in rootinfo_port_macros(addr_entries, cfg["port_stride"]):
+        result.setdefault(udie, []).append(macro)
     return {udie: sorted(macros) for udie, macros in sorted(result.items())}
 
 

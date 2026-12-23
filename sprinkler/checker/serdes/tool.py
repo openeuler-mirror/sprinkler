@@ -23,9 +23,9 @@ CHECK_TIMEOUT = 15
 UPLOAD_TIMEOUT = 300
 
 
-def tool_present(execute_eid, path, timeout=CHECK_TIMEOUT):
-    """True when ``path`` exists on the NPU OS."""
-    command = f"test -f {shlex.quote(str(path))}"
+def tool_present(execute_eid, path, timeout=CHECK_TIMEOUT, mode="-f"):
+    """True when ``test <mode> <path>`` succeeds on the NPU OS."""
+    command = f"test {mode} {shlex.quote(str(path))}"
     try:
         completed = subprocess.run(
             npu_os_command(execute_eid, command), shell=True, stdin=subprocess.DEVNULL,

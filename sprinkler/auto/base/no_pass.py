@@ -833,7 +833,6 @@ def _remote_setup_npu_key(cpu_client, host_alias, target_ip, source_ip, username
         "chmod 600 /root/.ssh/authorized_keys",
         "sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config",
         "sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config",
-        "pkill -HUP sshd 2>/dev/null || true",
     ]) + "\n"
     inner_b64 = base64.b64encode(root_script.encode("utf-8")).decode("ascii")
     outer = "\n".join([
@@ -862,10 +861,14 @@ def _remote_setup_npu_key(cpu_client, host_alias, target_ip, source_ip, username
         "-o", "NumberOfPasswordPrompts=1",
         f"{username}@{target_ip}", "sh", "-s",
     ]
-    command = (f"SSH_ASKPASS={shlex.quote(askpass_path)} SSH_ASKPASS_REQUIRE=force "
-               f"DISPLAY=:0 " + shlex.join(ssh_argv))
+    env_prefix = (f"SSH_ASKPASS={shlex.quote(askpass_path)} SSH_ASKPASS_REQUIRE=force "
+                  f"DISPLAY=:0 ")
+    command = env_prefix + shlex.join(ssh_argv)
     rc, out, err = _paramiko_exec_input(cpu_client, command, outer, timeout=30)
     if rc == 0:
+        # Reload sshd in a separate ssh session: HUP closes that session, as local mode notes.
+        reload_argv = ssh_argv[:-2] + ["pkill -HUP sshd 2>/dev/null; true"]
+        _paramiko_exec(cpu_client, env_prefix + shlex.join(reload_argv), 15)
         print("已写入root公钥并放开root登录")
         return True
     detail = (err or out or "").strip().splitlines()

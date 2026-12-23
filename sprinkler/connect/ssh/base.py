@@ -86,7 +86,8 @@ class SSHConnector(BaseConnector):
         self.log_info(f'成功连接到 {label}')
         return client
 
-    def _connect_paramiko(self, client, target: ConnectionTarget, paramiko, password=None):
+    def _connect_paramiko(self, client, target: ConnectionTarget, paramiko,
+                          password=None, key_filename=None, sock=None):
         config = self._ssh_config(target.host, paramiko)
         identity_files = self._identity_files(config.get("identityfile"))
         password = target.password if password is None else password
@@ -102,10 +103,16 @@ class SSHConnector(BaseConnector):
             "allow_agent": not has_password,
             "look_for_keys": not has_password,
         }
-        if identity_files:
+        if key_filename:
+            kwargs["key_filename"] = [os.path.expanduser(str(key_filename))]
+            kwargs["allow_agent"] = False
+            kwargs["look_for_keys"] = False
+        elif identity_files:
             kwargs["key_filename"] = identity_files
         proxycommand = str(config.get("proxycommand") or "").strip()
-        if proxycommand and proxycommand.lower() != "none":
+        if sock is not None:
+            kwargs["sock"] = sock
+        elif proxycommand and proxycommand.lower() != "none":
             kwargs["sock"] = paramiko.ProxyCommand(proxycommand)
         client.connect(**kwargs)
 
@@ -178,12 +185,13 @@ class SSHConnector(BaseConnector):
             client.close()
 
     def _run_paramiko_command(self, client, target: ConnectionTarget, cmd: str,
-                              on_stdout=None):
+                              on_stdout=None, timeout: int = None, tty: bool = False):
         start = time.time()
+        timeout = self.command_timeout if timeout is None else int(timeout)
         try:
-            _stdin, stdout, stderr = client.exec_command(cmd, timeout=self.command_timeout)
+            _stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout, get_pty=bool(tty))
             channel = stdout.channel
-            channel.settimeout(self.command_timeout)
+            channel.settimeout(timeout)
             if on_stdout is None:
                 out = self._decode_text(stdout.read())
                 err = self._decode_text(stderr.read())

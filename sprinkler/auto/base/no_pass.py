@@ -753,6 +753,21 @@ def _paramiko_exec(client, command, timeout=30):
         return 124, "", str(exc)
 
 
+def _paramiko_exec_input(client, command, input_text, timeout=30):
+    """Run one command with stdin text on an existing paramiko client."""
+    try:
+        stdin, stdout, stderr = client.exec_command(command, timeout=timeout)
+        stdin.write(input_text)
+        stdin.flush()
+        stdin.channel.shutdown_write()
+        out = stdout.read().decode("utf-8", errors="replace")
+        err = stderr.read().decode("utf-8", errors="replace")
+        rc = int(stdout.channel.recv_exit_status())
+        return rc, out, err
+    except Exception as exc:
+        return 124, "", str(exc)
+
+
 def _remote_mkdir(client, path):
     rc, _out, err = _paramiko_exec(
         client, "mkdir -p {} && chmod 700 {}".format(shlex.quote(path), shlex.quote(path)), 15)
@@ -801,89 +816,64 @@ def _remote_quick_ssh_check(client, host_alias):
     return rc == 0
 
 
-def _remote_setup_npu_key(cpu_client, host_alias, target_ip, username, password,
-                          root_password, pub_key_content):
-    """Log in to the NPU OS through the CPU OS tunnel and append the public key."""
-    import paramiko
+def _remote_setup_npu_key(cpu_client, host_alias, target_ip, source_ip, username,
+                          root_password, pub_key_content, askpass_path):
+    """Log in with the CPU OS ssh client (source-bound) and append the public key."""
+    import base64
 
-    channel = None
-    np_client = None
-    try:
-        transport = cpu_client.get_transport()
-        # shortcut: the tunnel uses CPU OS routing, without the IPv6 BindAddress
-        # that the ssh config gets below; add a source-bound transport if a host needs it.
-        channel = transport.open_channel("direct-tcpip", (target_ip, 22),
-                                         ("127.0.0.1", 0), timeout=5)
-        np_client = paramiko.SSHClient()
-        np_client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        np_client.connect(
-            hostname=target_ip, port=22, username=username, password=password,
-            sock=channel, timeout=5, auth_timeout=5,
-            look_for_keys=False, allow_agent=False,
-        )
-    except paramiko.AuthenticationException:
-        print("认证失败: 密码错误")
-        if np_client is not None:
-            np_client.close()
-        if channel is not None:
-            channel.close()
-        return False
-    except (paramiko.SSHException, OSError, TimeoutError) as exc:
-        print(f"SSH连接失败: {exc}")
-        if np_client is not None:
-            np_client.close()
-        if channel is not None:
-            channel.close()
-        return False
+    root_script_path = f"/tmp/sprinkler_nopass_root_{host_alias}_{os.getpid()}.sh"
+    quoted_key = shlex.quote(pub_key_content)
+    root_script = "\n".join([
+        "#!/bin/sh",
+        "set -e",
+        "mkdir -p /root/.ssh",
+        "chmod 700 /root/.ssh",
+        f"(grep -qF {quoted_key} /root/.ssh/authorized_keys 2>/dev/null || "
+        f"printf '%s\\n' {quoted_key} >> /root/.ssh/authorized_keys)",
+        "chmod 600 /root/.ssh/authorized_keys",
+        "sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config",
+        "sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config",
+        "pkill -HUP sshd 2>/dev/null || true",
+    ]) + "\n"
+    inner_b64 = base64.b64encode(root_script.encode("utf-8")).decode("ascii")
+    outer = "\n".join([
+        "#!/bin/sh",
+        "umask 077",
+        f"printf %s {shlex.quote(inner_b64)} | base64 -d > {shlex.quote(root_script_path)} || exit 1",
+        f"chmod 700 {shlex.quote(root_script_path)} || exit 1",
+        (f"sh {shlex.quote(root_script_path)}" if username == SSH_TARGET_USER else
+         f"printf '%s\\n' {shlex.quote(root_password)} | "
+         f"su - root -c {shlex.quote('sh ' + root_script_path)}"),
+        "rc=$?",
+        f"rm -f {shlex.quote(root_script_path)}",
+        "exit $rc",
+    ]) + "\n"
 
-    try:
-        need_su = username != SSH_TARGET_USER
-        if need_su and not root_password:
-            print("缺少root密码(root_password)，无法su切root写公钥")
-            return False
-        if need_su:
-            def su_run(cmd_body, timeout=15):
-                cmd = (f"echo {shlex.quote(root_password)} | "
-                       f"su - root -c {shlex.quote(cmd_body)}")
-                return _paramiko_exec(np_client, cmd, timeout)
-
-            setup_root = (
-                "mkdir -p /root/.ssh && chmod 700 /root/.ssh && "
-                f"(grep -qF '{pub_key_content}' /root/.ssh/authorized_keys 2>/dev/null || "
-                f"echo '{pub_key_content}' >> /root/.ssh/authorized_keys) && "
-                "chmod 600 /root/.ssh/authorized_keys && "
-                "sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config && "
-                "sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config"
-            )
-            rc, _out, err = su_run(setup_root)
-            if rc != 0:
-                print(f"写入root公钥/放开root登录失败: {err or rc}")
-                return False
-            su_run("pkill -HUP sshd 2>/dev/null; true")
-            print("已写入root公钥并放开root登录")
-            return True
-        cmd = (
-            f"mkdir -p ~/.ssh && chmod 700 ~/.ssh && "
-            f"grep -qF '{pub_key_content}' ~/.ssh/authorized_keys 2>/dev/null || "
-            f"echo '{pub_key_content}' >> ~/.ssh/authorized_keys && "
-            f"chmod 600 ~/.ssh/authorized_keys"
-        )
-        rc, _out, err = _paramiko_exec(np_client, cmd, 15)
-        if rc == 0:
-            print("公钥写入成功")
-            return True
-        print(f"公钥写入失败: {err}")
-        return False
-    finally:
-        if np_client is not None:
-            np_client.close()
-        if channel is not None:
-            channel.close()
-
+    ssh_argv = ["ssh"]
+    if _is_ipv6(target_ip):
+        ssh_argv += ["-b", source_ip]
+    ssh_argv += [
+        "-o", "ConnectTimeout=10",
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "LogLevel=ERROR",
+        "-o", "PubkeyAuthentication=no",
+        "-o", "PreferredAuthentications=password,keyboard-interactive",
+        "-o", "NumberOfPasswordPrompts=1",
+        f"{username}@{target_ip}", "sh", "-s",
+    ]
+    command = (f"SSH_ASKPASS={shlex.quote(askpass_path)} SSH_ASKPASS_REQUIRE=force "
+               f"DISPLAY=:0 " + shlex.join(ssh_argv))
+    rc, out, err = _paramiko_exec_input(cpu_client, command, outer, timeout=30)
+    if rc == 0:
+        print("已写入root公钥并放开root登录")
+        return True
+    detail = (err or out or "").strip().splitlines()
+    print("SSH连接失败: {}".format(detail[-1] if detail else f"rc={rc}"))
+    return False
 
 def _remote_no_pass_target(request, target, password, root_password):
     """Equivalent of NoPassConfigurator.run, executed against one remote CPU OS."""
-    import paramiko  # noqa: F401  (may be injected in tests)
     from sprinkler.connect.base import ResultProcessor
     from sprinkler.connect.ssh.os import SSHOSConnector
 
@@ -933,6 +923,14 @@ def _remote_no_pass_target(request, target, password, root_password):
                 return False, [f"{target.host}: public key missing"]
             pub_key = pub_key.strip()
 
+            askpass_path = f"/tmp/sprinkler_nopass_askpass_{os.getpid()}.sh"
+            askpass_script = "#!/bin/sh\nprintf '%s\\n' {}\n".format(shlex.quote(password))
+            rc, _out, err = _paramiko_exec(
+                client, "umask 077; : > {}".format(shlex.quote(askpass_path)), 15)
+            if rc != 0:
+                raise RuntimeError(f"创建 askpass 文件失败: {err or rc}")
+            _sftp_write_text(sftp, askpass_path, askpass_script, mode=0o700)
+
             entries = []
             ssh_config_text = ""
             for idx, (rank, raw) in enumerate(sorted(pairs.items()), 1):
@@ -976,8 +974,9 @@ def _remote_no_pass_target(request, target, password, root_password):
                         return {"kind": "ping_fail", "host": host_alias,
                                 "pair": f"{source_ip}->{target_ip}",
                                 "line": f"{prefix} 失败(Ping不通)"}
-                    if _remote_setup_npu_key(client, host_alias, target_ip, SSH_LOGIN_USER,
-                                             password, root_password, pub_key):
+                    if _remote_setup_npu_key(client, host_alias, target_ip, source_ip,
+                                             SSH_LOGIN_USER, root_password, pub_key,
+                                             askpass_path):
                         return {"kind": "ssh_success", "line": f"{prefix} 成功"}
                     return {"kind": "ssh_fail", "host": host_alias,
                             "line": f"{prefix} 失败(SSH配置)"}
@@ -985,9 +984,15 @@ def _remote_no_pass_target(request, target, password, root_password):
                     return {"kind": "ssh_fail", "host": host_alias,
                             "line": f"{prefix} 失败(处理异常: {exc})"}
 
-            results = run_parallel(
-                entries, process_pair,
-                workers=max(1, min(jobs, total or 1)), label="no-pass")
+            try:
+                results = run_parallel(
+                    entries, process_pair,
+                    workers=max(1, min(jobs, total or 1)), label="no-pass")
+            finally:
+                try:
+                    sftp.remove(askpass_path)
+                except Exception:
+                    pass
             for item in results:
                 print(item["line"])
             ssh_success = sum(1 for item in results if item["kind"] == "ssh_success")

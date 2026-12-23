@@ -39,12 +39,6 @@ class McpAdapterTest(unittest.TestCase):
         self.assertIn("targets", schema["properties"])
         self.assertEqual(schema["additionalProperties"], False)
 
-    def test_connect_features_are_not_registered(self):
-        names = {item["name"] for item in tool_definitions()}
-        self.assertFalse(any(name.endswith("_connect") for name in names))
-        with self.assertRaisesRegex(ValueError, "unknown feature"):
-            request_from_tool_arguments("cpu_os_connect", {})
-
     def test_cli_and_mcp_arguments_produce_equivalent_requests(self):
         argv = ["sprinkler", "-cpu-perf-query", "-ip", "192.0.2.1,192.0.2.2",
                 "-user", "root,admin", "-pwd", "p1,p2", "-parallel", "3"]

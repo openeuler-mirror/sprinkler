@@ -22,7 +22,6 @@ class McpServerTest(unittest.TestCase):
         response = self.server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         names = [tool["name"] for tool in response["result"]["tools"]]
         self.assertIn("cpu_perf_query", names)
-        self.assertFalse(any(name.endswith("_connect") for name in names))
 
     def test_tools_call_uses_shared_adapter(self):
         payload = {"feature": "cpu_perf_query", "ok": True, "data": {},

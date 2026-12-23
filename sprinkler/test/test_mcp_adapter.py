@@ -5,6 +5,7 @@ from unittest.mock import patch
 from sprinkler.arguments import get_args_parser
 from sprinkler.cli_adapter import request_from_args
 from sprinkler.mcp_adapter import request_from_tool_arguments, tool_definitions
+from sprinkler.mcp_schemas import FEATURE_DESCRIPTIONS
 
 
 class McpAdapterTest(unittest.TestCase):
@@ -31,6 +32,11 @@ class McpAdapterTest(unittest.TestCase):
                           {"targets": [{}]}, {"options": {"unknown": 1}}):
             with self.subTest(arguments=arguments), self.assertRaises(ValueError):
                 request_from_tool_arguments("cpu_perf_query", arguments)
+
+    def test_feature_descriptions_match_registered_features(self):
+        names = {item["name"] for item in tool_definitions()}
+        self.assertEqual(set(FEATURE_DESCRIPTIONS), names)
+        self.assertFalse(any(name == "npu_bin_check" for name in FEATURE_DESCRIPTIONS))
 
     def test_tool_definitions_expose_feature_schema(self):
         definitions = {item["name"]: item for item in tool_definitions()}

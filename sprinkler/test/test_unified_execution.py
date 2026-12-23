@@ -97,7 +97,7 @@ class UnifiedExecutionTest(unittest.TestCase):
         from sprinkler import execution
 
         expected = {
-            "cpu_perf_query", "check_board_id", "flops", "npu_resource_check",
+            "cpu_perf_query", "npu-bin-check", "flops", "npu_resource_check",
             "npu_resource_kill", "device_online", "cluster_eth", "config_hugepage",
             "stop_firewall", "check_version", "ssh_check", "ping_check", "npu_ip",
             "pairs", "execute_npu", "pn_check", "cluster_nopass", "no_pass",

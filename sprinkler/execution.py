@@ -78,7 +78,7 @@ class FeatureSpec:
 _FEATURES: dict[str, FeatureSpec] = {}
 _FEATURE_MODULES = {
     "cpu_perf_query": "sprinkler.auto.base.cpu_perf_query",
-    "check_board_id": "sprinkler.auto.base.check_board_id",
+    "npu-bin-check": "sprinkler.auto.base.check_board_id",
     "flops": "sprinkler.auto.health.flops",
     "npu_resource_check": "sprinkler.auto.health.npu_resource_check",
     "npu_resource_kill": "sprinkler.auto.health.npu_resource_kill",

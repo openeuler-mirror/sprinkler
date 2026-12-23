@@ -158,14 +158,14 @@ def _request_from_args(args):
     ranks = parse_range(args.rank)
     if not ranks:
         raise ValueError("-rank 至少需要指定一个 NPU 编号")
-    return request_from_args(args, "check_board_id", options={"ranks": ranks})
+    return request_from_args(args, "npu-bin-check", options={"ranks": ranks})
 
 
 def _node_label(target):
     return "localhost" if target.is_local else getattr(target, "host", str(target))
 
 
-@register_feature("check_board_id", target_type="cpu_os", option_names=("ranks",))
+@register_feature("npu-bin-check", target_type="cpu_os", option_names=("ranks",))
 def _run_request(request, run_log=None):
     try:
         ranks = _ranks_from_options(request.options.get("ranks"))

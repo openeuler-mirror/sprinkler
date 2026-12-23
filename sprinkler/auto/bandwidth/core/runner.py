@@ -320,15 +320,14 @@ def run_local_xboard_bandwidth(args, run_log):
 def run_physical_port_bandwidth(args, run_log):
     """Per-physical-port bandwidth testing entry point.
 
-    Builds base pairs directly from ``/proc/asdrv_ub/pair_info`` (no rootinfo),
-    then expands them into N per-port pairs via
-    :func:`physical_port.resolve_physical_port_pairs`.  The expanded pairs
-    carry per-port EIDs that the shared :class:`UrmaShowResolver` can resolve
-    from its already-cached ``urma_admin show`` output.
+    Discovers ports from rootinfo (or user input), builds base pairs, then
+    runs each ``(udie, macro, batch)`` combination sequentially to avoid
+    contention between ports on the same NPU pair.
     """
     from sprinkler.auto.bandwidth.urma.physical_port import (
         resolve_physical_port_pairs, auto_discover_pairs,
-        macros_to_port_specs, phy_port_bw_threshold, partition_non_conflicting)
+        macros_to_port_specs, phy_port_bw_threshold,
+        partition_non_conflicting, discover_port_specs)
     from sprinkler.auto.bandwidth.urma.executor import UrmaCommandExecutor
     from sprinkler.auto.bandwidth.urma.show_resolver import UrmaShowResolver
 
@@ -336,34 +335,45 @@ def run_physical_port_bandwidth(args, run_log):
     phase_args = SimpleNamespace(**{**vars(args), "mode": mode})
 
     pair_spec = str(getattr(args, "pair_spec", "") or "").strip()
-    if pair_spec:
-        _, ranks, base_pairs = _plan_phase(phase_args, run_log)
-        base_pairs, skipped = partition_executable_pairs(base_pairs)
-    else:
-        snapshot = getattr(args, "_snapshot", None)
-        base_pairs = auto_discover_pairs(
-            snapshot.host_device_pairs if snapshot is not None else None)
-        if snapshot is not None:
-            for pair in base_pairs:
-                pair["execution_host"] = snapshot.target.host
-        ranks = sorted({p.get("client_rank") for p in base_pairs}
-                       | {p.get("server_rank") for p in base_pairs})
-        skipped = 0
+    snapshot = getattr(args, "_snapshot", None)
+    base_pairs = auto_discover_pairs(
+        host_device_pairs=snapshot.host_device_pairs if snapshot is not None else None,
+        pair_spec=pair_spec or None)
+    if snapshot is not None:
+        for pair in base_pairs:
+            pair["execution_host"] = snapshot.target.host
+    ranks = sorted({p.get("client_rank") for p in base_pairs}
+                   | {p.get("server_rank") for p in base_pairs})
 
-    udie = int(getattr(args, "udie", 0) or 0)
-    macros_text = str(getattr(args, "macros", "") or "").strip()
     machine_type = getattr(args, "machine_type", None)
-    all_specs = macros_to_port_specs(udie, macros_text, machine_type)
-    batches = partition_non_conflicting(base_pairs)
+    port_groups = discover_port_specs(
+        args, run_log=run_log,
+        topology=snapshot.topology if snapshot is not None else None)
+
+    # Separate ok=False pairs (e.g. missing EID) so they appear once, not N times
+    failed_pairs = [p for p in base_pairs if not p.get("ok", True)]
+    ok_pairs = [p for p in base_pairs if p.get("ok", True)]
+    if failed_pairs:
+        run_log.log("WARN",
+            f"phy_port: {len(failed_pairs)} base pair(s) with ok=False "
+            f"(will report once, not per port)")
+    batches = partition_non_conflicting(ok_pairs)
+
+    total_specs = sum(len(macros_to_port_specs(udie, macros, machine_type))
+                      for udie, macros in port_groups)
+    total_rounds = total_specs * len(batches)
 
     run_log.info(f"phy_port phase={mode} base_pairs={len(base_pairs)} "
-                 f"ranks={ranks} skipped={skipped} auto_pair={not bool(pair_spec)} "
-                 f"specs={len(all_specs)} batches={len(batches)} "
-                 f"total_rounds={len(all_specs) * len(batches)}")
+                 f"ok={len(ok_pairs)} failed={len(failed_pairs)} "
+                 f"ranks={ranks} auto_pair={not bool(pair_spec)} "
+                 f"udies={len(port_groups)} batches={len(batches)} "
+                 f"total_rounds={total_rounds}")
+    for udie, macros in port_groups:
+        run_log.info(f"phy_port udie={udie} macros={macros}")
 
-    if not base_pairs:
+    if not ok_pairs:
         run_log.info("phy_port: no executable base pairs")
-        return []
+        return list(failed_pairs)
 
     executor = UrmaCommandExecutor(args=phase_args)
     resolver = UrmaShowResolver(executor)
@@ -372,22 +382,24 @@ def run_physical_port_bandwidth(args, run_log):
     runner = UrmaTrafficRunner(args=phase_args, run_log=run_log, show_resolver=resolver,
                                bw_threshold=threshold)
 
-    total_rounds = len(all_specs) * len(batches)
     round_num = 0
-    all_results = []
-    for spec_idx, spec in enumerate(all_specs):
-        for batch_idx, batch in enumerate(batches):
-            round_num += 1
-            round_pairs = resolve_physical_port_pairs(
-                batch, resolver, args, target_specs=[spec])
-            batch_ranks = sorted({p.get("client_rank") for p in batch}
-                                 | {p.get("server_rank") for p in batch})
-            run_log.info(f"######## phy_port round={round_num}/{total_rounds} "
-                         f"macro={spec[2]} port=0x{spec[1]:04x} (d{spec[0]}) "
-                         f"batch={batch_idx + 1}/{len(batches)} "
-                         f"ranks={batch_ranks} pairs={len(round_pairs)} ########")
-            round_results = runner.run(round_pairs) if round_pairs else []
-            all_results.extend(round_results)
+    all_results = list(failed_pairs)
+    for udie, macros in port_groups:
+        specs = macros_to_port_specs(udie, macros, machine_type)
+        for spec in specs:
+            for batch_idx, batch in enumerate(batches):
+                round_num += 1
+                round_pairs = resolve_physical_port_pairs(
+                    batch, resolver, args, target_specs=[spec])
+                batch_ranks = sorted({p.get("client_rank") for p in batch}
+                                     | {p.get("server_rank") for p in batch})
+                run_log.info(
+                    f"######## phy_port round={round_num}/{total_rounds} "
+                    f"udie={udie} macro={spec[2]} port=0x{spec[1]:04x} "
+                    f"batch={batch_idx + 1}/{len(batches)} "
+                    f"ranks={batch_ranks} pairs={len(round_pairs)} ########")
+                round_results = runner.run(round_pairs) if round_pairs else []
+                all_results.extend(round_results)
 
     tag_results(all_results, bandwidth_phase=mode, pair_source="physical_port")
     return all_results

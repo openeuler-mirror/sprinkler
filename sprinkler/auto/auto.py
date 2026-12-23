@@ -64,20 +64,6 @@ def sync_time(args):
     rtc_sync(args)
 
 
-# cpu1213/npu1213/sfu1260通用检查
-# 框内 d-u-d 链路查询
-def query_path(args):
-    """框内 d-u-d 链路查询 - 当前缺少实现，明确报错而不是抛裸 traceback"""
-    src_device_name, src_unit_id, src_port_id, dest_ip = args.query_path
-    try:
-        from sprinkler.auto.runtime.general.query_path import query_path_execute
-    except ImportError:
-        print("ERROR: -query-path 功能尚未实现（缺少 sprinkler/auto/runtime/general/query_path.py）")
-        print(f"       收到参数: device={src_device_name} unit={src_unit_id} "
-              f"port={src_port_id} dest_ip={dest_ip}")
-        return 1
-    return query_path_execute(src_device_name, src_unit_id, src_port_id, dest_ip)
-
 def cluster_eth(args):
     from sprinkler.auto.base.cluster_eth import cluster_eth
     cluster_eth(args)
@@ -210,10 +196,6 @@ def auto_exec():
         from sprinkler.auto.runtime.general.power_control import power_control_exec
         power_control_exec(args)
 
-    # 链路查询
-    if args.query_path:
-        query_path(args)
-    
     # svm打流
     if args.svm_bandwidth:
         svm_bandwidth(args)

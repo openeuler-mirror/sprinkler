@@ -42,22 +42,6 @@ class CheckChipAction(argparse.Action):
         setattr(namespace, self.dest, (check_mode, slot_id, chip_id))
 
 
-class QueryPathAction(argparse.Action):
-    def __init__(self, option_strings, dest, **kwargs):
-        super().__init__(option_strings, dest, nargs="*", **kwargs)
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        if len(values) not in (4,):
-            parser.error(f"{option_string} expects 4 args: <src_device_name> <src_unit_id> <src_port_id> <dest_ip>")
-
-        src_device_name = values[0]
-        src_unit_id = values[1]
-        src_port_id = values[2]
-        dest_ip = values[3]
-
-        setattr(namespace, self.dest, (src_device_name, src_unit_id, src_port_id, dest_ip))
-
-
 # ============================================================
 # Argument Groups
 # ============================================================
@@ -160,7 +144,7 @@ class ArgumentGroups:
         group.add_argument("-xboard-pair", dest="xboard_pair_spec", default="",
                            help="custom cross-board D2D pairs, e.g. 0-1,2-3,4-5")
         group.add_argument("-mode", default="all", choices=["h2d", "d2h", "d2d", "all", "xd2d", "ubg", "uboe", "uboe-xboard"],
-                           help="bandwidth plan mode")
+                           help="bandwidth test scenario")
         group.add_argument("-d2d-main", type=int, default=None, help="main NPU rank for D2D")
         group.add_argument("-ping-check", dest="ping_check", action="store_true",
                            help="run remote ping checks on -ip/-node/-sp/-ca/-xlsx targets; "
@@ -171,8 +155,10 @@ class ArgumentGroups:
                            help="pair expansion mode; alltoall = full mesh for local cards, cross-machine clients "
                                 "and cluster server pairs (add -single to drop -B)")
         group.add_argument("-same-plane", dest="same_plane", action="store_true", help="use same-plane rank mapping")
-        group.add_argument("-link-mode", default="all", help="xboard link selector: all, both, l0, or l1")
-        group.add_argument("-urma-mode", default="write_bw", help="urma_perftest mode")
+        group.add_argument("-link-mode", default="all", help="xboard chip selector: all, both, u0, or u1")
+        group.add_argument("-urma-mode", default="write_bw",
+                           help="urma_perftest traffic mode: write_bw, read_bw, write_lat, read_lat, "
+                                "send_bw, send_lat")
         group.add_argument("-urma-opts", default=None,
                            help="extra options appended to urma_perftest; defaults follow -urma-mode, "
                                 "*_bw uses \"-R 4096 -T 4096 -C 16384 -p 0 -y -s 16777216 -L -l 256 -Q 256 "
@@ -199,8 +185,8 @@ class ArgumentGroups:
         group.add_argument("-machine-type", "-machine_type", dest="machine_type",
                            choices=["a5_server", "a6_server"], default=None,
                            help="machine type for per-physical-port bandwidth; "
-                                "requires -macros (a5_server: 1-8, a6_server: 0-7); "
-                                "-pair optional (omit to auto-pair all NPUs sequentially)")
+                                "ports auto-discovered from rootinfo; "
+                                "-pair/-macros/-udie all optional")
 
     @staticmethod
     def add_cluster(parser):
@@ -341,12 +327,6 @@ class ArgumentGroups:
         group.add_argument("-bios-timeout", "-bios_timeout", dest="bios_timeout",
                            type=argparse_positive_int, default=20,
                            help="Single Redfish request timeout in seconds (default: 20)")
-
-    @staticmethod
-    def add_path(parser):
-        group = parser.add_argument_group(title='Path Check')
-        group.add_argument('-query-path', '-query_path', action=QueryPathAction, metavar="PATH_ARGS",
-                           help="Query d-u-d path")
 
     @staticmethod
     def add_smn(parser):
@@ -673,7 +653,6 @@ def get_args_parser() -> ArgumentParser:
     ArgumentGroups.add_bmc(parser)
     ArgumentGroups.add_serdes(parser)
     ArgumentGroups.add_bios(parser)
-    ArgumentGroups.add_path(parser)
     ArgumentGroups.add_config(parser)
     ArgumentGroups.add_smn(parser)
     ArgumentGroups.add_prbs(parser)

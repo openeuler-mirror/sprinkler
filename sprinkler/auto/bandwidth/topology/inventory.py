@@ -54,7 +54,10 @@ def local_xboard_pairs_from_inventory(topology, inventory, ranks, link_mode="all
         if client_rank_value not in available or server_rank_value not in available:
             continue
         if not supernode and not force and topology.direct_pair(client_rank_value, server_rank_value):
-            pairs.append(local_topo_pair(topology, inventory, client_rank_value, server_rank_value, mapping_mode))
+            plane_pairs = local_plane_pairs(topology, inventory, client_rank_value, server_rank_value,
+                                            mapping_mode, link_mode)
+            pairs.extend(plane_pairs or [
+                local_topo_pair(topology, inventory, client_rank_value, server_rank_value, mapping_mode)])
             continue
         client_rank = builder.rank_info(inventory, client_rank_value)
         server_rank = builder.rank_info(inventory, server_rank_value)
@@ -63,9 +66,21 @@ def local_xboard_pairs_from_inventory(topology, inventory, ranks, link_mode="all
                                   client_rank, server_rank, mapping_mode) for link in links)
     return pairs
 
-def local_topo_pair(topology, inventory, client_rank, server_rank, mapping_mode):
-    source = topology.route_endpoint("NPU", client_rank, topology.adjacency.get((client_rank, server_rank), ""))
-    target = topology.route_endpoint("NPU", server_rank, topology.adjacency.get((server_rank, client_rank), ""))
+def local_plane_pairs(topology, inventory, client_rank, server_rank, mapping_mode,
+                      link_mode="all"):
+    return [local_topo_pair(topology, inventory, client_rank, server_rank, mapping_mode,
+                            link=link, client_eid=client_eid, server_eid=server_eid)
+            for link, client_eid, server_eid in topology.plane_links(client_rank, server_rank, link_mode)]
+
+
+def local_topo_pair(topology, inventory, client_rank, server_rank, mapping_mode,
+                    link=None, client_eid=None, server_eid=None):
+    if client_eid is None:
+        client_eid = topology.adjacency.get((client_rank, server_rank), "")
+    if server_eid is None:
+        server_eid = topology.adjacency.get((server_rank, client_rank), "")
+    source = topology.route_endpoint("NPU", client_rank, client_eid)
+    target = topology.route_endpoint("NPU", server_rank, server_eid)
     rank_items = {int(item["rank"]): item for item in inventory.get("ranks") or []}
     client_item = rank_items.get(client_rank, {})
     server_item = rank_items.get(server_rank, {})
@@ -75,8 +90,9 @@ def local_topo_pair(topology, inventory, client_rank, server_rank, mapping_mode)
               "execute_eid": server_item.get("execute_eid", "")}
     ok = bool(source.eid32 and target.eid32)
     reason = "ready" if ok else "no_topo_mapping"
+    link_label = link if link is not None else ("topo" if ok else "no_topo_mapping")
     return pair_result("intra_d2d", "intra", "npu", client=client, server=server,
-                       link="topo" if ok else "no_topo_mapping", ok=ok, reason=reason,
+                       link=link_label, ok=ok, reason=reason,
                        mapping_mode=mapping_mode, execution_status="planned" if ok else "skipped")
 
 class ClusterInventoryBuilder:
@@ -94,7 +110,7 @@ class ClusterInventoryBuilder:
                 "ranks": [self.rank_item(rank, topology, host_device_pairs) for rank in topology.ranks()]}
 
     def rank_item(self, rank, topology, host_device_pairs=None):
-        endpoints = {name: topology.endpoint(rank, link=name)[0] for name in ("L0", "L1", "L2")}
+        endpoints = {name: topology.endpoint(rank, link=name)[0] for name in ("U0", "U1", "L2")}
         links = {name: {"eid_hex": item.eid_hex, "eid32": item.eid32, "suffix4": item.suffix4}
                  for name, item in endpoints.items()}
         entry = topology.entries.get(int(rank))
@@ -149,7 +165,7 @@ class ClusterPairBuilder:
         if mode != "all":
             return requested
         if self.edge_strict and self.strict_edge_pair(int_value(client_rank.get("rank")), int_value(server_rank.get("rank"))):
-            return ("L0",)
+            return ("U0",)
         common = [link for link in requested if all(self.link_info(rank, link).get("eid32")
                   for rank in (client_rank, server_rank))]
         return tuple(common) if common else requested[:1]
@@ -203,7 +219,7 @@ class ClusterPairBuilder:
     def pair(self, client_machine, client_index, client_rank_value, server_rank_value, link, client_inventory,
              client_rank, server_rank, mapping_mode, missing=None):
         strict = self.strict_edge_pair(client_rank_value, server_rank_value) \
-            if self.edge_strict and str(link or "").upper() in {"", "0", "L0", "LINK0", "ALL"} else None
+            if self.edge_strict and str(link or "").upper() in {"", "0", "U0", "L0", "LINK0", "ALL"} else None
         if strict:
             client_eid32, server_eid32 = strict
             client_link = {"eid_hex": RouteConf.clean_hex(client_eid32), "eid32": client_eid32,

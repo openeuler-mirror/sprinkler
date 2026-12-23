@@ -18,11 +18,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 from typing import Any, NamedTuple
+
+from sprinkler.concurrency import run_parallel
 
 try:
     import paramiko
@@ -69,13 +70,9 @@ local_key_lock = Lock()
 
 def _run_parallel(items: list, func, max_workers: int) -> list:
     """并发执行 func(idx, item)，按输入顺序返回结果。"""
-    results = [None] * len(items)
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = {executor.submit(func, idx, item): idx
-                   for idx, item in enumerate(items, 1)}
-        for future in as_completed(futures):
-            results[futures[future] - 1] = future.result()
-    return results
+    return run_parallel(
+        list(enumerate(items, 1)), lambda pair: func(pair[0], pair[1]),
+        workers=max_workers, label="cluster-nopass")
 
 
 def _check_paramiko_installed(run_log: RunLog) -> bool:

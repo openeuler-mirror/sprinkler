@@ -1,6 +1,5 @@
 """Remote ping-check planning and execution without agents on targets."""
 
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from types import SimpleNamespace
 
@@ -20,6 +19,7 @@ from sprinkler.base.ranges import parse_range
 from sprinkler.connect.base import ResultProcessor
 from sprinkler.connect.ssh import SSHOSConnector
 from sprinkler.connect.targets import TargetContext
+from sprinkler.concurrency import run_parallel
 from sprinkler.execution import RunResult, create_request_runner, register_feature
 
 _PING_MODES = ("h2d", "d2h", "d2d")
@@ -151,9 +151,8 @@ def run_ping_check_request(request, run_log=None):
                 except Exception as exc:
                     return target, [], str(exc)
 
-            with ThreadPoolExecutor(
-                    max_workers=min(request.parallel, len(targets))) as pool:
-                planned = list(pool.map(plan_one, targets))
+            planned = run_parallel(
+                targets, plan_one, workers=request.parallel, label="ping-plan")
             pairs = [pair for _, target_pairs, _ in planned for pair in target_pairs]
             skipped = 0
         if run_log is not None:

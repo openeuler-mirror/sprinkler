@@ -1,6 +1,5 @@
 """URMA command preview action."""
 
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -20,6 +19,7 @@ from sprinkler.auto.bandwidth.urma.executor import UrmaCommandExecutor
 from sprinkler.auto.bandwidth.urma.commands import UrmaCommandBuilder
 from sprinkler.auto.bandwidth.common import display_reason, pair_side_text, execution_host, args_mode_list, unique_ints, XBOARD_MODES, UBOE_MODES, UBOE_XBOARD_MODE
 from sprinkler.base.log import RunLog
+from sprinkler.concurrency import run_parallel
 from sprinkler.execution import RunResult, register_feature, run_feature
 
 CHECK_ID = "urma_cmd"
@@ -212,12 +212,8 @@ def _run_remote_control_command(request, settings, run_log):
         return summary, commands, target_errors
 
     targets = list(request.targets)
-    if len(targets) == 1:
-        outcomes = [run_one(targets[0])]
-    else:
-        workers = max(1, min(int(getattr(settings, "parallel", 1) or 1), len(targets)))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            outcomes = list(pool.map(run_one, targets))
+    outcomes = run_parallel(
+        targets, run_one, workers=getattr(settings, "parallel", None), label="urma-cmd")
     target_results = [summary for summary, _, _ in outcomes]
     all_commands = [command for _, commands, _ in outcomes for command in commands]
     errors = [f"{summary['host']}: {error}"

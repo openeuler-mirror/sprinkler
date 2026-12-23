@@ -1,7 +1,5 @@
 """Unified runner for various connection types."""
 
-from concurrent.futures import ThreadPoolExecutor
-
 from sprinkler.connect.base import BaseConnector, ResultProcessor
 from sprinkler.utils.utils import env_text_b64, positive_int_or_default, read_text_command_file
 from sprinkler.connect.ssh.os import SSHOSConnector
@@ -17,6 +15,7 @@ from sprinkler.connect.sftp.base import SFTPConnector
 from sprinkler.connect.sftp.meswitch import SFTPMeSwitchConnector
 from sprinkler.connect.sftp.bmc import SFTPBMCConnector
 from sprinkler.connect.targets import ConnectionTarget
+from sprinkler.concurrency import run_parallel
 
 def normalize_commands(args=None, commands=None):
     if commands is None:
@@ -77,21 +76,14 @@ class ConnectionRunner:
 
     def _run_jobs(self, jobs, on_result=None, deferred_provider=None):
         max_workers = self._resolve_parallel(len(jobs))
-        if max_workers > 1:
-            with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                batches = list(pool.map(
-                    lambda job: self.connector.run_target(
-                        job[0], job[1], on_result=on_result, deferred_provider=deferred_provider
-                    ),
-                    jobs,
-                ))
-        else:
-            batches = [
-                self.connector.run_target(
-                    target, commands, on_result=on_result, deferred_provider=deferred_provider
-                )
-                for target, commands in jobs
-            ]
+        batches = run_parallel(
+            jobs,
+            lambda job: self.connector.run_target(
+                job[0], job[1], on_result=on_result, deferred_provider=deferred_provider
+            ),
+            workers=max_workers,
+            label="targets",
+        )
 
         for (target, _commands), batch in zip(jobs, batches):
             if self.run_log is not None:

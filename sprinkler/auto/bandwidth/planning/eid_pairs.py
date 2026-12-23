@@ -2,7 +2,6 @@
 
 import copy
 import json
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +19,7 @@ from sprinkler.connect.ssh import SSHOSConnector
 from sprinkler.connect.targets import TargetContext
 from sprinkler.config.host_device_pairs import get_host_and_device_pairs
 from sprinkler.cli_adapter import request_from_args
+from sprinkler.concurrency import run_parallel
 from sprinkler.execution import RunRequest, RunResult, register_feature, run_feature
 from sprinkler.utils.utils import env_json_b64
 
@@ -651,12 +651,7 @@ def _run_eid_pairs_remote_control(request, run_log, options):
         return summary, ranks, pairs, target_errors
 
     targets = list(request.targets)
-    if len(targets) == 1:
-        outcomes = [plan_one(targets[0])]
-    else:
-        workers = max(1, min(int(getattr(request, "parallel", 1) or 1), len(targets)))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            outcomes = list(pool.map(plan_one, targets))
+    outcomes = run_parallel(targets, plan_one, workers=request.parallel, label="eid-pairs")
     target_results = [summary for summary, _, _, _ in outcomes]
     all_ranks = [rank for _, ranks, _, _ in outcomes for rank in ranks]
     all_pairs = [pair for _, _, pairs, _ in outcomes for pair in pairs]

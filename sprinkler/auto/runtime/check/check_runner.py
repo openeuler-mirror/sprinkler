@@ -1,11 +1,11 @@
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from sprinkler.base.log import RunLog
 from sprinkler.base.progress import ConsoleProgress
 from sprinkler.connect.connection_runner import ConnectionRunner, create_runner
 from sprinkler.connect.targets import TargetContext, ConnectionTarget
 from sprinkler.connect.base import BaseConnector
+from sprinkler.concurrency import run_parallel
 from sprinkler.auto.runtime.check.check_env import CheckEnv, ENV_LABEL, resolve_env_from_args
 from sprinkler.auto.runtime.check.items.check_item_base import CheckItemBase
 from sprinkler.auto.runtime.check.items.check_card_register import CheckCardRegister
@@ -300,21 +300,10 @@ class CheckRunner:
             self.run_log.info(f"开始检查 {len(targets)} 个目标")
             self.run_log.set_console(False)
         progress.update(0)
-        node_results = [None] * len(targets)
         completed = False
         try:
-            if max_workers > 1:
-                with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                    future_map = {
-                        pool.submit(self._check_one, target): index
-                        for index, target in enumerate(targets)
-                    }
-                    for future in as_completed(future_map):
-                        index = future_map[future]
-                        node_results[index] = future.result()
-            else:
-                for index, target in enumerate(targets):
-                    node_results[index] = self._check_one(target)
+            node_results = run_parallel(
+                targets, self._check_one, workers=max_workers, label="check")
             completed = True
         finally:
             self._progress = None

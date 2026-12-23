@@ -28,7 +28,6 @@ import sys
 import time
 import unicodedata
 from contextlib import redirect_stdout
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -37,6 +36,7 @@ from typing import List, Optional, Sequence, Tuple
 
 from sprinkler.arguments import get_args
 from sprinkler.cli_adapter import request_from_args
+from sprinkler.concurrency import run_parallel
 from sprinkler.execution import RunResult, register_feature, run_feature
 from sprinkler.logging import Colors
 from sprinkler.utils.ssh_probe import probe_ssh
@@ -410,8 +410,7 @@ def execute_npu(args=None) -> int:
     print("  目标 NPU: {} 台 ({})".format(len(aliases), " ".join(aliases)))
     print()
 
-    with ThreadPoolExecutor(max_workers=min(len(aliases), 16)) as pool:
-        probes = list(pool.map(_probe_npu, aliases))
+    probes = run_parallel(aliases, _probe_npu, workers=16, label="execute-npu-probe")
 
     reachable = [alias for alias, ok, _ in probes if ok]
     unreachable = [(alias, detail) for alias, ok, detail in probes if not ok]
@@ -432,14 +431,12 @@ def execute_npu(args=None) -> int:
     log_dir = default_log_root() / "execute_npu" / stamp
 
     print("[2/3] 并行执行（每台 NPU 按行执行，单条超时 {}s）".format(timeout))
-    executions: List[NpuExecution] = []
-    with ThreadPoolExecutor(max_workers=len(reachable)) as pool:
-        futures = {
-            pool.submit(_run_on_npu, alias, commands, timeout): alias
-            for alias in reachable
-        }
-        for future in as_completed(futures):
-            executions.append(future.result())
+    executions: List[NpuExecution] = run_parallel(
+        reachable,
+        lambda alias: _run_on_npu(alias, commands, timeout),
+        workers=len(reachable),
+        label="execute-npu",
+    )
     executions.sort(key=lambda item: _alias_index(item.alias))
     print("  完成。")
 

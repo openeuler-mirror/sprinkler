@@ -18,11 +18,11 @@ BMC（基板管理控制器）实现版本查询，职责分层如下：
 部署环境限定为公司内网管理面
 """
 
-from concurrent.futures import ThreadPoolExecutor
 from typing import Optional, Tuple
 
 from sprinkler.base.log import RunLog
 from sprinkler.checker.version.query.base import QueryStrategy, RawResult
+from sprinkler.concurrency import run_parallel
 
 try:
     import requests
@@ -245,10 +245,9 @@ class RedfishChannel:
           命中该字段的行直接判失败（不再进入解析）
         """
         tmo = timeout or self.timeout
-        if self.parallel > 1 and len(targets) > 1:
-            with ThreadPoolExecutor(max_workers=min(self.parallel, len(targets))) as pool:
-                return list(pool.map(lambda t: self._collect_one(t, tmo), targets))
-        return [self._collect_one(t, tmo) for t in targets]
+        return run_parallel(
+            targets, lambda t: self._collect_one(t, tmo),
+            workers=self.parallel, label="redfish")
 
     def _collect_one(self, target, timeout: int) -> RawResult:
         """采集单个目标：取凭据 → 建会话 → 建阅读器 → 识别类型。

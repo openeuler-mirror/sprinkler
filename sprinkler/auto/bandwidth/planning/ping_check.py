@@ -4,7 +4,6 @@ import re
 import shlex
 import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 
 from sprinkler.auto.bandwidth.common import command_result, is_xboard_pair, has_link_distinction, link_suffix, compact_target_text, pair_target, pair_context, display_reason, role_eid, role_execute_eid, execution_host, missing_xboard_fields, grouped, XBOARD_PING_REQUIRED_FIELDS
@@ -14,6 +13,7 @@ from sprinkler.cli_adapter import option_passed, request_from_args
 from sprinkler.connect.connection_runner import create_runner
 from sprinkler.connect.npu_access import is_local_cpu_host, npu_os_command
 from sprinkler.connect.targets import ConnectionTarget
+from sprinkler.concurrency import run_parallel
 from sprinkler.execution import run_feature
 from sprinkler.auto.bandwidth.planning.eid_pairs import PAIR_REQUEST_OPTIONS
 
@@ -97,12 +97,10 @@ class PingCheckRunner:
             if self.run_log is not None:
                 self.run_log.info(f"ping_block=started mode={mode} total={len(block)}")
             lanes = list(grouped(block, lambda item: self.lane_key(*item)).values())
-            if len(lanes) == 1:
-                self.run_lane(lanes[0], emit)
-            elif lanes:
-                parallel = int(getattr(self.args, "parallel", None) or PING_BLOCK_WORKERS)
-                with ThreadPoolExecutor(max_workers=min(parallel, len(lanes))) as pool:
-                    list(pool.map(lambda lane: self.run_lane(lane, emit), lanes))
+            parallel = int(getattr(self.args, "parallel", None) or PING_BLOCK_WORKERS)
+            run_parallel(
+                lanes, lambda lane: self.run_lane(lane, emit),
+                workers=parallel, label="ping-lane")
             for index, pair in block:
                 if results[index] is None:
                     emit(index, self.fail_result(pair, "runner", "ping result missing"))

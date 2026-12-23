@@ -9,7 +9,6 @@ import socket
 import subprocess
 import datetime
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -17,6 +16,7 @@ from types import SimpleNamespace
 from typing import List, Optional
 
 from sprinkler.cli_adapter import request_from_args
+from sprinkler.concurrency import run_parallel
 from sprinkler.execution import RunResult, register_feature, run_feature
 from sprinkler.logging import Colors
 from sprinkler.utils.ssh_probe import probe_many, probe_ssh
@@ -507,19 +507,20 @@ Host {host_match}
         workers = max(1, min(self.jobs, len(pairs) or 1))
         self._report(f"并发数: {workers}")
 
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = [executor.submit(self._process_pair, *p) for p in pairs]
-            # 按提交顺序（卡号从小到大）取结果并打印
-            for future in futures:
-                try:
-                    messages = future.result()
-                except Exception as e:
-                    messages = [(f"处理异常: {e}", Colors.RED)]
-                for line, color in messages:
-                    if color:
-                        print(f"{color}{line}{Colors.RESET}")
-                    else:
-                        print(line)
+        def process_one(pair):
+            try:
+                return self._process_pair(*pair)
+            except Exception as e:
+                return [(f"处理异常: {e}", Colors.RED)]
+
+        # 按提交顺序（卡号从小到大）处理并打印
+        for messages in run_parallel(
+                pairs, process_one, workers=workers, label="no-pass"):
+            for line, color in messages:
+                if color:
+                    print(f"{color}{line}{Colors.RESET}")
+                else:
+                    print(line)
 
         self._show_summary()
         self._report(f"完整日志: {self.results_file}")

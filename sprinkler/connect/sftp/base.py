@@ -445,7 +445,7 @@ class SFTPConnector(BaseConnector):
         results = []
         # Isolated child connector per target — paramiko SFTPClient is NOT
         # thread-safe; ConnectionRunner.run shares one connector across targets
-        # via ThreadPoolExecutor. Each target gets its own _sftp to avoid
+        # via the shared concurrency helper. Each target gets its own _sftp to avoid
         # "Server connection dropped" / "Socket is closed" under concurrency.
         # Direct `with conn: conn.upload_file()` callers bypass this entirely.
         child = self.__class__(args=self.args, result_processor=self.result_processor,

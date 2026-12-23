@@ -564,6 +564,13 @@ MCP 接入前必须处理以下问题：
   的写入/复查阶段、`stop_firewall` 的停止/复查阶段会并发取得每个 target 的
   结果再汇总，不再逐台串行；`ping_check` 的 ping lane 并发数也遵循
   `request.parallel`。
+- 并发入口统一：新增 `sprinkler/concurrency.py`，`run_parallel()` 是生产代码中
+  唯一创建 `ThreadPoolExecutor` 的地方；`run_feature()` 通过
+  `parallel_scope(request.parallel)` 绑定请求级上限，显式 `workers` 只能进一步
+  收紧。已把原 28 个直接创建点全部迁移，`test_concurrency.py` 验证结果顺序、
+  scope 传播/复位、并发上限和“唯一入口”约束。当前 scope 约束的是单次
+  `run_parallel` 调用的 worker 数，嵌套调用合计仍可能超过 `parallel`；
+  per-request 共享 executor/总预算留待后续。
 - 共享执行器接口统一：`ConnectionRunner.run(targets, commands)` 与
   `execute_commands(request, commands)` 的 `commands` 支持两种形式：
   `list[str]` 表示同一命令列表广播到所有 target；`list[list[str]]` 表示与
@@ -580,7 +587,7 @@ MCP 接入前必须处理以下问题：
 - 使用的环境：`/Users/pengzy1008/miniconda3/envs/sprinkler/bin/python`，
   Python 3.12.16；`setup.py` 的 `install_requires` 已安装（openpyxl、paramiko、
   telnetlib3、pandas 等），仓库没有 `requirements.txt`。
-- 全量测试：271 条，0 失败，3 个 PTA 脚本导入错误（`test_all2all.py`、
+- 全量测试：276 条，0 失败，3 个 PTA 脚本导入错误（`test_all2all.py`、
   `test_allreduce.py`、`test_gpt.py` 依赖 `torch`/`torch_npu`，不是普通单元测试）。
 - 尚未做真实 SSH / 真实 NPU 端到端验证。
 

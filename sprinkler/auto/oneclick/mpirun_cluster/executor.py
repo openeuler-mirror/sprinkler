@@ -2,13 +2,13 @@
 
 import os
 import subprocess
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Optional
 
 from sprinkler.base.log import RunLog
 from sprinkler.connect.connection_runner import create_runner
 from sprinkler.connect.targets import ConnectionTarget
+from sprinkler.concurrency import run_parallel
 from sprinkler.logging import Colors
 
 from .models import ClusterConfig, CabinetTestResult
@@ -147,36 +147,20 @@ class SingleModeExecutor(BaseExecutor):
     
     def _execute_parallel(self, mpi_n: int, test_type: str, log_dir: Path) -> list[dict]:
         """并发执行各主机测试"""
-        results: list[dict] = []
-        
-        with ThreadPoolExecutor(max_workers=len(self.hosts)) as executor:
-            futures = {}
-            
-            for target in self.hosts:
-                future = executor.submit(
-                    self._execute_single_host,
-                    target,
-                    mpi_n,
-                    test_type,
-                    log_dir,
-                )
-                futures[future] = target.name
-            
-            for future in as_completed(futures):
-                target_name = futures[future]
-                try:
-                    result = future.result()
-                    results.append(result)
-                except Exception as exc:
-                    self.log.fail(f"主机 {target_name} 执行异常: {exc}")
-                    results.append({
-                        "name": target_name,
-                        "success": False,
-                        "bandwidth": None,
-                        "log_file": log_dir / f"{target_name.replace(':', '_')}_error.log",
-                    })
-        
-        return results
+        def execute_one(target):
+            try:
+                return self._execute_single_host(target, mpi_n, test_type, log_dir)
+            except Exception as exc:
+                self.log.fail(f"主机 {target.name} 执行异常: {exc}")
+                return {
+                    "name": target.name,
+                    "success": False,
+                    "bandwidth": None,
+                    "log_file": log_dir / f"{target.name.replace(':', '_')}_error.log",
+                }
+
+        return run_parallel(
+            self.hosts, execute_one, workers=len(self.hosts), label="mpirun-host")
     
     def _execute_single_host(
         self,
@@ -432,37 +416,23 @@ class ParallelCabinetExecutor(BaseExecutor):
         log_dir: Path,
     ) -> list[CabinetTestResult]:
         """并发执行各柜子测试"""
-        results: list[CabinetTestResult] = []
-        
-        with ThreadPoolExecutor(max_workers=len(cabinet_groups)) as executor:
-            futures = {}
-            
-            for cabinet_name, cabinet_targets in cabinet_groups.items():
-                future = executor.submit(
-                    self._execute_single_cabinet,
-                    cabinet_name,
-                    cabinet_targets,
-                    mpi_n,
-                    test_type,
-                    log_dir,
+        def execute_one(item):
+            cabinet_name, cabinet_targets = item
+            try:
+                return self._execute_single_cabinet(
+                    cabinet_name, cabinet_targets, mpi_n, test_type, log_dir)
+            except Exception as exc:
+                self.log.fail(f"柜子 {cabinet_name} 执行异常: {exc}")
+                return CabinetTestResult(
+                    cabinet_name=cabinet_name,
+                    success=False,
+                    bandwidth=None,
+                    log_file=log_dir / f"{cabinet_name}_error.log",
                 )
-                futures[future] = cabinet_name
-            
-            for future in as_completed(futures):
-                cabinet_name = futures[future]
-                try:
-                    result = future.result()
-                    results.append(result)
-                except Exception as exc:
-                    self.log.fail(f"柜子 {cabinet_name} 执行异常: {exc}")
-                    results.append(CabinetTestResult(
-                        cabinet_name=cabinet_name,
-                        success=False,
-                        bandwidth=None,
-                        log_file=log_dir / f"{cabinet_name}_error.log",
-                    ))
-        
-        return results
+
+        return run_parallel(
+            list(cabinet_groups.items()), execute_one,
+            workers=len(cabinet_groups), label="mpirun-cabinet")
     
     def _execute_single_cabinet(
         self,
@@ -501,4 +471,3 @@ class ParallelCabinetExecutor(BaseExecutor):
         mpirun_cmd = self.cmd_builder.build_mpirun_command(hosts_spec, mpi_n, test_type)
         env_script = self.cmd_builder.build_env_setup_script()
         return f"{env_script}\n{mpirun_cmd}"
-

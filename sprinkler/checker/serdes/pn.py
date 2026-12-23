@@ -30,7 +30,6 @@ The result is rendered as a matrix: rows are local NPU ranks, columns are
 import re
 import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 from sprinkler.auto.bandwidth.common.route_conf import RouteConf
@@ -40,6 +39,7 @@ from sprinkler.cli_adapter import request_from_args
 from sprinkler.checker.serdes.tool import DEFAULT_NPU_PATH, ensure_tools
 from sprinkler.config.host_device_pairs import get_host_and_device_pairs
 from sprinkler.connect.npu_access import npu_os_command
+from sprinkler.concurrency import run_parallel
 from sprinkler.execution import RunResult, register_feature, run_feature
 from sprinkler.utils.utils import positive_int_or_default
 
@@ -186,12 +186,7 @@ class PnCheckRunner:
     def run(self, items):
         parallel = positive_int_or_default(
             getattr(self.args, "parallel", DEFAULT_PARALLEL), DEFAULT_PARALLEL, "-parallel")
-        workers = max(1, min(parallel, len(items)))
-        if workers > 1:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                batches = list(pool.map(self.run_npu, items))
-        else:
-            batches = [self.run_npu(item) for item in items]
+        batches = run_parallel(items, self.run_npu, workers=parallel, label="pn-check")
         return [row for batch in batches for row in batch]
 
     def run_npu(self, item):

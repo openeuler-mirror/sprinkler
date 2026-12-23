@@ -1,11 +1,10 @@
-from concurrent.futures import ThreadPoolExecutor
-
 from sprinkler.base.log import RunLog
 from sprinkler.connect.base import ResultProcessor
 from sprinkler.connect.ssh.bmc import SSHBMCConnector
 from sprinkler.connect.ssh.os import SSHOSConnector
 from sprinkler.connect.targets import TargetContext
 from sprinkler.connect.telnet.com import TelnetCOMConnector
+from sprinkler.concurrency import run_parallel
 from sprinkler.execution import (
     RunRequest,
     RunResult,
@@ -115,11 +114,8 @@ class SSHCheckRunner:
             self.connector_for(target)
 
         parallel = min(positive_int_or_default(getattr(self.args, "parallel", 8), 8, "-parallel"), len(target_list))
-        if parallel > 1:
-            with ThreadPoolExecutor(max_workers=parallel) as pool:
-                checked = list(pool.map(self._check_target, target_list))
-        else:
-            checked = [self._check_target(target) for target in target_list]
+        checked = run_parallel(
+            target_list, self._check_target, workers=parallel, label="ssh-check")
 
         results = []
         for target, raw_results, check_results in checked:

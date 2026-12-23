@@ -9,6 +9,7 @@ from typing import Any, Callable, Mapping
 
 from sprinkler.connect.connection_runner import create_runner
 from sprinkler.connect.targets import ConnectionTarget
+from sprinkler.concurrency import parallel_scope
 
 
 @dataclass(frozen=True)
@@ -135,7 +136,8 @@ def run_feature(request: RunRequest, run_log=None) -> RunResult:
             return RunResult(
                 feature=request.feature, ok=False,
                 errors=[f"{request.feature} does not support local execution"])
-        return spec.handler(request, run_log)
+        with parallel_scope(request.parallel):
+            return spec.handler(request, run_log)
     except Exception as exc:
         return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
 

@@ -2,7 +2,6 @@
 
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from types import SimpleNamespace
 
 from sprinkler.base.log import RunLog
@@ -10,6 +9,7 @@ from sprinkler.base.results import CommandResultView, ResultFormatter
 from sprinkler.base.ranges import parse_range
 from sprinkler.connect.base import ResultProcessor, _strip_ansi
 from sprinkler.connect.targets import ConnectionTarget, TargetContext
+from sprinkler.concurrency import run_parallel
 from sprinkler.execution import RunRequest, RunResult
 from sprinkler.utils.utils import positive_int_or_default
 
@@ -452,25 +452,20 @@ def _run_smn_request(request, run_log=None):
         return RunResult(feature=request.feature, ok=False,
                          errors=["no SMN targets or indexes selected"])
 
-    results = [None] * len(jobs)
-    workers = min(request.parallel, len(jobs))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        future_map = {
-            pool.submit(_run_smn_job, cmd_type, index, command, target, request): pos
-            for pos, (target, index) in enumerate(jobs)
-        }
-        for future in as_completed(future_map):
-            pos = future_map[future]
-            try:
-                results[pos] = future.result()
-            except Exception as exc:
-                target, index = jobs[pos]
-                result_target = make_target(
-                    cmd_type, index, target.host, target.user, target.password,
-                    port=target.port)
-                results[pos] = ResultProcessor().make(
-                    result_target, command, False, 255, "exception", "", str(exc),
-                    0.0, CHECK_ID)
+    def run_one(job):
+        target, index = job
+        try:
+            return _run_smn_job(cmd_type, index, command, target, request)
+        except Exception as exc:
+            result_target = make_target(
+                cmd_type, index, target.host, target.user, target.password,
+                port=target.port)
+            return ResultProcessor().make(
+                result_target, command, False, 255, "exception", "", str(exc),
+                0.0, CHECK_ID)
+
+    results = run_parallel(
+        jobs, run_one, workers=request.parallel, label="smn-connect")
 
     errors = [
         f"{result.get('target')}: {result.get('error_type') or 'command'}"

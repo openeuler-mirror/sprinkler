@@ -1,6 +1,5 @@
 """Run URMA bandwidth checks from planned EID pairs."""
 
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -20,6 +19,7 @@ from sprinkler.auto.health.config_hugepage import ensure_hugepages, hugepages_co
 from sprinkler.base.log import RunLog
 from sprinkler.base.ranges import parse_range
 from sprinkler.cli_adapter import option_passed, request_from_args
+from sprinkler.concurrency import run_parallel
 from sprinkler.execution import RunResult, create_request_runner, register_feature, run_feature
 
 CHECK_ID = "urma_bandwidth"
@@ -251,7 +251,6 @@ def _xboard_mode_from(original_mode):
 
 
 def run_mixed_bandwidth(args, run_log):
-    from concurrent.futures import ThreadPoolExecutor, as_completed
     results = []
     original_mode = getattr(args, "bandwidth_modes", ["xd2d"])[0]
     has_intra = bool(getattr(args, "pair_spec", ""))
@@ -275,13 +274,19 @@ def run_mixed_bandwidth(args, run_log):
             phases.append((xboard_mode, xboard_runner.command_builder, xboard_runner.link_mode, xboard_resolved))
         log_summary_traffic_plan(run_log, phases)
         run_log.info("traffic_start parallel phase=2")
-        with ThreadPoolExecutor(max_workers=2) as executor:
-            intra_future = executor.submit(_execute_pairs, intra_resolved, intra_args, run_log)
-            xboard_future = executor.submit(_execute_pairs, xboard_resolved, xboard_args, run_log)
-            for future in as_completed([intra_future, xboard_future]):
-                traffic_results = future.result()
-                phase = "mixed_intra_d2d" if future == intra_future else f"mixed_xboard_{xboard_mode}"
-                results.extend(tag_results(traffic_results, bandwidth_phase=phase, ping=True))
+        phase_jobs = []
+        if intra_resolved:
+            phase_jobs.append(("mixed_intra_d2d", intra_resolved, intra_args))
+        if xboard_resolved:
+            phase_jobs.append((f"mixed_xboard_{xboard_mode}", xboard_resolved, xboard_args))
+
+        def run_phase(job):
+            phase, resolved, phase_args = job
+            return phase, _execute_pairs(resolved, phase_args, run_log)
+
+        for phase, traffic_results in run_parallel(
+                phase_jobs, run_phase, workers=2, label="urma-mixed"):
+            results.extend(tag_results(traffic_results, bandwidth_phase=phase, ping=True))
     else:
         if has_intra:
             intra_pairs, intra_args = _prepare_intra_phase(args, run_log)
@@ -464,12 +469,8 @@ def _run_remote_control_bandwidth(request, settings, run_log):
         return summary, results, target_errors
 
     targets = list(request.targets)
-    if len(targets) == 1:
-        outcomes = [run_one(targets[0])]
-    else:
-        workers = max(1, min(int(getattr(settings, "parallel", 1) or 1), len(targets)))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            outcomes = list(pool.map(run_one, targets))
+    outcomes = run_parallel(
+        targets, run_one, workers=getattr(settings, "parallel", None), label="urma-bandwidth")
     target_results = [summary for summary, _, _ in outcomes]
     all_results = [result for _, results, _ in outcomes for result in results]
     errors = [f"{summary['host']}: {error}"

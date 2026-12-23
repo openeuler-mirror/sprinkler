@@ -18,11 +18,11 @@ import re
 import shlex
 import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 from sprinkler.auto.bandwidth.common import command_result, pair_context, int_value, role_execute_eid
 from sprinkler.auto.bandwidth.common.pairs import execution_host
 from sprinkler.base.log import RunLog
+from sprinkler.concurrency import run_parallel
 from sprinkler.base.results import CommandResultView
 from sprinkler.connect.npu_access import npu_os_command, is_local_cpu_host
 
@@ -161,12 +161,12 @@ def precheck_pairs_for_traffic(args, pairs, run_log=None, remote_executor=None):
         return i, key, card_info(entry["rank"], entry["connect_addr"], entry["bond_ip"],
                                  entry["cpu_host"], remote_executor)
 
-    with ThreadPoolExecutor(max_workers=min(ENV_WORKERS, max(len(items), 1))) as pool:
-        for i, key, result in pool.map(check, items):
-            results[i] = result
-            card_ok[key] = bool(result.get("ok"))
-            if run_log is not None:
-                run_log.log("PASS" if result.get("ok") else "WARN", card_info_text(result))
+    for i, key, result in run_parallel(
+            items, check, workers=ENV_WORKERS, label="uboe-env"):
+        results[i] = result
+        card_ok[key] = bool(result.get("ok"))
+        if run_log is not None:
+            run_log.log("PASS" if result.get("ok") else "WARN", card_info_text(result))
 
     ready, failed = [], []
     for pair in pairs:
@@ -233,11 +233,7 @@ def run_uboe_env(args):
         target = targets[rank]
         return card_info(rank, target.get("execute_eid"), target.get("bond_ip"))
 
-    results = [None] * len(ranks)
-    with ThreadPoolExecutor(max_workers=min(ENV_WORKERS, len(ranks))) as pool:
-        for index, result in enumerate(pool.map(run, ranks)):
-            results[index] = result
-    return results
+    return run_parallel(ranks, run, workers=ENV_WORKERS, label="uboe-env")
 
 
 class UboeEnvResultView:

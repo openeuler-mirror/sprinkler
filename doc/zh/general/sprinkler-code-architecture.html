@@ -383,7 +383,7 @@
         <div class="hero-stat"><strong>20</strong><span>当前 MCP 工具</span></div>
         <div class="hero-stat"><strong>19</strong><span>仅 CLI 的连接模式</span></div>
         <div class="hero-stat"><strong>1</strong><span>共享并发入口</span></div>
-        <div class="hero-stat"><strong>276</strong><span>全量测试（3 个 PTA 导入错误）</span></div>
+        <div class="hero-stat"><strong>147</strong><span>全量测试（3 个 PTA 导入错误）</span></div>
       </div>
       <div class="chip-row">
         <span class="chip">RunRequest → RunResult</span>
@@ -803,7 +803,7 @@
       </details>
 
       <div class="callout" style="margin-top: 18px;">
-        <strong>核验：</strong> <code>python</code> 测试全量 <strong>276</strong> 条，<strong>0 failures</strong>；仅 3 个 PTA 脚本因缺少 <code>torch</code>/<code>torch_npu</code> 在导入时 error（非普通单元测试）。快速定位：<code>pytest</code>/unittest 见 <code>sprinkler/test/</code>。
+        <strong>核验：</strong> <code>python</code> 测试全量 <strong>147</strong> 条，<strong>0 failures</strong>；仅 3 个 PTA 脚本因缺少 <code>torch</code>/<code>torch_npu</code> 在导入时 error（非普通单元测试）。快速定位：<code>pytest</code>/unittest 见 <code>sprinkler/test/</code>。
       </div>
     </section>
 
@@ -826,9 +826,8 @@
         <div class="file-row"><span class="file-name">sprinkler/auto/bandwidth/planning/eid_pairs.py</span><p>EID pair 规划、snapshot、from_request、npu_ip。</p></div>
         <div class="file-row"><span class="file-name">sprinkler/auto/bandwidth/planning/ping_check.py</span><p>PingCheckRunner / PingPrecheck / ping lane 并发与结果解析。</p></div>
         <div class="file-row"><span class="file-name">sprinkler/auto/bandwidth/urma/</span><p>UrmaTrafficRunner / UrmaCommandBuilder / UrmaShowResolver / UrmaCommandExecutor。</p></div>
-        <div class="file-row"><span class="file-name">doc/zh/general/统一执行与MCP整改方案.md</span><p>完整整改记录（包含阶段汇总和 39→20 的变化说明）。</p></div>
       </div>
-      <p class="small" style="margin-top: 14px;">配套文档：<a href="./统一执行与MCP整改方案.md">统一执行与MCP整改方案</a> · <a href="./MCP服务配置指南.md">MCP服务配置指南</a></p>
+      <p class="small" style="margin-top: 14px;">配套文档：<a href="./MCP服务配置指南.md">MCP服务配置指南</a></p>
     </section>
   </main>
 

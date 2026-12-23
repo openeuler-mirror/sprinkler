@@ -1,11 +1,13 @@
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from sprinkler.arguments import get_args_parser
 from sprinkler.auto.bandwidth.core import command_preview as preview_module
 from sprinkler.auto.bandwidth.core import runner as runner_module
 from sprinkler.auto.bandwidth.planning import eid_pairs as eid_pairs_module
+from sprinkler.auto.bandwidth.urma.executor import UrmaCommandExecutor, UrmaRemoteProcessHandle
 from sprinkler.auto.bandwidth.urma.show_resolver import UrmaShowResolver
 from sprinkler.connect.targets import ConnectionTarget, local_target
 from sprinkler.execution import RunRequest, run_feature
@@ -170,6 +172,38 @@ class UrmaMigrationTest(unittest.TestCase):
             result = run_feature(request)
         self.assertTrue(result.ok)
         self.assertEqual(result.targets, action.commands)
+
+    def test_remote_urma_process_target_reuses_request_credentials(self):
+        target = ConnectionTarget(name="node-a", host="10.0.0.1", port=2222,
+                                  user="tester", password="secret")
+        request = RunRequest(
+            feature="urma_bandwidth", targets=(target,), options={"mode": "d2d"})
+        executor = UrmaCommandExecutor(
+            SimpleNamespace(mode="d2d", duration=30, timeout=60, _request=request))
+        handle = UrmaRemoteProcessHandle(
+            SimpleNamespace(side={"host": "10.0.0.1", "label": "NPU0", "rank": 0},
+                            executor=executor))
+
+        connection = handle.connection_target()
+
+        self.assertEqual((connection.host, connection.port, connection.user, connection.password),
+                         ("10.0.0.1", 2222, "tester", "secret"))
+
+    def test_remote_urma_show_target_reuses_request_credentials(self):
+        target = ConnectionTarget(name="node-a", host="10.0.0.1", port=2222,
+                                  user="tester", password="secret")
+        request = RunRequest(
+            feature="urma_bandwidth", targets=(target,), options={"mode": "d2d"})
+        executor = UrmaCommandExecutor(
+            SimpleNamespace(mode="d2d", duration=30, timeout=60, _request=request))
+        side = {"host": "10.0.0.1", "label": "NPU0", "rank": 0, "execute_eid": "192.0.2.10"}
+        with patch.object(executor.connector, "run_target",
+                          return_value=[{"ok": True}]) as run_target:
+            executor.run(side, "urma_admin show", timeout=None)
+
+        connection = run_target.call_args.args[0]
+        self.assertEqual((connection.host, connection.port, connection.user, connection.password),
+                         ("10.0.0.1", 2222, "tester", "secret"))
 
 
 if __name__ == "__main__":

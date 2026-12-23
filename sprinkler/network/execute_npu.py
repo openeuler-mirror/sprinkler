@@ -519,14 +519,14 @@ def _run_remote_request(request):
 
 def _remote_probe_results(request, target, aliases):
     """Probe npu aliases from the remote CPU OS via its ssh config (BatchMode)."""
-    command = [_remote_ssh_command(alias, "true") for alias in aliases]
     subrequest = replace(request, targets=(target,), timeout=PROBE_TIMEOUT + 2, parallel=1)
-    try:
-        results = execute_commands(subrequest, command) or []
-    except Exception as exc:
-        return [(alias, False, str(exc)) for alias in aliases]
-    probes = []
-    for alias, result in zip(aliases, results):
+
+    def probe(alias):
+        try:
+            results = execute_commands(subrequest, [_remote_ssh_command(alias, "true")]) or []
+        except Exception as exc:
+            return alias, False, str(exc)
+        result = results[0] if results else {}
         ok = bool(result.get("ok"))
         detail = ""
         if not ok:
@@ -534,8 +534,9 @@ def _remote_probe_results(request, target, aliases):
                          result.get("error_type") or "SSH探测失败").strip()
             if "Could not resolve hostname" in detail:
                 detail = "{}（远端 ~/.ssh/config 中没有该别名，需先在目标上执行 -no-pass）".format(detail)
-        probes.append((alias, ok, detail))
-    return probes
+        return alias, ok, detail
+
+    return run_parallel(aliases, probe, workers=16, label="execute-npu-probe")
 
 
 def _execute_npu_remote(request, command_file, commands):
@@ -623,42 +624,47 @@ def _safe_label(label):
 
 
 def _run_remote_commands(request, target, aliases, commands, timeout):
-    """Execute each ssh alias command on one target and map results to NpuExecution."""
-    command_list = []
-    metadata = []
-    for alias in aliases:
+    """Execute one reachable alias per worker; each alias runs its command set in order."""
+    def run_alias(alias):
+        execution = NpuExecution(alias=alias)
+        command_list = []
         for index, (lineno, command) in enumerate(commands, 1):
             wrapped = "bash -lc {}".format(shlex.quote(command))
             command_list.append(_remote_ssh_command(alias, wrapped))
-            metadata.append((alias, index, lineno, command))
-    if not command_list:
-        return []
-    try:
-        results = execute_commands(
-            replace(request, targets=(target,), timeout=timeout, parallel=1),
-            [command_list]) or []
-    except Exception as exc:
-        print(_c("[FAIL] 执行命令集失败: {}".format(exc), Colors.RED))
-        return None
-    if len(results) != len(metadata):
-        print(_c("[FAIL] 执行结果数量异常: 期望 {}，实际 {}".format(
-            len(metadata), len(results)), Colors.RED))
-        return None
-    by_alias = {alias: NpuExecution(alias=alias) for alias in aliases}
-    for (alias, index, lineno, command), result in zip(metadata, results):
-        timed_out = result.get("error_type") == "timeout"
-        rc = 124 if timed_out else int(result.get("rc") or 0)
-        stderr = str(result.get("stderr") or "")
-        if timed_out and not stderr:
-            stderr = "命令超时（{}s）".format(timeout)
-        by_alias[alias].results.append(CommandResult(
-            index=index, lineno=lineno, command=command, rc=rc,
-            stdout=str(result.get("stdout") or ""), stderr=stderr,
-            elapsed=float(result.get("elapsed") or 0.0), timed_out=timed_out,
-        ))
-    for execution in by_alias.values():
+        if not command_list:
+            return execution
+
+        def fail_all(message):
+            for index, (lineno, command) in enumerate(commands, 1):
+                execution.results.append(CommandResult(
+                    index=index, lineno=lineno, command=command, rc=125, stderr=message))
+            return execution
+
+        try:
+            results = execute_commands(
+                replace(request, targets=(target,), timeout=timeout, parallel=1),
+                [command_list]) or []
+        except Exception as exc:
+            return fail_all("执行命令集失败: {}".format(exc))
+        if len(results) != len(commands):
+            return fail_all("执行结果数量异常: 期望 {}，实际 {}".format(
+                len(commands), len(results)))
+        for (lineno, command), result in zip(commands, results):
+            timed_out = result.get("error_type") == "timeout"
+            rc = 124 if timed_out else int(result.get("rc") or 0)
+            stderr = str(result.get("stderr") or "")
+            if timed_out and not stderr:
+                stderr = "命令超时（{}s）".format(timeout)
+            execution.results.append(CommandResult(
+                index=len(execution.results) + 1, lineno=lineno,
+                command=command, rc=rc,
+                stdout=str(result.get("stdout") or ""), stderr=stderr,
+                elapsed=float(result.get("elapsed") or 0.0), timed_out=timed_out,
+            ))
         execution.elapsed = sum(item.elapsed for item in execution.results)
-    return list(by_alias.values())
+        return execution
+
+    return run_parallel(aliases, run_alias, workers=len(aliases), label="execute-npu")
 
 def execute_npu_request(args):
     """Run the local execute-npu entry through the unified request pipeline."""

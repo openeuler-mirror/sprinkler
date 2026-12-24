@@ -177,7 +177,7 @@ sprinkler -collect-logs -log-type cpu_os,npu_os,plog
 ## MCP 服务
 
 sprinkler 提供 MCP stdio 服务，可将已迁移到统一执行链路的功能暴露为 MCP 工具。
-接入 DSH 的配置步骤、参数结构和排障见 [MCP 服务配置指南](doc/zh/general/MCP服务配置指南.md)。
+接入 DSH 的配置步骤见 [MCP 服务配置指南](doc/zh/general/MCP服务配置指南.md)。
 
 ## 项目结构
 

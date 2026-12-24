@@ -160,6 +160,15 @@ def _run_request(request, run_log=None):
         groups = item["groups"]
         all_results.extend(kill_results)
 
+        if len(kill_results) != len(unique):
+            message = f"终止NPU进程结果数量异常: 期望 {len(unique)}，实际 {len(kill_results)}"
+            rows.append({"node": node, "ok": False, "error": message,
+                         "processes": unique, "groups": groups,
+                         "killed": [], "failed": []})
+            errors.append(f"[{node}] {message}")
+            all_ok = False
+            continue
+
         killed = []
         failed = []
         for process, kill_result in zip(unique, kill_results):
@@ -171,8 +180,14 @@ def _run_request(request, run_log=None):
                     "message": str(kill_result.get("stderr") or kill_result.get("stdout") or
                                    kill_result.get("error_type") or "kill 失败").strip(),
                 })
-        rows.append({"node": node, "ok": True, "error": "", "processes": unique,
-                     "groups": groups, "killed": killed, "failed": failed})
+        for process in failed:
+            errors.append(f"[{node}] PID {process['pid']} 终止失败: {process['message']}")
+        if failed:
+            all_ok = False
+        rows.append({"node": node, "ok": not failed,
+                     "error": f"{len(failed)} 个进程终止失败" if failed else "",
+                     "processes": unique, "groups": groups,
+                     "killed": killed, "failed": failed})
 
     return RunResult(
         feature=request.feature,

@@ -664,8 +664,7 @@ def _run_eid_pairs_remote_control(request, run_log, options):
     ranks = unique_ints(all_ranks)
     if run_log is not None:
         _emit_eid_pairs_results(run_log, ranks, all_pairs)
-    if not errors:
-        errors = [preview_line(pair) for pair in all_pairs if not pair.get("ok", True)]
+    errors.extend(preview_line(pair) for pair in all_pairs if not pair.get("ok", True))
     ok = bool(target_results) and all(item["ok"] for item in target_results)
     return RunResult(
         feature=request.feature, ok=ok,
@@ -721,6 +720,8 @@ def _eid_pairs_execute(args, feature):
         return run_log.fail_error("eid_pairs", exc)
     if not result.ok and result.errors and not result.data:
         return run_log.fail_error("eid_pairs", RuntimeError("; ".join(result.errors)))
+    for error in result.errors:
+        run_log.fail(str(error))
     run_log.finish_log_dir()
     return 0 if result.ok else 1
 

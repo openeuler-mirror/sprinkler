@@ -592,7 +592,7 @@ def _read_config(config_file: Path) -> dict:
 
 
 def no_pass_check(args):
-    """免密配置入口函数"""
+    """免密配置入口函数，返回 ``(ok, errors)``。"""
     hwpw = (getattr(args, "hwpw", "") or "") if args is not None else ""
     rtpw = (getattr(args, "rtpw", "") or "") if args is not None else ""
 
@@ -602,7 +602,7 @@ def no_pass_check(args):
     if not user or not password:
         ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         print(f"{ts} - 错误: 用户名和密码不能为空")
-        return
+        return False, ["用户名和密码不能为空"]
 
     # 非root登录时需要root密码, 用于su切到root把公钥写入 /root/.ssh/authorized_keys
     if user == SSH_TARGET_USER:
@@ -613,7 +613,7 @@ def no_pass_check(args):
         print(f"{ts} - 密码配置: {config_file}")
         print(f"{ts} - HwPassword: {password}")
         print(f"{ts} - RootPassword: {root_password}")
-        return
+        return True, []
 
     known_hosts = Path.home() / ".ssh" / "known_hosts"
     if known_hosts.exists():
@@ -630,6 +630,22 @@ def no_pass_check(args):
     configurator.jobs = getattr(args, "jobs", 8) or 8
     configurator._report(f"密码配置: {config_file}", color=Colors.GREEN)
     configurator.run()
+    result = configurator.result
+    errors = []
+    if not configurator.key_ok:
+        errors.append("SSH密钥准备失败")
+    elif result.total_count == 0:
+        errors.append("未找到可配置的 host/device pair")
+    else:
+        if result.ssh_fail_count:
+            errors.append(f"SSH配置失败 {result.ssh_fail_count} 对")
+        if result.ping_fail_count:
+            errors.append(f"Ping失败 {result.ping_fail_count} 对")
+        if (result.ssh_success_count != result.total_count
+                and not result.ssh_fail_count and not result.ping_fail_count):
+            errors.append(
+                f"仅 {result.ssh_success_count}/{result.total_count} 对 SSH 免密配置成功")
+    return not errors, errors
 
 
 # 便于直接 from sprinkler.auto.base.no_pass import no_pass 使用装饰器
@@ -661,11 +677,11 @@ def _no_pass_request(request, run_log=None):
     output = io.StringIO()
     try:
         with redirect_stdout(output):
-            no_pass_check(args)
+            ok, errors = no_pass_check(args)
     except Exception as exc:
         return RunResult(feature=request.feature, ok=False, errors=[str(exc)],
                          data={"output": output.getvalue()})
-    return RunResult(feature=request.feature, ok=True,
+    return RunResult(feature=request.feature, ok=ok, errors=list(errors),
                      data={"output": output.getvalue()})
 
 
@@ -859,6 +875,16 @@ def _remote_setup_npu_key(cpu_client, host_alias, target_ip, source_ip, username
         "chmod 600 /root/.ssh/authorized_keys",
         "sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config",
         "sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config",
+        "sshd -t",
+        "reloaded=0",
+        "for unit in sshd ssh; do "
+        "systemctl reload \"$unit\" >/dev/null 2>&1 && reloaded=1 && break; done",
+        "if [ \"$reloaded\" = 0 ]; then "
+        "pid=$(cat /run/sshd.pid 2>/dev/null); "
+        "if [ -n \"$pid\" ] && kill -HUP \"$pid\"; then reloaded=1; fi; fi",
+        "[ \"$reloaded\" = 1 ]",
+        "sshd -T 2>/dev/null | grep -qi '^permitrootlogin yes'",
+        "sshd -T 2>/dev/null | grep -qi '^passwordauthentication yes'",
     ]) + "\n"
     inner_b64 = base64.b64encode(root_script.encode("utf-8")).decode("ascii")
     outer = "\n".join([
@@ -892,9 +918,6 @@ def _remote_setup_npu_key(cpu_client, host_alias, target_ip, source_ip, username
     command = env_prefix + shlex.join(ssh_argv)
     rc, out, err = _paramiko_exec_input(cpu_client, command, outer, timeout=30)
     if rc == 0:
-        # Reload sshd in a separate ssh session: HUP closes that session, as local mode notes.
-        reload_argv = ssh_argv[:-2] + ["pkill -HUP sshd 2>/dev/null; true"]
-        _paramiko_exec(cpu_client, env_prefix + shlex.join(reload_argv), 15)
         print("已写入root公钥并放开root登录")
         return True
     detail = (err or out or "").strip().splitlines()

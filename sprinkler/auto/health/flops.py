@@ -365,11 +365,11 @@ def _request_options_from_args(args):
 
 def _request_from_args(args):
     return request_from_args(
-        args, "flops", options=_request_options_from_args(args),
-        timeout=DMI_TIMEOUT + 60)
+        args, "flops", options=_request_options_from_args(args))
 
 
-@register_feature("flops", target_type="cpu_os", option_names=FLOPS_OPTION_NAMES)
+@register_feature("flops", target_type="cpu_os", option_names=FLOPS_OPTION_NAMES,
+                  default_timeout=DMI_TIMEOUT + 60)
 def _run_flops_request(request, run_log=None):
     options = request.options
     try:

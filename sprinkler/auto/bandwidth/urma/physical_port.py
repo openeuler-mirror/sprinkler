@@ -149,14 +149,20 @@ def _eid_port_number(eid32):
 
 # ── CLI flag detection ───────────────────────────────────────────────────────
 
-def _has_explicit_macros():
+def _has_explicit_option(args, attr, flag):
+    explicit = getattr(args, attr, None)
+    if explicit is not None:
+        return bool(explicit)
     from sprinkler.utils.utils import argv_has_flag
-    return argv_has_flag("-macros")
+    return argv_has_flag(flag)
 
 
-def _has_explicit_udie():
-    from sprinkler.utils.utils import argv_has_flag
-    return argv_has_flag("-udie")
+def _has_explicit_macros(args=None):
+    return _has_explicit_option(args, "_macros_explicit", "-macros")
+
+
+def _has_explicit_udie(args=None):
+    return _has_explicit_option(args, "_udie_explicit", "-udie")
 
 
 # ── rootinfo-based port discovery ────────────────────────────────────────────
@@ -245,8 +251,8 @@ def discover_port_specs(args, run_log, topology=None):
     except (OSError, ValueError):
         pass  # rootinfo unavailable — rely on user input
 
-    has_udie = _has_explicit_udie()
-    has_macros = _has_explicit_macros()
+    has_udie = _has_explicit_udie(args)
+    has_macros = _has_explicit_macros(args)
     user_udie = int(getattr(args, "udie", 0) or 0)
     user_macros_text = str(getattr(args, "macros", "") or "").strip()
 

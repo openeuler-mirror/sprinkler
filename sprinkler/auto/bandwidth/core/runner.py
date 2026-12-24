@@ -42,6 +42,8 @@ def _urma_settings(request):
     values["connect_timeout"] = request.connect_timeout
     values["parallel"] = request.parallel
     values["_rank_explicit"] = "rank" in request.options
+    values["_macros_explicit"] = "macros" in request.options
+    values["_udie_explicit"] = "udie" in request.options
     values["_request"] = request
     return SimpleNamespace(**values)
 
@@ -449,7 +451,9 @@ def _request_from_args(args, feature):
         if not hasattr(args, name):
             continue
         value = getattr(args, name)
-        if name == "rank" and value == "0-7" and not option_passed("-rank"):
+        if (name in ("rank", "macros", "udie")
+                and value == URMA_REQUEST_DEFAULTS[name]
+                and not option_passed(f"-{name}")):
             continue
         options[name] = value
     return request_from_args(args, feature, options=options)
@@ -530,8 +534,11 @@ def urma_bandwidth_execute(args):
         return run_log.fail_error(CHECK_ID, exc)
     if not result.targets and result.errors:
         return run_log.fail_error(CHECK_ID, RuntimeError("; ".join(result.errors)))
+    for error in result.errors:
+        run_log.fail(str(error))
 
     bw_unit = bw_display_unit_for_args(_urma_settings(request))
-    return run_log.finish_results(
+    rc = run_log.finish_results(
         CHECK_ID, result.targets, UrmaBandwidthResultView(run_log.formatter, bw_unit=bw_unit),
         BandwidthReport(result.targets, unit=bw_unit))
+    return 0 if result.ok and rc == 0 else 1

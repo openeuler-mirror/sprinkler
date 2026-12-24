@@ -446,7 +446,9 @@ def _run_remote_request(request, run_log=None):
     try:
         runner = PnCheckRunner(args, run_log=run_log)
     except Exception as exc:
-        return run_log.fail_error(CHECK_ID, exc)
+        rc = run_log.fail_error(CHECK_ID, exc)
+        return RunResult(feature=request.feature, ok=False, data={"rc": rc},
+                         errors=[str(exc)])
 
     lanes = PORT_MODES[runner.mode]["lanes"]
     run_log.info(f"pn_plan udie={runner.udie} mode={runner.mode} lanes_per_port={lanes} "
@@ -496,7 +498,9 @@ def _run_remote_request(request, run_log=None):
             return RunResult(feature=request.feature, ok=False, data={"rc": 1},
                              errors=["pn_check: no remote NPU with an EID found"])
     except Exception as exc:
-        return run_log.fail_error(CHECK_ID, exc)
+        rc = run_log.fail_error(CHECK_ID, exc)
+        return RunResult(feature=request.feature, ok=False, data={"rc": rc},
+                         errors=[str(exc)])
 
     rows = []
     for target, items in target_items:

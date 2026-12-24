@@ -158,7 +158,8 @@ mcp__sprinkler__urma_cmd
   `roce_bmc` 等目标类型，缺省用工具默认类型（`ssh_check` 支持按目标指定 kind）。
 - 同一次调用中的 targets 要么全是本地，要么全是远端，不能混用。
 - `options` 是功能自己的参数，见第 7 节；不认识的顶层字段和 options 字段会返回错误。
-- `parallel` 默认 8；`timeout` 默认 60 秒；`connect_timeout` 默认 4 秒。
+- `parallel` 默认 8；`timeout` 默认 60 秒（部分功能有自己的默认值，以 `tools/list`
+  返回的 schema 的 `default` 为准）；`connect_timeout` 默认 4 秒。
 
 直接给 MCP server 发调用示例（DSH 中的 `params.name` 要加 `mcp__sprinkler__` 前缀）：
 
@@ -196,10 +197,9 @@ mcp__sprinkler__urma_cmd
 
 ## 6. 超时与安全
 
-- **flops 的超时**：CLI 的 `flops` 默认请求超时是 660 秒，但当前 MCP adapter 不传
-  `timeout` 时默认 60 秒。通过 MCP 调用 `flops` 时要传
-  `"timeout": 660`，并确保 profile 的 `toolCallTimeoutMs` 大于它（示例配置给了
-  900000 毫秒）。这是当前实现的已知限制。
+- **flops 的超时**：CLI 与 MCP 的 `flops` 默认请求超时均为 660 秒；显式传
+  `-timeout` / `timeout` 时以传入值为准。请确保 profile 的 `toolCallTimeoutMs`
+  大于实际请求超时（示例配置给了 900000 毫秒）。
 - `stop_firewall` 传入 `options.stop=true` 会实际执行停止/禁用防火墙命令；
   `npu_resource_kill` 会实际发送 `kill -9`。调用前确认目标。
 - MCP 工具调用参数会进入会话历史。不要在不信任的会话中填写明文 SSH 密码；优先使用

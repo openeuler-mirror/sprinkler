@@ -44,6 +44,19 @@ class NpuResourceKillTest(unittest.TestCase):
         self.assertEqual(result.data["killed_count"], 0)
         self.assertEqual(run.call_count, 1)
 
+    def test_kill_failure_marks_result_failed(self):
+        request = RunRequest(
+            feature="npu_resource_kill", targets=(local_target("cpu_os"),))
+        with patch("sprinkler.auto.health.npu_resource_kill.execute_commands",
+                   side_effect=[[_query_result()],
+                                [_kill_result(), _kill_result(False)]]):
+            result = run_feature(request)
+        row = result.data["rows"][0]
+        self.assertFalse(result.ok)
+        self.assertFalse(row["ok"])
+        self.assertEqual(len(row["failed"]), 1)
+        self.assertTrue(any("终止失败" in error for error in result.errors))
+
 
 if __name__ == "__main__":
     unittest.main()

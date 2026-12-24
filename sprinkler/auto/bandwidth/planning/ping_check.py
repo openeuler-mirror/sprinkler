@@ -344,6 +344,8 @@ def ping_check_execute(args):
     results = outcome.targets
     if not results and outcome.errors:
         return run_log.fail_error(CHECK_ID, RuntimeError("; ".join(outcome.errors)))
+    for error in outcome.errors:
+        run_log.fail(str(error))
     result_view = PingCheckResultView(run_log.formatter)
     for result in results:
         run_log._log_result(result, result_view)
@@ -352,4 +354,4 @@ def ping_check_execute(args):
     total = len(results)
     run_log.auto_details(CHECK_ID, passed, total)
     run_log.finish_log_dir()
-    return 0 if total > 0 and passed == total else 1
+    return 0 if outcome.ok and total > 0 and passed == total else 1

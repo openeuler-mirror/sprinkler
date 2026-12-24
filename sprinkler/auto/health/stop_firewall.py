@@ -39,6 +39,7 @@ def _service_status(name, result):
                     "enabled": status == "active",
                     "enabled_legacy": status,
                     "detail": line.strip(),
+                    "unknown": False,
                 }
     rc = result.get("rc", -1)
     try:
@@ -51,9 +52,10 @@ def _service_status(name, result):
             return None
     return {
         "name": name,
-        "enabled": rc == 0,
-        "enabled_legacy": "active" if rc == 0 else "inactive",
+        "enabled": False,
+        "enabled_legacy": "unknown",
         "detail": f"exit code: {rc}",
+        "unknown": True,
     }
 
 
@@ -61,10 +63,18 @@ def _status_lines(services, all_inactive):
     lines = []
     for service in services:
         name_cn = "firewalld" if service["name"] == "firewalld" else "iptables"
-        status_cn = "运行中" if service["enabled"] else "已关闭"
+        if service.get("unknown"):
+            status_cn = "状态未知"
+        else:
+            status_cn = "运行中" if service["enabled"] else "已关闭"
         lines.append(f" {name_cn} {status_cn}")
     lines.append("=" * 40)
-    lines.append("防火墙已全部关闭" if all_inactive else "防火墙未关闭！")
+    if all_inactive:
+        lines.append("防火墙已全部关闭")
+    elif any(service.get("unknown") for service in services):
+        lines.append("防火墙状态未知，无法确认")
+    else:
+        lines.append("防火墙未关闭！")
     return lines
 
 
@@ -87,6 +97,7 @@ def _run_request(request, run_log=None):
             errors=[f"执行结果数量异常: 期望 {expected}，实际 {len(check_results)}"])
 
     statuses = []
+    errors = []
     for index, target in enumerate(request.targets):
         batch = check_results[index * len(check_commands):(index + 1) * len(check_commands)]
         services = []
@@ -94,8 +105,11 @@ def _run_request(request, run_log=None):
             status = _service_status(name, result)
             if status is not None:
                 services.append(status)
+        unknown = [service["name"] for service in services if service.get("unknown")]
+        for name in unknown:
+            errors.append(f"[{_node_label(target)}] 防火墙状态查询失败: {name}")
         any_active = any(service["enabled"] for service in services)
-        all_inactive = all(not service["enabled"] for service in services)
+        all_inactive = not unknown and all(not service["enabled"] for service in services)
         statuses.append((services, any_active, all_inactive))
 
     pending = [index for index, (_, any_active, _) in enumerate(statuses)
@@ -144,11 +158,11 @@ def _run_request(request, run_log=None):
 
     all_results = list(check_results)
     rows = []
-    errors = []
     all_ok = True
     for index, target in enumerate(request.targets):
         node = _node_label(target)
         services, any_active, all_inactive = statuses[index]
+        status_unknown = any(service.get("unknown") for service in services)
         row = {
             "node": node,
             "services": services,
@@ -200,12 +214,21 @@ def _run_request(request, run_log=None):
             else:
                 errors.append(f"[{node}] 复查防火墙状态结果不完整")
             row["after"] = after_services
-            row["stopped"] = bool(after_services) and all(
-                not service["enabled"] for service in after_services)
+            after_unknown = [
+                service["name"] for service in after_services if service.get("unknown")]
+            for name in after_unknown:
+                errors.append(f"[{node}] 复查防火墙状态查询失败: {name}")
+            row["stopped"] = (bool(after_services) and not after_unknown
+                              and all(not service["enabled"]
+                                      for service in after_services))
             if not row["stopped"]:
                 errors.append(f"[{node}] 关闭后防火墙仍未全部关闭")
 
-        row["ok"] = row["stopped"] if do_stop else all_inactive
+        if do_stop and any_active:
+            row["ok"] = row["stopped"] and all(
+                item["ok"] for item in row["stop_results"]) and not status_unknown
+        else:
+            row["ok"] = row["stopped"] if do_stop else all_inactive
         all_ok = all_ok and row["ok"]
         rows.append(row)
 
@@ -253,8 +276,11 @@ def stop_firewall_check(args) -> int:
         for line in _status_lines(row["services"], row["all_inactive"]):
             log.info(line)
     if not any(row["any_active"] for row in rows):
+        if not result.ok:
+            for error in result.errors:
+                log.fail(error)
         log.finish_log_dir()
-        return 0
+        return 0 if result.ok else 1
 
     if not _prompt_for_stop():
         log.info("用户选择不关闭防火墙")

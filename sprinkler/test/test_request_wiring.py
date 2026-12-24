@@ -2,6 +2,7 @@
 
 import io
 import os
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -214,6 +215,41 @@ class NoPassAskpassCleanupTest(unittest.TestCase):
                 no_pass_module._configure_no_pass_node(request, target, node, "pw", "rootpw")
         node.remove.assert_any_call(
             f"/tmp/sprinkler_nopass_askpass_{os.getpid()}.sh")
+
+    def test_local_console_matches_master_format_and_order(self):
+        node = MagicMock(home="/home/root")
+        node.run.return_value = (0, "", "")
+        node.read_text.return_value = "ssh-ed25519 AAAA"
+        request = RunRequest(
+            feature="no_pass", targets=(local_target("cpu_os"),),
+            options={"jobs": 2})
+        with tempfile.TemporaryDirectory() as tmp:
+            output = io.StringIO()
+            with patch.object(no_pass_module, "default_log_root",
+                              return_value=Path(tmp)), \
+                    patch.object(no_pass_module, "_node_pairs",
+                                 return_value={0: ["s0", "d0"], 1: ["s1", "d1"]}), \
+                    redirect_stdout(output):
+                reporter = no_pass_module._NoPassReporter()
+                ok, errors = no_pass_module._configure_no_pass_node(
+                    request, request.targets[0], node, "pw", "rootpw",
+                    reporter=reporter)
+            self.assertTrue(ok, errors)
+            lines = [re.sub(r"\x1b\[[0-9;]*m", "", line)
+                     for line in output.getvalue().splitlines()]
+            self.assertEqual(len(lines), 6)
+            self.assertTrue(all(
+                re.match(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d - ", line)
+                for line in lines))
+            self.assertIn("开始配置: 2 对", lines[0])
+            self.assertIn("并发数: 2", lines[1])
+            self.assertIn("[1/2] npu0 s0 -> d0  已配置", lines[2])
+            self.assertIn("[2/2] npu1 s1 -> d1  已配置", lines[3])
+            self.assertIn("汇总: 总2 SSH成功2 SSH失败0 Ping失败0", lines[4])
+            self.assertIn("完整日志:", lines[5])
+            self.assertTrue(reporter.results_file.exists())
+            self.assertIn("开始配置: 2 对",
+                          reporter.results_file.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

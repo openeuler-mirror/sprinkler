@@ -16,8 +16,9 @@ from sprinkler.cli_adapter import request_from_args
 from sprinkler.concurrency import run_parallel
 from sprinkler.connect.targets import local_target
 from sprinkler.execution import RunRequest, RunResult, register_feature, run_feature
+from sprinkler.logging import Colors
 from sprinkler.utils.ssh_probe import SSH_PROBE_OPTIONS, probe_many
-from sprinkler.utils.utils import positive_int_or_default
+from sprinkler.utils.utils import default_log_root, positive_int_or_default
 
 # 免密最终总是配置给 root：非 root 登录只用于 su 到 root 写公钥。
 SSH_TARGET_USER = "root"
@@ -70,6 +71,40 @@ def _normalize_ipv6(s: str) -> str:
     if ":" not in s and len(s) in (16, 32) and all(c in "0123456789abcdefABCDEF" for c in s):
         return ':'.join(s[i:i+4] for i in range(0, len(s), 4))
     return s
+
+
+class _NoPassReporter:
+    """Mirror the original no-pass console lines and its per-run log file."""
+
+    def __init__(self):
+        results_dir = default_log_root() / "no_pass"
+        results_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.results_file = results_dir / f"nopass_{stamp}.log"
+        self._lock = threading.RLock()
+
+    @staticmethod
+    def _timestamp():
+        return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    def record(self, message):
+        line = f"{self._timestamp()} - {message}"
+        with self._lock:
+            with open(self.results_file, "a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+        return line
+
+    def emit(self, line, color=""):
+        with self._lock:
+            if color:
+                print(f"{color}{line}{Colors.RESET}")
+            else:
+                print(line)
+
+    def report(self, message, color=""):
+        line = self.record(message)
+        self.emit(line, color)
+        return line
 
 
 _ENC_PREFIX = "ENC:"
@@ -177,6 +212,19 @@ def _node_pairs(target, request):
     return pairs
 
 
+def _clear_hashed_known_hosts():
+    known_hosts = Path.home() / ".ssh" / "known_hosts"
+    if not known_hosts.exists():
+        return
+    try:
+        lines = [line for line in known_hosts.read_text(
+            encoding="utf-8", errors="replace").splitlines(keepends=True)
+            if not line.startswith("|1|")]
+        known_hosts.write_text("".join(lines), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def _ssh_config_text(text, host_alias, target_ip, source_ip, key_file):
     """Replace one npu alias in an SSH config and return the new text."""
     new_lines = []
@@ -211,7 +259,7 @@ Host {host_match}
 
 
 def _setup_node_key(node, host_alias, target_ip, source_ip, username,
-                    root_password, pub_key_content, askpass_path):
+                    root_password, pub_key_content, askpass_path, reporter=None):
     """Install one root public key through the CPU OS's own ssh client."""
     import base64
 
@@ -270,38 +318,49 @@ def _setup_node_key(node, host_alias, target_ip, source_ip, username,
     command = env_prefix + shlex.join(ssh_argv)
     rc, out, err = node.run_input(command, outer, timeout=30)
     if rc == 0:
-        print("已写入root公钥并放开root登录")
+        message = "已写入root公钥并放开root登录"
+        if reporter is not None:
+            reporter.record(message)
+        else:
+            print(message)
         return True
     detail = (err or out or "").strip().splitlines()
-    print("SSH连接失败: {}".format(detail[-1] if detail else f"rc={rc}"))
+    message = "SSH连接失败: {}".format(detail[-1] if detail else f"rc={rc}")
+    if reporter is not None:
+        reporter.record(message)
+    else:
+        print(message)
     return False
 
 
-def _configure_no_pass_node(request, target, node, password, root_password):
+
+def _configure_no_pass_node(request, target, node, password, root_password, reporter=None):
+    reporter = reporter or _NoPassReporter()
+    ssh_dir = posixpath.join(node.home, ".ssh")
+    config_path = posixpath.join(ssh_dir, "config")
+    key_file = posixpath.join(ssh_dir, "id_ed25519_ipv6")
+
+    # Keep master's order: the old key/config are removed before reading pairs.
+    for path in (config_path, key_file, key_file + ".pub"):
+        node.remove(path)
     pairs = _node_pairs(target, request)
     total = len(pairs)
     jobs = int(request.options.get("jobs") or 8)
     workers = max(1, min(jobs, total or 1))
-    print(f"[{target.label()}] 开始配置: {total} 对")
-    print(f"并发数: {workers}")
-    if not total:
-        message = f"{target.host}: no host/device pair"
-        print("失败: 没有可配置的 host/device pair")
-        return False, [message]
 
-    ssh_dir = posixpath.join(node.home, ".ssh")
-    config_path = posixpath.join(ssh_dir, "config")
-    key_file = posixpath.join(ssh_dir, "id_ed25519_ipv6")
-    for path in (config_path, key_file, key_file + ".pub"):
-        node.remove(path)
+    reporter.record(f"开始时间: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    reporter.record("开始批量配置...")
     node.mkdir(ssh_dir)
+    reporter.record(f"生成ed25519密钥: {key_file}")
     rc, _out, err = node.run(shlex.join(["ssh-keygen", "-t", "ed25519", "-N", "", "-f", key_file]), 15)
     if rc != 0:
-        print(f"SSH密钥准备失败: {err or rc}")
+        reporter.report("失败: SSH密钥准备失败", color=Colors.RED)
         return False, [f"{target.host}: ssh-keygen failed: {err or rc}"]
+    reporter.record("密钥生成成功")
+    reporter.report(f"开始配置: {total} 对")
     pub_key = node.read_text(key_file + ".pub")
     if not pub_key:
-        print("SSH密钥准备失败: 公钥读取失败")
+        reporter.report("失败: SSH密钥准备失败", color=Colors.RED)
         return False, [f"{target.host}: public key missing"]
     pub_key = pub_key.strip()
 
@@ -324,12 +383,13 @@ def _configure_no_pass_node(request, target, node, password, root_password):
                         "valid": valid})
     if ssh_config_text:
         node.write_text(config_path, ssh_config_text, 0o600)
+    reporter.report(f"并发数: {workers}")
+    for entry in entries:
+        if entry["valid"]:
+            reporter.record(f"写入ssh config: Host {entry['host_alias']}")
 
-    print_lock = threading.Lock()
-
-    def report(payload):
-        with print_lock:
-            print(payload["line"], flush=True)
+    def record_payload(payload):
+        payload["line"] = reporter.record(payload["line"])
         return payload
 
     def process_pair(entry):
@@ -338,15 +398,19 @@ def _configure_no_pass_node(request, target, node, password, root_password):
         prefix = (f"[{idx}/{total}] {host_alias} "
                   f"{entry['source_ip'] or '-'} -> {entry['target_ip'] or '-'}")
         if not entry["valid"]:
-            return report({"kind": "ssh_fail", "host": host_alias,
-                           "line": f"{prefix}  跳过(无效IP)"})
+            return record_payload({"kind": "skipped", "color": Colors.YELLOW,
+                                   "line": f"{prefix}  跳过(无效IP)"})
         try:
+            reporter.record(f"处理第 {idx} 对 (Pair{host_alias[3:]})")
+            reporter.record(f"源IP: {entry['source_ip']}, 目的IP: {entry['target_ip']}")
             check = shlex.join(["ssh", *SSH_PROBE_OPTIONS, "-o", "ConnectTimeout=5",
                                 host_alias, "true"])
             rc, _out, _err = node.run(check, 8)
             if rc == 0:
-                return report({"kind": "ssh_success",
-                               "line": f"{prefix}  已配置"})
+                reporter.record("SSH已配置，跳过")
+                return record_payload({"kind": "ssh_success", "color": Colors.GREEN,
+                                       "line": f"{prefix}  已配置"})
+            reporter.record("快速ping检查...")
             target_ip = entry["target_ip"]
             source_ip = entry["source_ip"]
             if _is_ipv6(target_ip):
@@ -356,17 +420,25 @@ def _configure_no_pass_node(request, target, node, password, root_password):
                 ping_args = ["ping", "-c", "3", "-W", "2", "-w", "3", target_ip]
             rc, _out, _err = node.run(shlex.join(ping_args), 5)
             if rc != 0:
-                return report({"kind": "ping_fail", "host": host_alias,
-                               "pair": f"{source_ip}->{target_ip}",
-                               "line": f"{prefix}  失败(Ping不通)"})
+                reporter.record("网络不通")
+                return record_payload({"kind": "ping_fail", "host": host_alias,
+                                       "pair": f"{source_ip}->{target_ip}",
+                                       "color": Colors.RED,
+                                       "line": f"{prefix}  失败(Ping不通)"})
+            reporter.record("网络连通")
+            reporter.record(f"配置SSH免密: {SSH_TARGET_USER}@{host_alias}")
             if _setup_node_key(node, host_alias, target_ip, source_ip,
-                               SSH_LOGIN_USER, root_password, pub_key, askpass_path):
-                return report({"kind": "ssh_success", "line": f"{prefix}  成功"})
-            return report({"kind": "ssh_fail", "host": host_alias,
-                           "line": f"{prefix}  失败(SSH配置)"})
+                               SSH_LOGIN_USER, root_password, pub_key, askpass_path,
+                               reporter=reporter):
+                return record_payload({"kind": "ssh_success", "color": Colors.GREEN,
+                                       "line": f"{prefix}  成功"})
+            return record_payload({"kind": "ssh_fail", "host": host_alias,
+                                   "color": Colors.RED,
+                                   "line": f"{prefix}  失败(SSH配置)"})
         except Exception as exc:
-            return report({"kind": "ssh_fail", "host": host_alias,
-                           "line": f"{prefix}  失败(处理异常: {exc})"})
+            return record_payload({"kind": "error",
+                                   "color": Colors.RED,
+                                   "line": f"处理异常: {exc}"})
 
     askpass_path = f"/tmp/sprinkler_nopass_askpass_{os.getpid()}.sh"
     askpass_script = "#!/bin/sh\nprintf '%s\\n' {}\n".format(shlex.quote(password))
@@ -377,19 +449,26 @@ def _configure_no_pass_node(request, target, node, password, root_password):
     finally:
         node.remove(askpass_path)
 
+    for item in results:
+        reporter.emit(item["line"], item.get("color", ""))
     ssh_success = sum(1 for item in results if item["kind"] == "ssh_success")
     ssh_fail = sum(1 for item in results if item["kind"] == "ssh_fail")
     ping_fail = sum(1 for item in results if item["kind"] == "ping_fail")
     fail_hosts = [item["host"] for item in results if item["kind"] == "ssh_fail"]
     ping_fail_pairs = [item["pair"] for item in results if item["kind"] == "ping_fail"]
-    print(f"汇总: 总{total} SSH成功{ssh_success} SSH失败{ssh_fail} Ping失败{ping_fail}")
+    reporter.report(f"汇总: 总{total} SSH成功{ssh_success} SSH失败{ssh_fail} Ping失败{ping_fail}")
     if fail_hosts:
-        print("SSH失败: " + ", ".join(fail_hosts))
+        reporter.report("SSH失败: " + ", ".join(f"{SSH_TARGET_USER}@{host}" for host in fail_hosts),
+                        color=Colors.RED)
     if ping_fail_pairs:
-        print("Ping失败: " + ", ".join(ping_fail_pairs))
+        reporter.report("Ping失败: " + ", ".join(ping_fail_pairs), color=Colors.RED)
+    reporter.report(f"完整日志: {reporter.results_file}")
     errors = [f"{target.host}: {item} failed" for item in fail_hosts + ping_fail_pairs]
-    return ssh_success == total, errors
-
+    errors.extend(item["line"].split(" - ", 1)[-1] for item in results
+                  if item["kind"] == "error")
+    if not total:
+        errors.append(f"{target.host}: no host/device pair")
+    return bool(total) and ssh_success == total, errors
 
 def no_pass_check(args):
     """Compatibility entry point; returns ``(ok, errors)`` and prints the output."""
@@ -415,8 +494,6 @@ def no_pass_check(args):
     output = (result.data or {}).get("output") or ""
     if output:
         print(output, end="")
-    for error in result.errors:
-        print(f"error: {error}")
     return result.ok, list(result.errors)
 
 
@@ -453,19 +530,23 @@ def _no_pass_request(request, run_log=None):
             print(f"{ts} - HwPassword: {password}")
             print(f"{ts} - RootPassword: {root_password}")
         elif not password:
-            print("错误: 用户名和密码不能为空")
+            ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            print(f"{ts} - 错误: 用户名和密码不能为空")
             overall_ok = False
             errors.append("no_pass: 用户名和密码不能为空")
         else:
-            print(f"密码配置: {config_file}")
+            _clear_hashed_known_hosts()
+            reporter = _NoPassReporter()
+            reporter.report(f"密码配置: {config_file}", color=Colors.GREEN)
             for target in request.targets:
                 try:
                     with open_node_session(target, request) as node:
                         ok, target_errors = _configure_no_pass_node(
-                            request, target, node, password, root_password)
+                            request, target, node, password, root_password,
+                            reporter=reporter)
                 except Exception as exc:
                     ok, target_errors = False, [f"{target.host}: {exc}"]
-                    print(f"[FAIL] {target.host}: {exc}")
+                    reporter.report(f"处理异常: {exc}", color=Colors.RED)
                 overall_ok = overall_ok and ok
                 errors.extend(target_errors)
     return RunResult(feature=request.feature, ok=overall_ok,
@@ -482,6 +563,4 @@ def no_pass_request_execute(args):
     output = (result.data or {}).get("output") or ""
     if output:
         print(output, end="")
-    for error in result.errors:
-        print(f"error: {error}")
     return 0 if result.ok else 1

@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from sprinkler.connect.local_os import LocalOSConnector
+from sprinkler.connect.ssh.bmc import SSHBMCConnector
+from sprinkler.connect.ssh.os import SSHOSConnector
 from sprinkler.connect.targets import ConnectionTarget, TargetContext, local_target
 from sprinkler.execution import RunRequest, create_request_runner, execute_commands, run_feature
 
@@ -91,6 +93,22 @@ class UnifiedExecutionTest(unittest.TestCase):
             feature="x", targets=(local_target("cpu_os"),
                                   ConnectionTarget(name="remote", host="192.0.2.1")))
         with self.assertRaisesRegex(ValueError, "mixed"):
+            create_request_runner(request)
+
+    def test_runner_selects_connector_from_each_target_kind(self):
+        request = RunRequest(feature="ssh_check", targets=(
+            ConnectionTarget(name="node-a", host="192.0.2.1", meta={"kind": "cpu_os"}),
+            ConnectionTarget(name="bmc-a", host="192.0.2.2", meta={"kind": "cpu_bmc"}),
+        ))
+        runner = create_request_runner(request)
+        self.assertIsInstance(runner.connector_factory(request.targets[0]), SSHOSConnector)
+        self.assertIsInstance(runner.connector_factory(request.targets[1]), SSHBMCConnector)
+
+    def test_runner_rejects_unknown_target_kind(self):
+        request = RunRequest(feature="ssh_check", targets=(
+            ConnectionTarget(name="typo", host="192.0.2.1", meta={"kind": "cpu-bmc"}),
+        ))
+        with self.assertRaisesRegex(ValueError, "unknown target kind: cpu-bmc"):
             create_request_runner(request)
 
     def test_migrated_features_have_lazy_import_entries(self):

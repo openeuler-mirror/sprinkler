@@ -1,6 +1,5 @@
 """EID pair planning for URMA bandwidth."""
 
-import copy
 import json
 from contextlib import closing
 from dataclasses import dataclass
@@ -215,6 +214,16 @@ class PairPlanSnapshot:
 
 
 def collect_target_snapshot(target, connection_args):
+    if target.is_local:
+        host_pairs = get_host_and_device_pairs()
+        try:
+            topology = RootInfoTopology.load(Path(DEFAULT_ROOTINFO).expanduser())
+        except (OSError, ValueError):
+            topology = None
+        inventory = (ClusterInventoryBuilder().from_topology(None, topology, host_pairs)
+                     if topology is not None else {})
+        return PairPlanSnapshot(topology=topology, host_device_pairs=host_pairs,
+                                inventory=inventory, target=target)
     manager = SSHOSConnector(args=connection_args, result_processor=ResultProcessor())
     collector = ClusterInventoryCollector(connection_args, manager)
     with closing(manager.connect_client(target)) as client:
@@ -550,17 +559,6 @@ def plan_eid_pairs(args, run_log=None):
         return EidPairPlanContext.from_request(args, run_log).plan()
     return EidPairPlanContext(args, run_log).plan()
 
-def get_eid_pairs(args):
-    run_log = RunLog(args, default_check_id="eid_pairs")
-    run_log.info(f"log_dir={run_log.path}")
-    try:
-        ranks, pairs = _plan_and_format_eid_pairs(args, run_log)
-        failed = _emit_eid_pairs_results(run_log, ranks, pairs)
-        run_log.finish_log_dir()
-        return 0 if failed == 0 else 1
-    except Exception as exc:
-        return run_log.fail_error("eid_pairs", exc)
-
 
 PAIR_REQUEST_OPTIONS = (
     "mode", "rank", "same_plane", "pair_spec", "xboard_pair_spec",
@@ -572,17 +570,6 @@ def _request_from_args(args, feature):
     options = {name: getattr(args, name) for name in PAIR_REQUEST_OPTIONS
                if hasattr(args, name)}
     return request_from_args(args, feature, options=options)
-
-
-def _plan_and_format_eid_pairs(args, run_log):
-    plan_args = copy.copy(args)
-    plan_args.d2d_mode = "alltoall"
-    _, ranks, pairs = plan_eid_pairs(plan_args, run_log)
-    pairs = deduplicate_d2d_pairs(pairs)
-    pairs = sorted(pairs, key=lambda item: (
-        str(item.get("kind") or ""), str(display_link(item.get("link"))),
-        int_value(item.get("client_rank"), 0), int_value(item.get("server_rank"), 0)))
-    return ranks, pairs
 
 
 def _pair_request_options(request):
@@ -598,13 +585,6 @@ def _format_eid_pairs(pairs):
     return sorted(pairs, key=lambda item: (
         str(item.get("kind") or ""), str(display_link(item.get("link"))),
         int_value(item.get("client_rank"), 0), int_value(item.get("server_rank"), 0)))
-
-
-def _plan_and_format_eid_pairs_request(request, run_log, options=None):
-    options = options if options is not None else _pair_request_options(request)
-    _, ranks, pairs = EidPairPlanContext.from_request(
-        request, run_log, options=options).plan()
-    return ranks, _format_eid_pairs(pairs)
 
 
 def _emit_eid_pairs_results(run_log, ranks, pairs):
@@ -634,7 +614,7 @@ def _failed_pair_count(pairs, run_log):
     return sum(1 for pair in runnable_pairs if not pair.get("ok", True))
 
 
-def _run_eid_pairs_remote_control(request, run_log, options):
+def _run_eid_pairs_by_target(request, run_log, options):
     def plan_one(target):
         target_errors = []
         try:
@@ -680,24 +660,9 @@ def _run_eid_pairs_request(request, run_log=None):
             return RunResult(
                 feature=request.feature, ok=False,
                 errors=["-mode uboe-xboard 已迁移到 -cluster-bw，当前暂不支持"])
-        if any(not target.is_local for target in request.targets):
-            return _run_eid_pairs_remote_control(request, run_log, options)
-        ranks, pairs = _plan_and_format_eid_pairs_request(
-            request, run_log, options=options)
+        return _run_eid_pairs_by_target(request, run_log, options)
     except Exception as exc:
         return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
-    failed = 0
-    if run_log is not None:
-        failed = _emit_eid_pairs_results(run_log, ranks, pairs)
-    else:
-        failed = _failed_pair_count(pairs, run_log)
-    errors = [
-        preview_line(pair) for pair in pairs if not pair.get("ok", True)
-    ] if failed else []
-    return RunResult(
-        feature=request.feature, ok=failed == 0,
-        data={"ranks": ranks, "pairs": pairs}, errors=errors,
-    )
 
 
 @register_feature(

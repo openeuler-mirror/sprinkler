@@ -1,7 +1,7 @@
 """Sprinkler checker 模块 —— SerDes 检查。
 
-当前包含 NPU 端口 PN 极性查询（``-pn-check``）：在每台本机 NPU 的 OS 上
-执行 ``serdestool.bin pn``，按“NPU × 端口 × tx/rx”渲染极性矩阵。
+当前包含 NPU 端口 PN 极性查询（``-pn-check``）：在本机或远端 CPU OS
+所属的 NPU 上执行 ``serdestool.bin pn``，按“NPU × 端口 × tx/rx”渲染极性矩阵。
 
 ``serdestool.bin`` 约定位于 NPU OS 的 ``/home/serdestool.bin``；缺失时由
 :mod:`sprinkler.checker.serdes.tool` 从 CPU OS 上传，源路径读取

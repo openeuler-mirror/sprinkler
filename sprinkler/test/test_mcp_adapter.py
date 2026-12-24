@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from sprinkler.arguments import get_args_parser
 from sprinkler.cli_adapter import request_from_args
-from sprinkler.mcp_adapter import request_from_tool_arguments, tool_definitions
+from sprinkler.mcp_adapter import call_feature_tool, request_from_tool_arguments, tool_definitions
 from sprinkler.mcp_schemas import FEATURE_DESCRIPTIONS
 
 
@@ -32,6 +32,39 @@ class McpAdapterTest(unittest.TestCase):
                           {"targets": [{}]}, {"options": {"unknown": 1}}):
             with self.subTest(arguments=arguments), self.assertRaises(ValueError):
                 request_from_tool_arguments("cpu_perf_query", arguments)
+
+    def test_options_are_validated_against_advertised_schema(self):
+        invalid = [
+            ("stop_firewall", {"stop": "false"}),
+            ("no_pass", {"showpw": "false"}),
+            ("cluster_nopass", {"fix_pub": 1}),
+            ("cpu_perf_query", {"unknown": True}),
+        ]
+        for feature, options in invalid:
+            with self.subTest(feature=feature, options=options), self.assertRaises(ValueError):
+                request_from_tool_arguments(feature, {
+                    "targets": [{"host": "192.0.2.1"}], "options": options})
+
+    def test_invalid_option_never_reaches_feature_handler(self):
+        with patch("sprinkler.mcp_adapter.run_feature") as run:
+            result = call_feature_tool("stop_firewall", {
+                "targets": [{"host": "192.0.2.1"}], "options": {"stop": "false"}})
+        self.assertFalse(result["ok"])
+        self.assertIn("boolean", result["errors"][0])
+        run.assert_not_called()
+
+    def test_valid_option_shapes_are_accepted(self):
+        for feature, options in (
+                ("stop_firewall", {"stop": True}),
+                ("no_pass", {"showpw": False}),
+                ("cluster_nopass", {"fix_pub": True}),
+                ("config_hugepage", {"hugepages_count": 0}),
+                ("npu_bin_check", {"ranks": [0, 1]}),
+                ("npu_bin_check", {"ranks": "0-1"}),
+                ("urma_bandwidth", {"urma_bandwidth": ["h2d", "0-7"]})):
+            with self.subTest(feature=feature, options=options):
+                request_from_tool_arguments(feature, {
+                    "targets": [{"host": "192.0.2.1"}], "options": options})
 
     def test_feature_descriptions_match_registered_features(self):
         names = {item["name"] for item in tool_definitions()}

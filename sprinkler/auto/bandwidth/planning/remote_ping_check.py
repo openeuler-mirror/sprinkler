@@ -1,6 +1,5 @@
 """Remote ping-check planning and execution without agents on targets."""
 
-from contextlib import closing
 from types import SimpleNamespace
 
 from sprinkler.auto.bandwidth.common import mode_list
@@ -8,14 +7,11 @@ from sprinkler.auto.bandwidth.planning.eid_pairs import (
     EidPairPlanContext,
     PAIR_REQUEST_OPTIONS,
     PairPlanSnapshot,
+    collect_target_snapshot,
     partition_executable_pairs,
 )
 from sprinkler.auto.bandwidth.planning.ping_check import PingCheckRunner
-from sprinkler.auto.bandwidth.topology.inventory import ClusterInventoryCollector
 from sprinkler.base.ranges import parse_range
-from sprinkler.connect.base import ResultProcessor
-from sprinkler.connect.ssh import SSHOSConnector
-from sprinkler.connect.targets import TargetContext
 from sprinkler.concurrency import run_parallel
 from sprinkler.execution import RunResult, create_request_runner, register_feature
 
@@ -51,14 +47,19 @@ def _host_pairs_by_rank(topology, host_device_pairs):
 
 def build_remote_ping_pairs(topology, host_device_pairs, inventory, target, ranks, modes,
                             *, d2d_mode="many-to-one", d2d_main=None, options=None):
-    available = sorted(topology.entries)
-    missing = [rank for rank in ranks if rank not in topology.entries]
+    available = (sorted(topology.entries) if topology is not None else
+                 sorted({int(item["rank"]) for item in inventory.get("ranks") or []}
+                        | {int(rank) for rank in host_device_pairs}))
+    missing = [rank for rank in ranks if rank not in available]
     if missing:
         available_text = ",".join(str(rank) for rank in available) or "none"
         raise ValueError(
             f"rank {missing} not available on {target.label()}; available ranks: {available_text}")
+    if topology is None and "d2d" in modes:
+        raise ValueError(f"rootinfo topology missing on {target.label()}")
 
-    by_rank = _host_pairs_by_rank(topology, host_device_pairs)
+    by_rank = (_host_pairs_by_rank(topology, host_device_pairs)
+               if topology is not None else dict(host_device_pairs))
     if any(mode in {"h2d", "d2h"} for mode in modes):
         missing_eid = [rank for rank in ranks if rank not in by_rank]
         if missing_eid:
@@ -90,38 +91,14 @@ def _pair_plan_options(args, ranks, modes):
 
 
 def collect_remote_ping_pairs(args, targets, ranks, modes):
-    manager = SSHOSConnector(args=args, result_processor=ResultProcessor())
-    collector = ClusterInventoryCollector(args, manager)
     pairs = []
     options = _pair_plan_options(args, ranks, modes)
     for target in targets:
-        with closing(manager.connect_client(target)) as client:
-            topology, host_device_pairs, inventory = collector.collect_host_with_client(
-                client, target, local_fallback=False)
+        snapshot = collect_target_snapshot(target, args)
         pairs.extend(build_remote_ping_pairs(
-            topology, host_device_pairs, inventory, target, ranks, modes,
+            snapshot.topology, snapshot.host_device_pairs, snapshot.inventory, target, ranks, modes,
             options=options))
     return pairs
-
-
-def run_remote_ping_check(args, run_log=None, on_result=None, mode=None, targets=None):
-    ranks = parse_range(str(getattr(args, "rank", "") or ""))
-    if not ranks:
-        raise ValueError("rank cannot be empty")
-    modes = resolve_ping_modes(mode, ranks)
-    if targets is None:
-        targets = TargetContext(args).get_targets("cpu_os")
-    if not targets:
-        raise ValueError("ping-check requires remote CPU OS target(s)")
-
-    pairs = collect_remote_ping_pairs(args, targets, ranks, modes)
-    if run_log is not None:
-        run_log.info(f"rank={','.join(str(rank) for rank in ranks)} modes={','.join(modes)} "
-                     f"pair_total={len(pairs)}")
-    results = PingCheckRunner(args=args, run_log=run_log, targets=targets).run(
-        pairs, on_result=on_result)
-    return {"ranks": ranks, "modes": modes, "pairs": pairs, "targets": targets,
-            "results": results}
 
 
 def _settings_from_request(request, options):
@@ -145,23 +122,17 @@ def run_ping_check_request(request, run_log=None):
         options["mode"] = ",".join(modes)
         settings = _settings_from_request(request, options)
         targets = list(request.targets)
-        if all(target.is_local for target in targets):
-            _, ranks, pairs = EidPairPlanContext.from_request(
-                request, run_log, options=options).plan()
-            pairs, skipped = partition_executable_pairs(pairs)
-            planned = None
-        else:
-            def plan_one(target):
-                try:
-                    return target, collect_remote_ping_pairs(
-                        settings, [target], ranks, modes), ""
-                except Exception as exc:
-                    return target, [], str(exc)
+        def plan_one(target):
+            try:
+                return target, collect_remote_ping_pairs(
+                    settings, [target], ranks, modes), ""
+            except Exception as exc:
+                return target, [], str(exc)
 
-            planned = run_parallel(
-                targets, plan_one, workers=request.parallel, label="ping-plan")
-            pairs = [pair for _, target_pairs, _ in planned for pair in target_pairs]
-            skipped = 0
+        planned = run_parallel(
+            targets, plan_one, workers=request.parallel, label="ping-plan")
+        pairs = [pair for _, target_pairs, _ in planned for pair in target_pairs]
+        pairs, skipped = partition_executable_pairs(pairs)
         if run_log is not None:
             run_log.info(
                 f"rank={','.join(str(rank) for rank in ranks)} "
@@ -178,30 +149,27 @@ def run_ping_check_request(request, run_log=None):
         for result in results if not result.get("ok")
     ]
     data = {"ranks": ranks, "modes": modes, "pairs": pairs}
-    if planned is not None:
-        by_host = {}
-        for result in results:
-            by_host.setdefault(str(result.get("host") or ""), []).append(result)
-        target_results = []
-        for target, target_pairs, plan_error in planned:
-            target_hits = by_host.get(target.host, [])
-            target_errors = [plan_error] if plan_error else []
-            if not plan_error and not target_hits:
-                target_errors.append("no ping results for target")
-            passed = sum(1 for result in target_hits if result.get("ok"))
-            ok = not target_errors and bool(target_hits) and passed == len(target_hits)
-            if not ok and not target_errors:
-                target_errors.append(f"{passed}/{len(target_hits)} ping results passed")
-            target_results.append({
-                "target": target.label(), "host": target.host, "port": target.port,
-                "ok": ok, "passed": passed, "total": len(target_hits),
-                "errors": target_errors,
-            })
-            errors.extend(f"{target.host}: {error}" for error in target_errors)
-        data["target_results"] = target_results
-        ok = bool(target_results) and all(item["ok"] for item in target_results)
-    else:
-        ok = bool(results) and all(result.get("ok") for result in results)
+    by_host = {}
+    for result in results:
+        by_host.setdefault(str(result.get("host") or ""), []).append(result)
+    target_results = []
+    for target, _target_pairs, plan_error in planned:
+        target_hits = by_host.get(target.host, [])
+        target_errors = [plan_error] if plan_error else []
+        if not plan_error and not target_hits:
+            target_errors.append("no ping results for target")
+        passed = sum(1 for result in target_hits if result.get("ok"))
+        ok = not target_errors and bool(target_hits) and passed == len(target_hits)
+        if not ok and not target_errors:
+            target_errors.append(f"{passed}/{len(target_hits)} ping results passed")
+        target_results.append({
+            "target": target.label(), "host": target.host, "port": target.port,
+            "ok": ok, "passed": passed, "total": len(target_hits),
+            "errors": target_errors,
+        })
+        errors.extend(f"{target.host}: {error}" for error in target_errors)
+    data["target_results"] = target_results
+    ok = bool(target_results) and all(item["ok"] for item in target_results)
     return RunResult(
         feature=request.feature, ok=ok, data=data,
         targets=list(results), errors=errors,

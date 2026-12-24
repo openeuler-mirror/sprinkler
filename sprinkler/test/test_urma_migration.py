@@ -7,6 +7,7 @@ from sprinkler.arguments import get_args_parser
 from sprinkler.auto.bandwidth.core import command_preview as preview_module
 from sprinkler.auto.bandwidth.core import runner as runner_module
 from sprinkler.auto.bandwidth.planning import eid_pairs as eid_pairs_module
+from sprinkler.auto.bandwidth.uboe import planner as uboe_planner
 from sprinkler.auto.bandwidth.urma.executor import UrmaCommandExecutor, UrmaRemoteProcessHandle
 from sprinkler.auto.bandwidth.urma.show_resolver import UrmaShowResolver
 from sprinkler.connect.targets import ConnectionTarget, local_target
@@ -69,6 +70,54 @@ class UrmaMigrationTest(unittest.TestCase):
         by_host = {settings._request.targets[0].host: settings for settings in calls}
         self.assertEqual(by_host["10.0.0.1"]._request.targets, (targets[0],))
         self.assertIsNotNone(by_host["10.0.0.1"]._snapshot)
+
+    def test_local_bandwidth_uses_the_same_target_snapshot_path(self):
+        target = local_target("cpu_os")
+        request = RunRequest(
+            feature="urma_bandwidth", targets=(target,),
+            options={"mode": "h2d", "rank": "0"})
+        with patch.dict(os.environ, {"SPRINKLER_STDOUT_LOG_ONLY": "1"}, clear=True), \
+                patch.object(runner_module, "collect_target_snapshot",
+                             return_value=object()) as collect, \
+                patch.object(runner_module, "check_cpu_hugepages") as hugepages, \
+                patch.object(runner_module, "run_urma_bandwidth",
+                             return_value=[{"ok": True, "host": target.host}]):
+            result = run_feature(request)
+        self.assertTrue(result.ok, result.errors)
+        collect.assert_called_once()
+        hugepages.assert_called_once()
+        self.assertEqual(result.data["target_results"][0]["host"], target.host)
+
+    def test_local_uboe_does_not_use_remote_discovery(self):
+        snapshot = eid_pairs_module.PairPlanSnapshot(
+            topology=None, host_device_pairs={}, inventory={},
+            target=local_target("cpu_os"))
+        args = SimpleNamespace(_snapshot=snapshot)
+        with patch.object(uboe_planner, "plan_uboe_pairs",
+                          return_value=([0], [{"ok": True}])) as local_plan, \
+                patch.object(uboe_planner, "plan_uboe_for_target") as remote_plan, \
+                patch.object(uboe_planner, "_run_traffic", return_value=[]):
+            uboe_planner.run_uboe_bandwidth(args, MagicMock())
+        remote_plan.assert_not_called()
+        local_plan.assert_called_once_with(args)
+
+    def test_local_uboe_command_preview_does_not_use_remote_discovery(self):
+        snapshot = eid_pairs_module.PairPlanSnapshot(
+            topology=None, host_device_pairs={}, inventory={},
+            target=local_target("cpu_os"))
+        action = preview_module.UrmaCommandAction(
+            SimpleNamespace(_snapshot=snapshot), MagicMock())
+        builder = MagicMock()
+        builder.plan_commands.return_value = [{"ok": True}]
+        with patch("sprinkler.auto.bandwidth.uboe.pairs.plan_uboe_pairs",
+                   return_value=([0], [{"ok": True}])) as local_plan, \
+                patch("sprinkler.auto.bandwidth.uboe.commands.UboeCommandBuilder",
+                      return_value=builder), \
+                patch("sprinkler.auto.bandwidth.uboe.planner.plan_uboe_for_target") as remote_plan:
+            commands, _ranks, _pairs = action.run_uboe()
+        self.assertEqual(commands, [{"ok": True}])
+        remote_plan.assert_not_called()
+        local_plan.assert_called_once()
 
     def test_remote_bandwidth_isolates_target_failure(self):
         targets = self._remote_targets()

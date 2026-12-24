@@ -84,9 +84,9 @@ def plan_uboe_for_target(args, target):
 
 
 def run_uboe_bandwidth(args, run_log):
-    if getattr(args, "_snapshot", None) is not None:
-        ranks, pairs, executor = plan_uboe_for_target(
-            args, args._snapshot.target)
+    snapshot = getattr(args, "_snapshot", None)
+    if snapshot is not None and not snapshot.target.is_local:
+        ranks, pairs, executor = plan_uboe_for_target(args, snapshot.target)
         try:
             run_log.info(f"rank={','.join(str(rank) for rank in ranks)} pair_total={len(pairs)}")
             return _run_traffic(args, run_log, pairs, remote_executor=executor)

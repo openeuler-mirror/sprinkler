@@ -2,23 +2,25 @@
 
 import re
 import shlex
-import subprocess
-import time
 from threading import Lock
 
 from sprinkler.auto.bandwidth.common import command_result, is_xboard_pair, has_link_distinction, link_suffix, compact_target_text, pair_target, pair_context, display_reason, role_eid, role_execute_eid, execution_host, missing_xboard_fields, grouped, XBOARD_PING_REQUIRED_FIELDS
 from sprinkler.base.log import RunLog
 from sprinkler.base.results import CommandResultView
 from sprinkler.cli_adapter import option_passed, request_from_args
-from sprinkler.connect.connection_runner import create_runner
 from sprinkler.connect.npu_access import is_local_cpu_host, npu_os_command
-from sprinkler.connect.targets import ConnectionTarget
+from sprinkler.connect.targets import ConnectionTarget, local_target
 from sprinkler.concurrency import run_parallel
-from sprinkler.execution import run_feature
+from sprinkler.execution import (
+    RunRequest,
+    create_request_runner,
+    create_target_runner,
+    run_feature,
+)
+from sprinkler.utils.utils import positive_int_or_default
 from sprinkler.auto.bandwidth.planning.eid_pairs import PAIR_REQUEST_OPTIONS
 
 CHECK_ID = "ping_check"
-PING_PROCESS_TIMEOUT = 10
 PING_OPTIONS = "-c 3 -W 2 -w 6"
 PING_BLOCK_WORKERS = 8
 
@@ -66,12 +68,22 @@ class PingCheckRunner:
     def __init__(self, args=None, run_log=None, targets=None, ssh_runner=None):
         self.args = args
         self.run_log = run_log
-        self.ssh_runner = ssh_runner if ssh_runner is not None else create_runner(
-            args=args, run_log=None, connection_type="ssh_os")
         self.targets_by_host = {
             str(target.host or "").strip(): target for target in targets or []
             if str(target.host or "").strip()
         }
+        if ssh_runner is None and targets:
+            ssh_runner = create_request_runner(RunRequest(
+                feature="ping_check", targets=tuple(targets),
+                parallel=positive_int_or_default(
+                    getattr(args, "parallel", None), PING_BLOCK_WORKERS, "-parallel"),
+                timeout=positive_int_or_default(
+                    getattr(args, "timeout", None), 60, "-timeout"),
+                connect_timeout=positive_int_or_default(
+                    getattr(args, "connect_timeout", None), 4, "-connect-timeout"),
+            ))
+        self.ssh_runner = (ssh_runner if ssh_runner is not None else
+                           create_target_runner(args, run_log=None))
 
     def run(self, pairs, on_result=None):
         results = [None] * len(pairs)
@@ -186,30 +198,13 @@ class PingCheckRunner:
             if not str((pair or {}).get("server_ipv4") or "").strip():
                 return self.fail_result(pair, "config", "eid missing")
         command = command or self.command(pair)
-        start = time.time()
-        try:
-            completed = subprocess.run(command, shell=True, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                       encoding="utf-8", errors="replace", timeout=PING_PROCESS_TIMEOUT)
-            rc = completed.returncode
-            loss_percent = None
-            match = re.search(r'(\d+)% packet loss', completed.stdout or "")
-            if match:
-                loss_percent = int(match.group(1))
-            ok = completed.returncode == 0 and loss_percent == 0
-            if not ok and completed.returncode in (0, 1) and loss_percent is not None and loss_percent < 100:
-                ok = True
-            error_type = "" if ok else "ping"
-            stdout = completed.stdout
-            stderr = completed.stderr
-        except subprocess.TimeoutExpired as exc:
-            ok = False
-            rc = 255
-            error_type = "timeout"
-            stdout = exc.stdout or ""
-            stderr = exc.stderr or str(exc)
-        raw = command_result(target=pair_target(pair), host=execution_host(pair), cmd=command, ok=ok, rc=rc,
-                             error_type=error_type, stdout=stdout, stderr=stderr, elapsed=time.time() - start,
-                             backend="local", loss_percent=loss_percent)
+        host = execution_host(pair)
+        target = self.targets_by_host.get(host) or local_target("cpu_os")
+        raw_results = self.ssh_runner.run([target], [command]) or []
+        raw = raw_results[0] if raw_results else {
+            "ok": False, "rc": 255, "stdout": "", "stderr": "ping result missing",
+            "error_type": "runner", "elapsed": 0,
+        }
         return self.result(pair, raw)
 
     def run_npu_group(self, items, on_result=None):
@@ -248,6 +243,14 @@ class PingCheckRunner:
 
     def result(self, pair, result):
         result = dict(result)
+        loss_percent = result.get("loss_percent")
+        if loss_percent is None:
+            match = re.search(r'(\d+)% packet loss', str(result.get("stdout") or ""))
+            if match:
+                loss_percent = int(match.group(1))
+        if (result.get("rc") in (0, 1) and loss_percent is not None
+                and loss_percent < 100):
+            result["ok"] = True
         source = role_eid(pair, "client")
         destination = role_eid(pair, "server")
         ipv4 = str((pair or {}).get("server_ipv4") or "").strip()
@@ -261,6 +264,8 @@ class PingCheckRunner:
         result.update(pair_context(pair),
                       ping_family="ipv4" if is_ipv4 else "ipv6",
                       ping_host=destination)
+        if loss_percent is not None:
+            result["loss_percent"] = loss_percent
         reason = result.get("stderr") or result.get("error_type") or "ping failed"
         result["reason"] = "ping ok" if result.get("ok") else reason
         return result

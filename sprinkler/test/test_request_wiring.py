@@ -137,36 +137,25 @@ class ExecuteNpuTimeoutTest(unittest.TestCase):
                             "timeout": 77})
         self.assertEqual(request.timeout, 77)
 
-    def test_local_handler_forwards_request_timeout(self):
+    def test_local_request_uses_unified_executor_and_timeout(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "cmds.txt"
             path.write_text("hostname\n", encoding="utf-8")
             request = RunRequest(
                 feature="execute_npu", targets=(local_target("cpu_os"),),
                 options={"command_file": str(path)}, timeout=77)
-            with patch.object(execute_npu_module, "execute_npu",
-                              return_value=0) as execute:
-                result = run_feature(request)
-        self.assertTrue(result.ok)
-        self.assertEqual(execute.call_args.kwargs.get("timeout"), 77)
-
-    def test_local_execute_applies_request_timeout_to_ssh_command(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "cmds.txt"
-            path.write_text("hostname\n", encoding="utf-8")
-            args = SimpleNamespace(execute_npu=str(path), rank="0")
             with patch.object(execute_npu_module, "_npu_aliases",
                               return_value=["npu0"]), \
-                    patch.object(execute_npu_module, "_probe_npu",
-                                 return_value=("npu0", True, "")), \
-                    patch.object(execute_npu_module, "_ssh_run",
-                                 return_value=(0, "ok", "", False)) as ssh_run, \
-                    patch.object(execute_npu_module, "_write_logs"), \
-                    patch.object(execute_npu_module, "_print_summary"), \
-                    redirect_stdout(io.StringIO()):
-                rc = execute_npu_module.execute_npu(args, timeout=77)
-        self.assertEqual(rc, 0)
-        self.assertEqual(ssh_run.call_args.args[2], 77)
+                    patch.object(execute_npu_module, "execute_commands") as execute:
+                execute.side_effect = [
+                    [{"ok": True, "rc": 0, "stdout": "", "stderr": ""}],
+                    [{"ok": True, "rc": 0, "stdout": "ok\n", "stderr": ""}],
+                ]
+                with redirect_stdout(io.StringIO()):
+                    result = run_feature(request)
+        self.assertTrue(result.ok)
+        self.assertEqual(execute.call_args_list[1].args[0].timeout, 77)
+        self.assertIn("ssh ", execute.call_args_list[1].args[1][0][0])
 
 
 class PnCheckTimeoutTest(unittest.TestCase):
@@ -175,15 +164,22 @@ class PnCheckTimeoutTest(unittest.TestCase):
             rank="0", udie=0, port_mode="x2", pn_ports="0", parallel=1, timeout=77))
         self.assertEqual(runner.timeout, 77)
 
-    def test_local_handler_forwards_request_timeout(self):
+    def test_local_request_uses_same_fetch_path_and_timeout(self):
         request = RunRequest(
             feature="pn_check", targets=(local_target("cpu_os"),),
             options={"rank": "0", "udie": 0, "port_mode": "x2", "pn_ports": "0"},
             timeout=77)
-        with patch.object(pn_module, "pn_check_execute", return_value=0) as execute:
-            result = pn_module._run_request(request)
+        items = [{"rank": 0, "target": "NPU0", "execute_eid": "eid"}]
+        row = {"npu": 0, "port": 0, "dir": "tx", "ok": True, "target": "127.0.0.1:NPU0"}
+        with patch.object(pn_module, "build_local_npu_items", return_value=items), \
+                patch.object(pn_module, "ensure_tools"), \
+                patch.object(pn_module, "_fetch_pn_outcomes", return_value={}) as fetch, \
+                patch.object(pn_module.PnCheckRunner, "run", return_value=[row]), \
+                patch.object(pn_module, "render_matrix", return_value=[]):
+            result = pn_module._run_request(request, run_log=MagicMock())
         self.assertTrue(result.ok)
-        self.assertEqual(execute.call_args.args[0].timeout, 77)
+        self.assertEqual(fetch.call_args.args[0].timeout, 77)
+        self.assertEqual(result.data["rows"], [row])
 
     def test_remote_fetch_uses_request_timeout(self):
         target = ConnectionTarget(name="node-a", host="192.0.2.10",
@@ -196,7 +192,7 @@ class PnCheckTimeoutTest(unittest.TestCase):
             rank="0", udie=0, port_mode="x2", pn_ports="0", parallel=1, timeout=77))
         items = [{"rank": 0, "target": "npu0", "execute_eid": "eid"}]
         with patch.object(pn_module, "execute_commands", return_value=[]) as execute:
-            pn_module._fetch_remote_pn_outcomes(
+            pn_module._fetch_pn_outcomes(
                 request, target, runner, items, MagicMock())
         self.assertEqual(execute.call_args.args[0].timeout, 77)
 
@@ -207,32 +203,16 @@ class NoPassAskpassCleanupTest(unittest.TestCase):
                                   user="root", password="pw")
         request = RunRequest(feature="no_pass", targets=(target,),
                              options={"jobs": 1})
-        sftp = MagicMock()
-        sftp.normalize.return_value = "/home/root"
-        client = MagicMock()
-        client.open_sftp.return_value = sftp
-        connector = MagicMock()
-        connector.connect_client.return_value = client
-        snapshot = SimpleNamespace(
-            inventory={"ranks": [{"rank": 0, "device_id": 0}]},
-            host_device_pairs={0: ["192.0.2.1", "192.0.2.2"]},
-        )
-        with patch("sprinkler.connect.ssh.os.SSHOSConnector",
-                   return_value=connector), \
-                patch("sprinkler.auto.bandwidth.planning.eid_pairs."
-                      "collect_target_snapshot", return_value=snapshot), \
-                patch.object(no_pass_module, "_sftp_read_text",
-                             return_value="ssh-ed25519 AAAA"), \
-                patch.object(no_pass_module, "_sftp_write_text"), \
-                patch.object(no_pass_module, "_remote_mkdir"), \
-                patch.object(no_pass_module, "_paramiko_exec",
-                             return_value=(0, "", "")), \
+        node = MagicMock(home="/home/root")
+        node.run.return_value = (0, "", "")
+        node.read_text.return_value = "ssh-ed25519 AAAA"
+        with patch.object(no_pass_module, "_node_pairs",
+                          return_value={0: ["192.0.2.1", "192.0.2.2"]}), \
                 patch.object(no_pass_module, "run_parallel",
                              side_effect=RuntimeError("boom")):
             with self.assertRaisesRegex(RuntimeError, "boom"):
-                no_pass_module._remote_no_pass_target(
-                    request, target, "pw", "rootpw")
-        sftp.remove.assert_any_call(
+                no_pass_module._configure_no_pass_node(request, target, node, "pw", "rootpw")
+        node.remove.assert_any_call(
             f"/tmp/sprinkler_nopass_askpass_{os.getpid()}.sh")
 
 

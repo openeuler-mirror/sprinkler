@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 from sprinkler.auto.bandwidth.core.runner import (
     URMA_REQUEST_OPTIONS,
-    URMA_REQUEST_DEFAULTS as URMA_CMD_DEFAULTS,
     _urma_settings as _command_settings,
     _request_from_args,
 )
@@ -77,10 +76,11 @@ class UrmaCommandAction:
     def run_uboe(self):
         from sprinkler.auto.bandwidth.uboe.pairs import plan_uboe_pairs
         from sprinkler.auto.bandwidth.uboe.commands import UboeCommandBuilder
-        if getattr(self.args, "_snapshot", None) is not None:
+        snapshot = getattr(self.args, "_snapshot", None)
+        if snapshot is not None and not snapshot.target.is_local:
             from sprinkler.auto.bandwidth.uboe.planner import plan_uboe_for_target
             ranks, pairs, executor = plan_uboe_for_target(
-                self.args, self.args._snapshot.target)
+                self.args, snapshot.target)
             try:
                 builder = UboeCommandBuilder(self.args)
                 return builder.plan_commands(pairs), ranks, pairs
@@ -184,17 +184,9 @@ def urma_cmd_request(request, run_log=None):
             return RunResult(
                 feature=request.feature, ok=False,
                 errors=["-mode uboe-xboard 已迁移到 -cluster-bw，当前暂不支持"])
-        if any(not target.is_local for target in request.targets):
-            return _run_remote_control_command(request, settings, run_log)
-        action = UrmaCommandAction(settings, run_log, request=request)
-        rc = action.run()
+        return _run_remote_control_command(request, settings, run_log)
     except Exception as exc:
         return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
-    return RunResult(
-        feature=request.feature, ok=rc == 0,
-        targets=list(getattr(action, "commands", []) or []),
-        data={"rc": rc},
-    )
 
 
 def _run_remote_control_command(request, settings, run_log):

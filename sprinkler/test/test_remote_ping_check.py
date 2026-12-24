@@ -9,7 +9,8 @@ from sprinkler.auto.bandwidth.planning.remote_ping_check import (
 )
 from sprinkler.auto.bandwidth.topology.inventory import ClusterInventoryBuilder
 from sprinkler.auto.bandwidth.topology.rootinfo import RootInfoTopology
-from sprinkler.connect.targets import ConnectionTarget
+from sprinkler.connect.local_os import LocalOSConnector
+from sprinkler.connect.targets import ConnectionTarget, local_target
 
 
 def eid(seed):
@@ -83,6 +84,18 @@ class RemotePingCheckTest(unittest.TestCase):
         self.assertTrue(all(result["ok"] for result in results))
         self.assertEqual(2, len(fake.calls))
         self.assertTrue(all(targets[0].user == "tester" for targets, _commands in fake.calls))
+
+    def test_default_runner_uses_local_connector_for_local_target(self):
+        args = get_args_parser().parse_args([])
+        target = local_target("cpu_os")
+        runner = PingCheckRunner(args=args, targets=[target])
+        self.assertIsInstance(runner.ssh_runner._connector_for(target), LocalOSConnector)
+
+    def test_default_runner_without_targets_still_routes_local(self):
+        args = get_args_parser().parse_args([])
+        target = local_target("cpu_os")
+        runner = PingCheckRunner(args=args)
+        self.assertIsInstance(runner.ssh_runner._connector_for(target), LocalOSConnector)
 
 
 class FakeSSH:

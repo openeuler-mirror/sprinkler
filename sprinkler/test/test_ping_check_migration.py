@@ -50,23 +50,25 @@ class PingCheckRequestTest(unittest.TestCase):
         self.assertEqual(settings.parallel, request.parallel)
         self.assertEqual(settings.d2d_mode, "many-to-one")
 
-    def test_local_request_uses_local_pair_plan_and_executor(self):
+    def test_local_request_uses_same_plan_and_executor_as_remote(self):
         request = RunRequest(
             feature="ping_check", targets=(local_target("cpu_os"),),
             options={"rank": "0", "mode": "h2d"})
-        with patch.object(remote_mod, "collect_remote_ping_pairs") as collect, \
-             patch.object(remote_mod.EidPairPlanContext, "plan",
-                          return_value=(None, [0], [{"kind": "intra_h2d"}])), \
+        pair = {"kind": "intra_h2d", "execution_host": "127.0.0.1"}
+        with patch.object(remote_mod, "collect_remote_ping_pairs",
+                          return_value=[pair]) as collect, \
              patch.object(remote_mod, "PingCheckRunner") as runner_cls, \
              patch.object(remote_mod, "create_request_runner",
                           return_value=object()), \
              patch.dict(os.environ, {"SPRINKLER_STDOUT_LOG_ONLY": "1"}, clear=True):
-            runner_cls.return_value.run.return_value = [{"ok": True}]
+            runner_cls.return_value.run.return_value = [
+                {"ok": True, "host": "127.0.0.1"}]
             result = run_feature(request)
-        self.assertTrue(result.ok)
-        collect.assert_not_called()
+        self.assertTrue(result.ok, result.errors)
+        collect.assert_called_once()
         self.assertEqual(result.data["modes"], ["h2d"])
         self.assertEqual(result.data["ranks"], [0])
+        self.assertEqual(result.data["target_results"][0]["host"], "127.0.0.1")
 
     def test_remote_planning_failure_keeps_other_target_result(self):
         bad = ConnectionTarget(name="node-a", host="10.0.0.1", meta={"kind": "cpu_os"})
@@ -94,6 +96,25 @@ class PingCheckRequestTest(unittest.TestCase):
         self.assertTrue(any("rank" in error for error in by_host[bad.host]["errors"]))
         self.assertEqual(len(result.data["pairs"]), 1)
         self.assertEqual([item["host"] for item in result.targets], [good.host])
+
+    def test_no_topo_mapping_pairs_are_skipped_in_the_shared_plan(self):
+        request = RunRequest(
+            feature="ping_check", targets=(local_target("cpu_os"),),
+            options={"rank": "0", "mode": "h2d"})
+        runnable = {"kind": "intra_h2d", "execution_host": "127.0.0.1"}
+        skipped = {"kind": "intra_h2d", "link": "no_topo_mapping",
+                   "execution_host": "127.0.0.1", "ok": False}
+        with patch.object(remote_mod, "collect_remote_ping_pairs",
+                          return_value=[runnable, skipped]), \
+             patch.object(remote_mod, "PingCheckRunner") as runner_cls, \
+             patch.object(remote_mod, "create_request_runner",
+                          return_value=object()):
+            runner_cls.return_value.run.return_value = [
+                {"ok": True, "host": "127.0.0.1"}]
+            result = run_feature(request)
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(result.data["pairs"], [runnable])
+        self.assertEqual(runner_cls.return_value.run.call_args.args[0], [runnable])
 
 if __name__ == "__main__":
     unittest.main()

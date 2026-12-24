@@ -17,6 +17,38 @@ from sprinkler.connect.sftp.bmc import SFTPBMCConnector
 from sprinkler.connect.targets import ConnectionTarget
 from sprinkler.concurrency import run_parallel
 
+CONNECTION_TYPE_BY_KIND = {
+    "cpu_os": "ssh_os",
+    "cpu_bmc": "ssh_bmc",
+    "cpu_1213": "cpu_1213",
+    "npu_bmc": "ssh_bmc",
+    "npu_1213": "npu_1213",
+    "sfu_bmc": "ssh_bmc",
+    "sfu_com": "telnet_com",
+    "roce_bmc": "ssh_bmc",
+    "roce_com": "telnet_com",
+    "smn_os": "ssh_os",
+    "smn_bmc": "ssh_os",
+    "5808_front": "ssh_switch",
+    "npu_os": "npu_os",
+}
+
+CONNECTOR_MAP = {
+    "ssh_os": SSHOSConnector,
+    "local_os": LocalOSConnector,
+    "ssh_switch": SwitchSSHConnector,
+    "ssh_bmc": SSHBMCConnector,
+    "telnet_bmc": TelnetBMCConnector,
+    "telnet_com": TelnetCOMConnector,
+    "npu_1213": NPU1213Connector,
+    "cpu_1213": CPU1213Connector,
+    "npu_os": NPUOSConnector,
+    "sftp": SFTPConnector,
+    "sftp_meswitch": SFTPMeSwitchConnector,
+    "sftp_bmc": SFTPBMCConnector,
+}
+
+
 def normalize_commands(args=None, commands=None):
     if commands is None:
         commands = list(getattr(args, "cmd", []) or [])
@@ -43,11 +75,20 @@ def normalize_commands(args=None, commands=None):
 class ConnectionRunner:
     DEFAULT_PARALLEL = 8
 
-    def __init__(self, args=None, run_log=None, connector: BaseConnector = None, parallel: int = None):
+    def __init__(self, args=None, run_log=None, connector: BaseConnector = None, parallel: int = None,
+                 connector_factory=None):
         self.args = args
         self.run_log = run_log
-        self.connector = connector or SSHOSConnector(args=args, result_processor=ResultProcessor(), run_log=run_log)
+        if connector is None and connector_factory is None:
+            connector = SSHOSConnector(args=args, result_processor=ResultProcessor(), run_log=run_log)
+        self.connector = connector
+        self.connector_factory = connector_factory
         self._parallel = parallel
+
+    def _connector_for(self, target):
+        if self.connector_factory is None:
+            return self.connector
+        return self.connector_factory(target)
 
     def run(self, targets, commands=None, on_result=None, deferred_provider=None):
         target_list = self._normalize_targets(targets)
@@ -78,7 +119,7 @@ class ConnectionRunner:
         max_workers = self._resolve_parallel(len(jobs))
         batches = run_parallel(
             jobs,
-            lambda job: self.connector.run_target(
+            lambda job: self._connector_for(job[0]).run_target(
                 job[0], job[1], on_result=on_result, deferred_provider=deferred_provider
             ),
             workers=max_workers,
@@ -108,23 +149,17 @@ class ConnectionRunner:
         return [ConnectionTarget.from_value(target) for target in target_values]
 
 
-def create_runner(args=None, run_log=None, connection_type: str = "ssh_os"):
-    connector_map = {
-        "ssh_os": SSHOSConnector,
-        "local_os": LocalOSConnector,
-        "ssh_switch": SwitchSSHConnector,
-        "ssh_bmc": SSHBMCConnector,
-        "telnet_bmc": TelnetBMCConnector,
-        "telnet_com": TelnetCOMConnector,
-        "npu_1213": NPU1213Connector,
-        "cpu_1213": CPU1213Connector,
-        "npu_os": NPUOSConnector,
-        "sftp": SFTPConnector,
-        "sftp_meswitch": SFTPMeSwitchConnector,
-        "sftp_bmc": SFTPBMCConnector,
-    }
-    connector_class = connector_map.get(connection_type)
+def create_runner(args=None, run_log=None, connection_type: str = "ssh_os",
+                  connector_factory=None):
+    if connector_factory is not None:
+        return ConnectionRunner(args=args, run_log=run_log,
+                                connector_factory=connector_factory)
+    connector = make_connector(connection_type, args=args, run_log=run_log)
+    return ConnectionRunner(args=args, run_log=run_log, connector=connector)
+
+
+def make_connector(connection_type, args=None, run_log=None):
+    connector_class = CONNECTOR_MAP.get(connection_type)
     if connector_class is None:
         raise ValueError(f"unknown connection type: {connection_type}")
-    connector = connector_class(args=args, result_processor=ResultProcessor(), run_log=run_log)
-    return ConnectionRunner(args=args, run_log=run_log, connector=connector)
+    return connector_class(args=args, result_processor=ResultProcessor(), run_log=run_log)

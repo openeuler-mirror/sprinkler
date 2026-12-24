@@ -22,6 +22,45 @@ _TOP_LEVEL_FIELDS = {"targets", "options", "parallel", "timeout", "connect_timeo
 _TARGET_FIELDS = {"name", "host", "port", "user", "password", "kind"}
 
 
+def _validate_option(name, value):
+    """Validate one option against the schema advertised by tools/list."""
+    schema = OPTION_SCHEMAS.get(name, {})
+    choices = schema.get("oneOf")
+    if choices:
+        errors = []
+        for choice in choices:
+            try:
+                _validate_value(value, choice)
+                return
+            except ValueError as exc:
+                errors.append(str(exc))
+        raise ValueError(f"options.{name}: " + "; ".join(errors))
+    _validate_value(value, schema, f"options.{name}")
+
+
+def _validate_value(value, schema, path="options"):
+    expected = schema.get("type")
+    if expected:
+        python_type = {"string": str, "integer": int, "number": (int, float),
+                       "boolean": bool, "array": list}[expected]
+        valid = isinstance(value, python_type)
+        # bool is an int in Python, but not JSON Schema integer.
+        if expected in {"integer", "number"} and isinstance(value, bool):
+            valid = False
+        if not valid:
+            raise ValueError(f"{path} must be {expected}")
+    if "enum" in schema and value not in schema["enum"]:
+        raise ValueError(f"{path} must be one of {schema['enum']}")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if "minimum" in schema and value < schema["minimum"]:
+            raise ValueError(f"{path} must be >= {schema['minimum']}")
+        if "maximum" in schema and value > schema["maximum"]:
+            raise ValueError(f"{path} must be <= {schema['maximum']}")
+    if isinstance(value, list) and "items" in schema:
+        for index, item in enumerate(value):
+            _validate_value(item, schema["items"], f"{path}[{index}]")
+
+
 def _targets_from_arguments(spec: FeatureSpec, values: Any) -> tuple[ConnectionTarget, ...]:
     if values is None or values == []:
         if not spec.supports_local:
@@ -75,6 +114,8 @@ def request_from_tool_arguments(feature: str, arguments: Any) -> RunRequest:
     unknown_options = sorted(set(options) - set(spec.option_names))
     if unknown_options:
         raise ValueError(f"unknown options: {', '.join(unknown_options)}")
+    for name, value in options.items():
+        _validate_option(name, value)
     return RunRequest(
         feature=feature,
         targets=_targets_from_arguments(spec, arguments.get("targets")),

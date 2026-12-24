@@ -1,32 +1,23 @@
 from sprinkler.arguments import get_args
 from sprinkler.base.log import RunLog
-from sprinkler.connect.connection_runner import normalize_commands
+from sprinkler.connect.connection_runner import CONNECTION_TYPE_BY_KIND, normalize_commands
 from sprinkler.connect.targets import TargetContext
 from sprinkler.execution import RunRequest, RunResult, execute_commands
 from sprinkler.utils.utils import positive_int_or_default
 
 CONNECTION_MODES = {
-    "cpu_os": {"connection_type": "ssh_os", "target_type": "cpu_os"},
-    "cpu_bmc": {"connection_type": "ssh_bmc", "target_type": "cpu_bmc"},
-    "cpu_1213": {"connection_type": "cpu_1213", "target_type": "cpu_1213"},
-    "npu_bmc": {"connection_type": "ssh_bmc", "target_type": "npu_bmc"},
-    "npu_1213": {"connection_type": "npu_1213", "target_type": "npu_1213"},
-    "sfu_bmc": {"connection_type": "ssh_bmc", "target_type": "sfu_bmc"},
-    "sfu_com": {"connection_type": "telnet_com", "target_type": "sfu_com"},
-    "roce_bmc": {"connection_type": "ssh_bmc", "target_type": "roce_bmc"},
-    "roce_com": {"connection_type": "telnet_com", "target_type": "roce_com"},
-    "smn_os": {"connection_type": "ssh_os", "target_type": "smn_os"},
-    "smn_bmc": {"connection_type": "ssh_os", "target_type": "smn_bmc"},
-    "5808_front": {"connection_type": "ssh_switch", "target_type": "5808_front"},
-    "npu_os": {"connection_type": "npu_os", "target_type": "npu_os"},
-    # SMN serial port run commands (handled directly via smn_1213_bmc_execute)
+    kind: {"connection_type": connection_type, "target_type": kind}
+    for kind, connection_type in CONNECTION_TYPE_BY_KIND.items()
+}
+# SMN serial port run commands (handled directly via smn_1213_bmc_execute)
+CONNECTION_MODES.update({
     "cpu_1213_smn": {"connection_type": "smn_1213_bmc"},
     "npu_1213_smn": {"connection_type": "smn_1213_bmc"},
     "sfu_com_smn": {"connection_type": "smn_1213_bmc"},
     "cpu_bmc_smn": {"connection_type": "smn_1213_bmc"},
     "npu_bmc_smn": {"connection_type": "smn_1213_bmc"},
     "sfu_bmc_smn": {"connection_type": "smn_1213_bmc"},
-}
+})
 
 LOCAL_CONNECT_MODES = {"cpu_os", "npu_os"}
 

@@ -1,13 +1,10 @@
 from sprinkler.base.log import RunLog
 from sprinkler.connect.base import ResultProcessor
-from sprinkler.connect.ssh.bmc import SSHBMCConnector
-from sprinkler.connect.ssh.os import SSHOSConnector
 from sprinkler.connect.targets import TargetContext
-from sprinkler.connect.telnet.com import TelnetCOMConnector
-from sprinkler.concurrency import run_parallel
 from sprinkler.execution import (
     RunRequest,
     RunResult,
+    execute_commands,
     register_feature,
     run_feature,
 )
@@ -15,6 +12,25 @@ from sprinkler.utils.utils import positive_int_or_default
 
 
 CHECK_ID = "ssh_check"
+CHECK_MARKER = "__SPRINKLER_SSH_OK__"
+ASSET_CATEGORY_BY_KIND = {
+    "cpu_os": "cpu",
+    "cpu_bmc": "cpu",
+    "npu_bmc": "npu",
+    "sfu_bmc": "sfu",
+    "sfu_com": "sfu",
+    "roce_bmc": "RoCE",
+    "roce_com": "RoCE",
+}
+ENDPOINT_BY_KIND = {
+    "cpu_os": "os",
+    "cpu_bmc": "bmc",
+    "npu_bmc": "bmc",
+    "sfu_bmc": "bmc",
+    "sfu_com": "com",
+    "roce_bmc": "bmc",
+    "roce_com": "com",
+}
 
 
 class SSHCheckResultView:
@@ -69,105 +85,31 @@ class SSHCheckTargetSelector:
         return (target_type,)
 
 
-class SSHCheckRunner:
-    CHECK_MARKER = "__SPRINKLER_SSH_OK__"
-    CONNECTOR_BY_KIND = {
-        "cpu_os": SSHOSConnector,
-        "cpu_bmc": SSHBMCConnector,
-        "npu_bmc": SSHBMCConnector,
-        "sfu_bmc": SSHBMCConnector,
-        "sfu_com": TelnetCOMConnector,
-        "roce_bmc": SSHBMCConnector,
-        "roce_com": TelnetCOMConnector,
-    }
-    ASSET_CATEGORY_BY_KIND = {
-        "cpu_os": "cpu",
-        "cpu_bmc": "cpu",
-        "npu_bmc": "npu",
-        "sfu_bmc": "sfu",
-        "sfu_com": "sfu",
-        "roce_bmc": "RoCE",
-        "roce_com": "RoCE",
-    }
-    ENDPOINT_BY_KIND = {
-        "cpu_os": "os",
-        "cpu_bmc": "bmc",
-        "npu_bmc": "bmc",
-        "sfu_bmc": "bmc",
-        "sfu_com": "com",
-        "roce_bmc": "bmc",
-        "roce_com": "com",
-    }
+def _check_result(target, result: dict):
+    item = dict(result)
+    meta = dict(target.meta or {})
+    kind = str(meta.get("kind") or "cpu_os")
+    item["target"] = item.get("target") or target.label()
+    item["host"] = item.get("host") or target.host
+    item["port"] = item.get("port") or target.port
+    item["user"] = item.get("user") or target.user
+    ok = bool(result.get("ok")) and CHECK_MARKER in str(result.get("stdout") or "")
+    category = "ok" if ok else str(result.get("error_type") or "unknown")
+    reason = "login ok" if ok else ResultProcessor().first_reason(result)
+    if result.get("ok") and not ok:
+        category = "command"
+        reason = "check marker missing"
 
-    def __init__(self, args=None, run_log=None):
-        self.args = args
-        self.run_log = run_log
-        self.result_processor = ResultProcessor()
-        self.connectors = {}
-
-    def run(self, targets):
-        target_list = list(targets or [])
-        if not target_list:
-            raise ValueError("targets cannot be empty")
-
-        for target in target_list:
-            self.connector_for(target)
-
-        parallel = min(positive_int_or_default(getattr(self.args, "parallel", 8), 8, "-parallel"), len(target_list))
-        checked = run_parallel(
-            target_list, self._check_target, workers=parallel, label="ssh-check")
-
-        results = []
-        for target, raw_results, check_results in checked:
-            if self.run_log is not None:
-                self.run_log.write_target_results(target.label(), raw_results)
-                self.run_log.write_target_results(target.label(), check_results)
-            results.extend(check_results)
-        return results
-
-    def _check_target(self, target):
-        connector = self.connector_for(target)
-        raw_results = connector.run_target(target, [self.check_command(target)])
-        check_results = [self._check_result(target, result) for result in raw_results]
-        return target, raw_results, check_results
-
-    def connector_for(self, target):
-        kind = str((target.meta or {}).get("kind") or "cpu_os")
-        connector_class = self.CONNECTOR_BY_KIND.get(kind)
-        if connector_class is None:
-            raise ValueError(f"no connector for target type: {kind}")
-        if kind not in self.connectors:
-            self.connectors[kind] = connector_class(args=self.args, result_processor=self.result_processor)
-        return self.connectors[kind]
-
-    def check_command(self, target):
-        return f"echo {self.CHECK_MARKER}"
-
-    def _check_result(self, target, result: dict):
-        item = dict(result)
-        meta = dict(target.meta or {})
-        kind = str(meta.get("kind") or "cpu_os")
-        item["target"] = item.get("target") or target.label()
-        item["host"] = item.get("host") or target.host
-        item["port"] = item.get("port") or target.port
-        item["user"] = item.get("user") or target.user
-        ok = bool(result.get("ok")) and self.CHECK_MARKER in str(result.get("stdout") or "")
-        category = "ok" if ok else str(result.get("error_type") or "unknown")
-        reason = "login ok" if ok else self.result_processor.first_reason(result)
-        if result.get("ok") and not ok:
-            category = "command"
-            reason = "check marker missing"
-
-        item["ok"] = ok
-        item["category"] = category
-        item["reason"] = reason
-        item["sheet"] = meta.get("sheet") or meta.get("cabinet_name") or ""
-        item["subsystem"] = meta.get("subsystem") or kind
-        item["asset_category"] = meta.get("asset_category") or self.ASSET_CATEGORY_BY_KIND.get(kind, "")
-        item["endpoint"] = meta.get("endpoint") or self.ENDPOINT_BY_KIND.get(kind, "")
-        item["tcp_ok"] = None
-        item["ssh_ok"] = bool(result.get("ok"))
-        return item
+    item["ok"] = ok
+    item["category"] = category
+    item["reason"] = reason
+    item["sheet"] = meta.get("sheet") or meta.get("cabinet_name") or ""
+    item["subsystem"] = meta.get("subsystem") or kind
+    item["asset_category"] = meta.get("asset_category") or ASSET_CATEGORY_BY_KIND.get(kind, "")
+    item["endpoint"] = meta.get("endpoint") or ENDPOINT_BY_KIND.get(kind, "")
+    item["tcp_ok"] = None
+    item["ssh_ok"] = bool(result.get("ok"))
+    return item
 
 
 def execute(args):
@@ -201,7 +143,12 @@ def _build_request(args, targets):
 @register_feature("ssh_check", target_type="cpu_os", supports_local=False)
 def _run_request(request, run_log=None):
     try:
-        results = SSHCheckRunner(args=request, run_log=run_log).run(list(request.targets))
+        raw_results = execute_commands(request, [f"echo {CHECK_MARKER}"], run_log=run_log)
+        if len(raw_results or []) != len(request.targets):
+            raise ValueError(
+                f"执行结果数量异常: 期望 {len(request.targets)}，实际 {len(raw_results or [])}")
+        results = [_check_result(target, result)
+                   for target, result in zip(request.targets, raw_results)]
     except Exception as exc:
         return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
     errors = [

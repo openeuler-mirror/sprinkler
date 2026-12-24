@@ -7,7 +7,11 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
-from sprinkler.connect.connection_runner import create_runner
+from sprinkler.connect.connection_runner import (
+    CONNECTION_TYPE_BY_KIND,
+    create_runner,
+    make_connector,
+)
 from sprinkler.connect.targets import ConnectionTarget
 from sprinkler.concurrency import parallel_scope
 
@@ -145,6 +149,33 @@ def run_feature(request: RunRequest, run_log=None) -> RunResult:
         return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
 
 
+def _connection_type_for(target, default):
+    if target.is_local:
+        return "local_os"
+    kind = str((target.meta or {}).get("kind") or "")
+    if not kind:
+        return default
+    if kind not in CONNECTION_TYPE_BY_KIND:
+        raise ValueError(f"unknown target kind: {kind}")
+    return CONNECTION_TYPE_BY_KIND[kind]
+
+
+def create_target_runner(args, run_log=None, default_connection_type="ssh_os", targets=()):
+    """Create a runner that picks a local/SSH-style connector for each target."""
+    connectors = {}
+
+    def connector_for(target):
+        connection_type = _connection_type_for(target, default_connection_type)
+        if connection_type not in connectors:
+            connectors[connection_type] = make_connector(
+                connection_type, args=args, run_log=run_log)
+        return connectors[connection_type]
+
+    for target in targets:
+        connector_for(target)
+    return create_runner(args=args, run_log=run_log, connector_factory=connector_for)
+
+
 def create_request_runner(request: RunRequest, run_log=None):
     local_flags = [target.is_local for target in request.targets]
     if any(local_flags) and not all(local_flags):
@@ -153,10 +184,9 @@ def create_request_runner(request: RunRequest, run_log=None):
         parallel=request.parallel, timeout=request.timeout,
         connect_timeout=request.connect_timeout,
     )
-    return create_runner(
-        args=execution_args, run_log=run_log,
-        connection_type="local_os" if all(local_flags) else request.connection_type,
-    )
+    return create_target_runner(
+        execution_args, run_log=run_log,
+        default_connection_type=request.connection_type, targets=request.targets)
 
 
 def execute_commands(request: RunRequest, commands, on_result=None, run_log=None):

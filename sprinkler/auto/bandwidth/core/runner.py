@@ -469,6 +469,9 @@ def _run_remote_control_bandwidth(request, settings, run_log):
             target_settings = SimpleNamespace(**vars(settings))
             target_settings._snapshot = snapshot
             target_settings._request = target_request
+            if target.is_local and any(mode in {"h2d", "d2h"}
+                                       for mode in getattr(settings, "bandwidth_modes", [])):
+                check_cpu_hugepages(run_log)
             results = run_urma_bandwidth(target_settings, run_log) or []
         except Exception as exc:
             target_errors.append(str(exc))
@@ -512,14 +515,9 @@ def urma_bandwidth_request(request, run_log=None):
             return RunResult(
                 feature=request.feature, ok=False,
                 errors=["-mode uboe-xboard 已迁移到 -cluster-bw，当前暂不支持"])
-        if any(not target.is_local for target in request.targets):
-            return _run_remote_control_bandwidth(request, args, run_log)
-        results = run_urma_bandwidth(args, run_log) or []
+        return _run_remote_control_bandwidth(request, args, run_log)
     except Exception as exc:
         return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
-    ok = bool(results) and all(run_log.formatter.result_ok(result) for result in results)
-    return RunResult(feature=request.feature, ok=ok, targets=list(results),
-                     data={"rc": 0 if ok else 1})
 
 
 def urma_bandwidth_execute(args):

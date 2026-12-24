@@ -367,7 +367,7 @@ def _print_summary(executions: Sequence[NpuExecution], log_dir: Path, command_fi
     print("完整日志: {}".format(log_dir))
 
 
-def execute_npu(args=None) -> int:
+def execute_npu(args=None, timeout=None) -> int:
     """-execute-npu 入口。返回 0 全成功 / 1 有命令失败 / 2 无法执行。"""
     args = args if args is not None else get_args()
     raw = getattr(args, "execute_npu", None)
@@ -418,7 +418,7 @@ def execute_npu(args=None) -> int:
             _c("部分不可达:", Colors.YELLOW), len(reachable)))
         print()
 
-    timeout = _command_timeout()
+    timeout = int(timeout) if timeout is not None else _command_timeout()
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     log_dir = default_log_root() / "execute_npu" / stamp
 
@@ -459,13 +459,17 @@ def _request_from_args(args):
     rank = str(getattr(args, "rank", "") or "").strip()
     if rank and (rank != "0-7" or option_passed("-rank")):
         options["rank"] = rank
+    kwargs = {}
+    if not option_passed("-timeout"):
+        kwargs["timeout"] = _command_timeout()
     return request_from_args(
-        args, "execute_npu", options=options)
+        args, "execute_npu", options=options, **kwargs)
 
 
 @register_feature(
     "execute_npu", target_type="cpu_os", supports_local=True,
-    option_names=("command_file", "rank"), connection_type="ssh_os")
+    option_names=("command_file", "rank"), connection_type="ssh_os",
+    default_timeout=DEFAULT_COMMAND_TIMEOUT)
 def _run_request(request, run_log=None):
     if any(not target.is_local for target in request.targets):
         return _run_remote_request(request)
@@ -473,7 +477,7 @@ def _run_request(request, run_log=None):
                            rank=request.options.get("rank", ""))
     output = io.StringIO()
     with redirect_stdout(output):
-        rc = execute_npu(args)
+        rc = execute_npu(args, timeout=request.timeout)
     return RunResult(
         feature=request.feature, ok=rc == EXIT_OK,
         data={"rc": rc, "output": output.getvalue()},
@@ -564,7 +568,7 @@ def _execute_npu_remote(request, command_file, commands):
     print("  目标 NPU: {} 台 ({})".format(len(aliases), " ".join(aliases)))
     print()
 
-    timeout = _command_timeout()
+    timeout = request.timeout
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     log_root = default_log_root() / "execute_npu" / stamp
     all_ok = True

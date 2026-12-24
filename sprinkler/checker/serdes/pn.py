@@ -178,7 +178,8 @@ class PnCheckRunner:
         self.ports = resolve_ports(self.mode, getattr(args, "pn_ports", "all"))
         self.directions = list(DIRECTIONS)
         self.serdes_bin = DEFAULT_SERDES_BIN
-        self.timeout = DEFAULT_TIMEOUT
+        self.timeout = positive_int_or_default(
+            getattr(args, "timeout", None), DEFAULT_TIMEOUT, "-timeout")
 
     @property
     def lanes(self):
@@ -410,7 +411,7 @@ def _request_from_args(args):
 @register_feature(
     "pn_check", target_type="cpu_os", supports_local=True,
     option_names=("rank", "udie", "port_mode", "pn_ports"),
-    connection_type="ssh_os")
+    connection_type="ssh_os", default_timeout=DEFAULT_TIMEOUT)
 def _run_request(request, run_log=None):
     if any(not target.is_local for target in request.targets):
         return _run_remote_request(request, run_log=run_log)
@@ -420,6 +421,7 @@ def _run_request(request, run_log=None):
         port_mode=request.options.get("port_mode", "x2"),
         pn_ports=request.options.get("pn_ports", "all"),
         parallel=request.parallel,
+        timeout=request.timeout,
     )
     rc = pn_check_execute(args, run_log=run_log)
     return RunResult(
@@ -436,6 +438,7 @@ def _run_remote_request(request, run_log=None):
         port_mode=request.options.get("port_mode", "x2"),
         pn_ports=request.options.get("pn_ports", "all"),
         parallel=request.parallel,
+        timeout=request.timeout,
     )
     if run_log is None:
         run_log = RunLog(args, default_check_id=CHECK_ID)
@@ -578,7 +581,7 @@ def _fetch_remote_pn_outcomes(request, target, runner, items, run_log):
             return {}, []
         try:
             results = execute_commands(
-                replace(request, targets=(target,), timeout=runner.timeout, parallel=1),
+                replace(request, targets=(target,), timeout=request.timeout, parallel=1),
                 [commands]) or []
         except Exception as exc:
             return {}, [f"[{target.host}] {item.get('target')} 执行 PN 命令失败: {exc}"]
@@ -591,7 +594,7 @@ def _fetch_remote_pn_outcomes(request, target, runner, items, run_log):
             outcome = dict(result or {})
             if outcome.get("error_type") == "timeout":
                 outcome = {**outcome, "rc": 124,
-                           "stderr": outcome.get("stderr") or f"timeout after {runner.timeout}s"}
+                           "stderr": outcome.get("stderr") or f"timeout after {request.timeout}s"}
             elif not outcome.get("ok") and not outcome.get("rc"):
                 outcome["rc"] = 125
             outcomes[(eid, command)] = outcome

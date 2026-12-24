@@ -16,6 +16,7 @@ from sprinkler.execution import (
     run_feature,
 )
 from sprinkler.mcp_schemas import FEATURE_DESCRIPTIONS, OPTION_SCHEMAS
+from sprinkler.utils.password_prompt import noninteractive
 
 _TOP_LEVEL_FIELDS = {"targets", "options", "parallel", "timeout", "connect_timeout"}
 _TARGET_FIELDS = {"name", "host", "port", "user", "password", "kind"}
@@ -89,7 +90,8 @@ def call_feature_tool(feature: str, arguments: Any = None) -> dict:
     """Return a JSON-serializable RunResult for an MCP tools/call request."""
     try:
         request = request_from_tool_arguments(feature, arguments)
-        return run_feature(request).to_dict()
+        with noninteractive():
+            return run_feature(request).to_dict()
     except Exception as exc:
         return RunResult(feature=str(feature), ok=False, errors=[str(exc)]).to_dict()
 

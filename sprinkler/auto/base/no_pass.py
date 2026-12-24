@@ -954,14 +954,6 @@ def _remote_no_pass_target(request, target, password, root_password):
                 return False, [f"{target.host}: public key missing"]
             pub_key = pub_key.strip()
 
-            askpass_path = f"/tmp/sprinkler_nopass_askpass_{os.getpid()}.sh"
-            askpass_script = "#!/bin/sh\nprintf '%s\\n' {}\n".format(shlex.quote(password))
-            rc, _out, err = _paramiko_exec(
-                client, "umask 077; : > {}".format(shlex.quote(askpass_path)), 15)
-            if rc != 0:
-                raise RuntimeError(f"创建 askpass 文件失败: {err or rc}")
-            _sftp_write_text(sftp, askpass_path, askpass_script, mode=0o700)
-
             entries = []
             ssh_config_text = ""
             for idx, (rank, raw) in enumerate(sorted(pairs.items()), 1):
@@ -1023,7 +1015,14 @@ def _remote_no_pass_target(request, target, password, root_password):
                     return report({"kind": "ssh_fail", "host": host_alias,
                                    "line": f"{prefix}  失败(处理异常: {exc})"})
 
+            askpass_path = f"/tmp/sprinkler_nopass_askpass_{os.getpid()}.sh"
+            askpass_script = "#!/bin/sh\nprintf '%s\\n' {}\n".format(shlex.quote(password))
             try:
+                rc, _out, err = _paramiko_exec(
+                    client, "umask 077; : > {}".format(shlex.quote(askpass_path)), 15)
+                if rc != 0:
+                    raise RuntimeError(f"创建 askpass 文件失败: {err or rc}")
+                _sftp_write_text(sftp, askpass_path, askpass_script, mode=0o700)
                 results = run_parallel(entries, process_pair, workers=workers,
                                        label="no-pass")
             finally:

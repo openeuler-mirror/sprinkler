@@ -34,6 +34,7 @@ from sprinkler.base.log import RunLog
 from sprinkler.cli_adapter import request_from_args
 from sprinkler.connect.targets import TargetContext
 from sprinkler.execution import RunResult, register_feature, run_feature
+from sprinkler.utils.password_prompt import is_noninteractive
 from sprinkler.utils.ssh_probe import SSH_PROBE_OPTIONS, last_line
 
 
@@ -42,6 +43,7 @@ class NodeCred:
     host: str
     user: str
     password: str
+    port: int = 22
 
 
 class NodeResult(NamedTuple):
@@ -90,9 +92,9 @@ def _resolve_targets(args: Any) -> list[NodeCred]:
         for node in request_nodes:
             if not node.host or not _validate_ip(node.host):
                 continue
-            if (node.host, node.user) in seen:
+            if (node.host, node.port, node.user) in seen:
                 continue
-            seen.add((node.host, node.user))
+            seen.add((node.host, node.port, node.user))
             result.append(node)
         if not result:
             raise ValueError("未解析到任何目标IP")
@@ -110,10 +112,11 @@ def _resolve_targets(args: Any) -> list[NodeCred]:
     for t in targets:
         if not t.host or not _validate_ip(t.host):
             continue
-        cred = NodeCred(host=t.host, user=t.user or "root", password=t.password or "")
-        if (cred.host, cred.user) in seen:
+        cred = NodeCred(host=t.host, user=t.user or "root", password=t.password or "",
+                        port=t.port)
+        if (cred.host, cred.port, cred.user) in seen:
             continue
-        seen.add((cred.host, cred.user))
+        seen.add((cred.host, cred.port, cred.user))
         result.append(cred)
 
     if not result:
@@ -332,13 +335,13 @@ def _open_ssh(cred: NodeCred, use_password: bool = False):
     try:
         client.connect(
             hostname=cred.host,
-            port=22,
+            port=cred.port,
             username=cred.user,
             password=cred.password if use_password else None,
             timeout=10,
             auth_timeout=10,
             look_for_keys=not use_password,
-            allow_agent=False,
+            allow_agent=not use_password,
         )
     except Exception:
         client.close()
@@ -410,7 +413,8 @@ def _append_keys(client, keys: list[str], timeout: int = 30) -> tuple[bool, str,
     return True, out, ""
 
 
-def _default_ssh_check(host: str, user: str, timeout: int = 10) -> tuple[bool, str, bool]:
+def _default_ssh_check(host: str, user: str, timeout: int = 10,
+                       port: int = 22) -> tuple[bool, str, bool]:
     """用系统 ssh 的默认密钥集合复核免密；返回 (通过, 详情, 是否可执行)。
 
     使用 -F none 忽略 ~/.ssh/config，不读写 known_hosts，避免误判或修改用户信任配置。
@@ -418,6 +422,7 @@ def _default_ssh_check(host: str, user: str, timeout: int = 10) -> tuple[bool, s
     cmd = [
         "ssh", "-F", "none", *SSH_PROBE_OPTIONS,
         "-o", "ConnectTimeout=5",
+        "-p", str(port),
         f"{user}@{host}", "true",
     ]
     try:
@@ -493,6 +498,8 @@ def _password_shell_warning(cred: NodeCred, node_text: str) -> str:
 
 def _interactive_available() -> bool:
     """判断能否交互式输入密码（与 getpass 的平台行为一致）。"""
+    if is_noninteractive():
+        return False
     if os.name == "nt":
         return bool(getattr(sys.stdin, "isatty", lambda: False)())
     try:
@@ -502,20 +509,34 @@ def _interactive_available() -> bool:
         return False
 
 
+def _key_auth_works(node: NodeCred) -> bool:
+    try:
+        client = _open_ssh(node)
+    except Exception:
+        return False
+    client.close()
+    return True
+
+
 def _fill_passwords(nodes: list[NodeCred], run_log: RunLog) -> bool:
-    """为缺少密码的节点获取统一密码；非交互终端直接失败。"""
+    """先尝试密钥/agent 认证，只为无法用密钥登录的节点获取统一密码。"""
     missing = [node for node in nodes if not node.password]
     if not missing:
         return True
     if not _interactive_available():
-        run_log.fail(f"{len(missing)} 个节点缺少密码，且当前不是交互终端；"
-                     f"请通过 -node 或 -pwd 提供密码")
-        return False
-    prompt = ("请输入所有服务器的统一密码: " if len(missing) == len(nodes)
+        # MCP/非交互调用可能只配置了密钥或 SSH agent，交给后续认证流程尝试。
+        return True
+    key_ok = run_parallel(
+        missing, _key_auth_works, workers=min(len(missing), 8),
+        label="nopass-key-check")
+    need = [node for node, ok in zip(missing, key_ok) if not ok]
+    if not need:
+        return True
+    prompt = ("请输入所有服务器的统一密码: " if len(need) == len(nodes)
               else "部分节点缺少密码，请输入统一密码（已有密码的节点将使用其自身密码）: ")
     password = getpass.getpass(prompt)
     print()
-    for node in missing:
+    for node in need:
         node.password = password
     return True
 
@@ -613,27 +634,29 @@ def _install_peer_keys(cred: NodeCred, peers: list[tuple[str, str]],
 
 
 def _build_verify_script(local_user: str, local_ip: str,
-                         peers: list[tuple[str, str, int]]) -> str:
+                         peers: list[tuple[str, str, int, int]]) -> str:
     """生成在节点上执行的免密验证脚本，输出 `OK|FAIL <标记>`。"""
     ssh = ("ssh -n -o BatchMode=yes -o StrictHostKeyChecking=no "
            "-o UserKnownHostsFile=/dev/null -o PreferredAuthentications=publickey "
            "-o ConnectTimeout=5 -o LogLevel=ERROR")
     parts = [
         "check() {",
-        f'if {ssh} "$1@$2" true >/dev/null 2>&1; then echo "OK $3"; '
-        'else echo "FAIL $3"; fi;',
+        f'if {ssh} -p "$3" "$1@$2" true >/dev/null 2>&1; then echo "OK $4"; '
+        'else echo "FAIL $4"; fi;',
         "};",
     ]
     if local_ip:
-        parts.append(f"check {shlex.quote(local_user)} {shlex.quote(local_ip)} reverse;")
+        parts.append(
+            f"check {shlex.quote(local_user)} {shlex.quote(local_ip)} 22 reverse;")
     else:
         parts.append('echo "FAIL reverse";')
-    for user, host, peer_idx in peers:
-        parts.append(f"check {shlex.quote(user)} {shlex.quote(host)} peer:{peer_idx};")
+    for user, host, port, peer_idx in peers:
+        parts.append(
+            f"check {shlex.quote(user)} {shlex.quote(host)} {int(port)} peer:{peer_idx};")
     return " ".join(parts)
 
 
-def _verify_node(cred: NodeCred, peers: list[tuple[str, str, int]],
+def _verify_node(cred: NodeCred, peers: list[tuple[str, str, int, int]],
                  run_log: RunLog) -> VerifyResult:
     """用真实 SSH 登录验证单个节点：本机→节点、节点→本机、节点→其它节点。"""
     local_ip_raw = _local_ip_towards(cred.host)
@@ -674,14 +697,15 @@ def _verify_node(cred: NodeCred, peers: list[tuple[str, str, int]],
                f"{cred.host} -> {local_ip} {'验证成功' if reverse_ok else '验证失败'}")
 
     mutual_pass = 0
-    for _user, host, peer_idx in peers:
+    for _user, host, _port, peer_idx in peers:
         ok = results.get(f"peer:{peer_idx}", False)
         mutual_pass += ok
         run_log.log("PASS" if ok else "FAIL",
                    f"{cred.host} -> {host} {'验证成功' if ok else '验证失败'}")
 
     # 贴近日常使用的复核：系统 ssh 使用默认密钥集合，不带 -i / IdentitiesOnly。
-    default_ok, default_detail, ssh_available = _default_ssh_check(cred.host, cred.user)
+    default_ok, default_detail, ssh_available = _default_ssh_check(
+        cred.host, cred.user, port=cred.port)
     if not ssh_available:
         run_log.log("INFO",
                    f"{local_ip} -> {cred.host} 默认 ssh 复核跳过（{default_detail}）")
@@ -765,10 +789,11 @@ def cluster_nopass(args: Any) -> int:
     run_log.info("")
     run_log.info("验证阶段：真实登录验证配置结果")
 
-    def verify_peers_for(idx: int) -> list[tuple[str, str, int]]:
+    def verify_peers_for(idx: int) -> list[tuple[str, str, int, int]]:
         if not all_p2p:
             return []
-        return [(peer.user, peer.host, j) for j, peer in enumerate(nodes, 1) if j != idx]
+        return [(peer.user, peer.host, peer.port, j)
+                for j, peer in enumerate(nodes, 1) if j != idx]
 
     verify_results = _run_parallel(
         nodes,
@@ -817,7 +842,7 @@ def _args_from_request(request):
     args.parallel = request.parallel
     args._request_nodes = [
         NodeCred(host=str(target.host).strip(), user=target.user or "root",
-                 password=target.password or "")
+                 password=target.password or "", port=target.port)
         for target in request.targets
     ]
     args.ip = ",".join(

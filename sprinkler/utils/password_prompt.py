@@ -24,6 +24,11 @@ def noninteractive():
         _noninteractive.reset(token)
 
 
+def is_noninteractive() -> bool:
+    """True inside a noninteractive() scope."""
+    return _noninteractive.get()
+
+
 def prompt_password(category: str, label: str = "") -> str:
     """提示用户输入密码并缓存该类别；非交互终端返回空串。"""
     category = str(category or "default")

@@ -7,14 +7,11 @@ from sprinkler.auto.bandwidth.common import mode_list
 from sprinkler.auto.bandwidth.planning.eid_pairs import (
     EidPairPlanContext,
     PAIR_REQUEST_OPTIONS,
-    host_device_eid_pairs,
+    PairPlanSnapshot,
     partition_executable_pairs,
 )
 from sprinkler.auto.bandwidth.planning.ping_check import PingCheckRunner
-from sprinkler.auto.bandwidth.topology.inventory import (
-    ClusterInventoryCollector,
-    local_xboard_pairs_from_inventory,
-)
+from sprinkler.auto.bandwidth.topology.inventory import ClusterInventoryCollector
 from sprinkler.base.ranges import parse_range
 from sprinkler.connect.base import ResultProcessor
 from sprinkler.connect.ssh import SSHOSConnector
@@ -53,7 +50,7 @@ def _host_pairs_by_rank(topology, host_device_pairs):
 
 
 def build_remote_ping_pairs(topology, host_device_pairs, inventory, target, ranks, modes,
-                            *, d2d_mode="many-to-one", d2d_main=None):
+                            *, d2d_mode="many-to-one", d2d_main=None, options=None):
     available = sorted(topology.entries)
     missing = [rank for rank in ranks if rank not in topology.entries]
     if missing:
@@ -68,31 +65,42 @@ def build_remote_ping_pairs(topology, host_device_pairs, inventory, target, rank
             raise ValueError(
                 f"host/device EID missing on {target.label()} for ranks {missing_eid}")
 
-    pairs = []
-    for mode in modes:
-        if mode in {"h2d", "d2h"}:
-            pairs.extend(host_device_eid_pairs(mode, ranks, by_rank))
-        else:
-            pairs.extend(local_xboard_pairs_from_inventory(
-                topology, inventory, ranks, link_mode="all",
-                d2d_mode=d2d_mode, master_rank=d2d_main))
+    plan_options = dict(options or {})
+    plan_options["rank"] = ",".join(str(rank) for rank in ranks)
+    plan_options["mode"] = ",".join(modes)
+    if not plan_options.get("d2d_mode"):
+        plan_options["d2d_mode"] = d2d_mode
+    if plan_options.get("d2d_main") is None:
+        plan_options["d2d_main"] = d2d_main
+    snapshot = PairPlanSnapshot(
+        topology=topology, host_device_pairs=by_rank, inventory=inventory, target=target)
+    _, _, pairs = EidPairPlanContext.from_snapshot(snapshot, plan_options).plan()
     for pair in pairs:
         pair["execution_host"] = target.host
     return pairs
+
+
+def _pair_plan_options(args, ranks, modes):
+    """Copy every exposed pair option so remote planning matches local planning."""
+    options = {name: getattr(args, name) for name in PAIR_REQUEST_OPTIONS
+               if hasattr(args, name)}
+    options["rank"] = ",".join(str(rank) for rank in ranks)
+    options["mode"] = ",".join(modes)
+    return options
 
 
 def collect_remote_ping_pairs(args, targets, ranks, modes):
     manager = SSHOSConnector(args=args, result_processor=ResultProcessor())
     collector = ClusterInventoryCollector(args, manager)
     pairs = []
+    options = _pair_plan_options(args, ranks, modes)
     for target in targets:
         with closing(manager.connect_client(target)) as client:
             topology, host_device_pairs, inventory = collector.collect_host_with_client(
                 client, target, local_fallback=False)
         pairs.extend(build_remote_ping_pairs(
             topology, host_device_pairs, inventory, target, ranks, modes,
-            d2d_mode=getattr(args, "d2d_mode", "many-to-one"),
-            d2d_main=getattr(args, "d2d_main", None)))
+            options=options))
     return pairs
 
 
@@ -117,12 +125,11 @@ def run_remote_ping_check(args, run_log=None, on_result=None, mode=None, targets
 
 
 def _settings_from_request(request, options):
-    return SimpleNamespace(
-        parallel=request.parallel, timeout=request.timeout,
-        connect_timeout=request.connect_timeout,
-        d2d_mode=str(options.get("d2d_mode") or "many-to-one"),
-        d2d_main=options.get("d2d_main"),
-    )
+    settings = SimpleNamespace(**dict(options))
+    settings.parallel = request.parallel
+    settings.timeout = request.timeout
+    settings.connect_timeout = request.connect_timeout
+    return settings
 
 
 @register_feature(

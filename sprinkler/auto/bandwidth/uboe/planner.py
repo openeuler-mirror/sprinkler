@@ -51,20 +51,60 @@ def _run_traffic(args, run_log, pairs, remote_executor=None):
     return results
 
 
+def _remote_device_executor(args, target):
+    from sprinkler.connect.base import ResultProcessor
+    from sprinkler.connect.ssh import SSHOSConnector
+    from sprinkler.auto.bandwidth.uboe.remote import RemoteDeviceExecutor
+
+    manager = SSHOSConnector(args=args, result_processor=ResultProcessor())
+    return RemoteDeviceExecutor(manager, [target])
+
+
+def plan_uboe_for_target(args, target):
+    """Discover and plan local UBOE traffic on one remote target CPU OS."""
+    from sprinkler.auto.bandwidth.uboe.discovery import collect_remote_uboe_targets
+
+    executor = _remote_device_executor(args, target)
+    try:
+        targets = collect_remote_uboe_targets(
+            executor, target.host,
+            bond_ip_map=str(getattr(args, "bond_ip_map", "") or ""))
+        if not targets:
+            raise ValueError(
+                "-urma-bandwidth -mode uboe: no UBOE targets discovered on "
+                f"{target.host}")
+        ranks, pairs = plan_uboe_pairs(args, targets=targets)
+        for pair in pairs:
+            pair["client_cpu_host"] = target.host
+            pair["server_cpu_host"] = target.host
+        return ranks, pairs, executor
+    except Exception:
+        executor.close()
+        raise
+
+
 def run_uboe_bandwidth(args, run_log):
+    snapshot = getattr(args, "_snapshot", None)
+    if snapshot is not None and not snapshot.target.is_local:
+        ranks, pairs, executor = plan_uboe_for_target(args, snapshot.target)
+        try:
+            run_log.info(f"rank={','.join(str(rank) for rank in ranks)} pair_total={len(pairs)}")
+            return _run_traffic(args, run_log, pairs, remote_executor=executor)
+        finally:
+            executor.close()
     ranks, pairs = plan_uboe_pairs(args)
     run_log.info(f"rank={','.join(str(rank) for rank in ranks)} pair_total={len(pairs)}")
     return _run_traffic(args, run_log, pairs)
 
 
-def build_remote_executor(args):
+def build_remote_executor(args, targets=None):
     """Paramiko access to the peer cpu host(s) used by cross-board env pre-check."""
     try:
         from sprinkler.connect.base import ResultProcessor
         from sprinkler.connect.ssh import SSHOSConnector
         from sprinkler.auto.bandwidth.uboe.pairs import peer_cpu_targets
         from sprinkler.auto.bandwidth.uboe.remote import RemoteDeviceExecutor
-        targets = peer_cpu_targets(args)
+        targets = peer_cpu_targets(args, targets=targets)
         if not targets:
             return None
         manager = SSHOSConnector(args=args, result_processor=ResultProcessor())
@@ -73,11 +113,11 @@ def build_remote_executor(args):
         return None
 
 
-def run_uboe_xboard_bandwidth(args, run_log):
+def run_uboe_xboard_bandwidth(args, run_log, targets=None):
     from sprinkler.auto.bandwidth.uboe.pairs import plan_uboe_xboard_pairs
-    ranks, pairs = plan_uboe_xboard_pairs(args)
+    ranks, pairs = plan_uboe_xboard_pairs(args, targets=targets)
     run_log.info(f"phase=uboe-xboard rank={','.join(str(rank) for rank in ranks)} pair_total={len(pairs)}")
-    remote_executor = build_remote_executor(args)
+    remote_executor = build_remote_executor(args, targets=targets)
     try:
         return _run_traffic(args, run_log, pairs, remote_executor=remote_executor)
     finally:

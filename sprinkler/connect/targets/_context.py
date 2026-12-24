@@ -1,15 +1,42 @@
 """Target context - unified entry point for target resolution."""
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 from sprinkler.base.ranges import parse_range
-from sprinkler.connect.targets._base import CabinetRef, ConnectionTarget
+from sprinkler.connect.targets._base import (
+    LOCAL_TARGET_SOURCE,
+    CabinetRef,
+    ConnectionTarget,
+)
 from sprinkler.connect.targets._builder import TargetBuilder
 from sprinkler.connect.targets._ip_spec import NodeIpSpec
 from sprinkler.connect.targets._selector import TargetSelector
 from sprinkler.utils.utils import env_json_b64
+
+
+REMOTE_TARGET_ARGS = ("ip", "node", "sp", "ca", "xlsx", "remote_plan")
+
+
+def has_remote_target_selection(args) -> bool:
+    """True when args select remote targets instead of the local host."""
+    if any(str(getattr(args, name, "") or "").strip() for name in REMOTE_TARGET_ARGS):
+        return True
+    return bool(os.environ.get("SPRINKLER_REMOTE_PLAN_B64", "").strip())
+
+
+def local_target(target_type: str) -> ConnectionTarget:
+    try:
+        import pwd
+        user = pwd.getpwuid(os.geteuid()).pw_name
+    except Exception:
+        user = os.environ.get("USER") or "root"
+    return ConnectionTarget(
+        name="localhost", host="127.0.0.1", port=22, user=user, password="",
+        meta={"kind": target_type, "source": LOCAL_TARGET_SOURCE, "node": 0},
+    )
 
 
 class TargetContext:
@@ -62,6 +89,19 @@ class TargetContext:
         device_type, builder_name = self.TARGET_SPECS[target_type]
         return self._get_targets(target_type, device_type, getattr(self.builder, builder_name))
 
+    def get_run_targets(self, target_type: str, allow_local: bool = True):
+        """Return run targets; no remote selector means one local target."""
+        target_type = self._target_type(target_type)
+        if has_remote_target_selection(self.args):
+            return self.get_targets(target_type)
+        if not allow_local:
+            raise ValueError(f"{target_type} does not support local execution")
+        if target_type == self.NPU_OS_TARGET:
+            return self.get_targets(target_type)
+        if target_type not in self.TARGET_SPECS:
+            raise ValueError(f"target type {target_type or '<empty>'} does not support local execution")
+        return [local_target(target_type)]
+
     def get_targets_by_types(self, target_types):
         target_types = [self._target_type(target_type) for target_type in target_types]
         for target_type in target_types:
@@ -106,7 +146,12 @@ class TargetContext:
                 indexes = parse_range(local)
                 if not indexes:
                     raise ValueError(f"-local contains no valid indexes: {local}")
-                self._local_targets = [self.direct_values[i] for i in indexes if i < len(self.direct_values)]
+                targets = self._direct_targets("cpu_os")
+                missing = [i for i in indexes if i < 0 or i >= len(targets)]
+                if missing:
+                    available = f"0-{len(targets) - 1}" if targets else "none"
+                    raise ValueError(f"-local index {missing[0]} is outside target range {available}")
+                self._local_targets = [targets[i] for i in indexes]
             else:
                 selector = TargetSelector(self._local_args(local))
                 builder = TargetBuilder(selector.user, "")

@@ -6,8 +6,9 @@ import functools
 import inspect
 import subprocess
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Iterable, List, Optional, Sequence, Tuple
+
+from sprinkler.concurrency import run_parallel
 
 DEFAULT_PROBE_TIMEOUT = 5
 DEFAULT_PROBE_WORKERS = 8
@@ -90,15 +91,14 @@ def probe_many(aliases: Iterable[str], timeout: int = DEFAULT_PROBE_TIMEOUT,
     aliases = list(aliases)
     if not aliases:
         return []
-    results = {}
-    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(aliases)))) as pool:
-        futures = {pool.submit(probe_ssh, alias, timeout): alias for alias in aliases}
-        for future, alias in futures.items():
-            try:
-                results[alias] = future.result()
-            except Exception as exc:  # 单卡异常不影响整轮
-                results[alias] = (False, f"{type(exc).__name__}: {exc}")
-    return [(alias, *results[alias]) for alias in aliases]
+    def probe_one(alias):
+        try:
+            return probe_ssh(alias, timeout)
+        except Exception as exc:  # 单卡异常不应中断整轮探测
+            return (False, f"{type(exc).__name__}: {exc}")
+
+    results = run_parallel(aliases, probe_one, workers=workers, label="ssh-probe")
+    return [(alias, *result) for alias, result in zip(aliases, results)]
 
 
 def _c(text: str, color: str) -> str:

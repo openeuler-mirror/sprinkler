@@ -3,10 +3,10 @@ from __future__ import annotations
 import re
 import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Iterable, List, Sequence
 
 from sprinkler.connect.npu_access import npu_os_command
+from sprinkler.concurrency import run_parallel
 
 DEFAULT_UDIE = 0
 DEFAULT_MACROS = tuple(range(8))
@@ -160,12 +160,7 @@ def run_per_npu(items: Sequence[dict], build_commands: Callable[[dict], List[str
         return [run_command(item, command, timeout=timeout)
                 for command in build_commands(item)]
 
-    workers = max(1, min(int(parallel), len(items)))
-    if workers == 1:
-        batches = [one(item) for item in items]
-    else:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            batches = list(pool.map(one, items))
+    batches = run_parallel(items, one, workers=parallel, label="prbs")
     return [result for batch in batches for result in batch]
 
 

@@ -149,14 +149,20 @@ def _eid_port_number(eid32):
 
 # ── CLI flag detection ───────────────────────────────────────────────────────
 
-def _has_explicit_macros():
+def _has_explicit_option(args, attr, flag):
+    explicit = getattr(args, attr, None)
+    if explicit is not None:
+        return bool(explicit)
     from sprinkler.utils.utils import argv_has_flag
-    return argv_has_flag("-macros")
+    return argv_has_flag(flag)
 
 
-def _has_explicit_udie():
-    from sprinkler.utils.utils import argv_has_flag
-    return argv_has_flag("-udie")
+def _has_explicit_macros(args=None):
+    return _has_explicit_option(args, "_macros_explicit", "-macros")
+
+
+def _has_explicit_udie(args=None):
+    return _has_explicit_option(args, "_udie_explicit", "-udie")
 
 
 # ── rootinfo-based port discovery ────────────────────────────────────────────
@@ -206,7 +212,7 @@ def _parse_rootinfo_ports(addr_entries, machine_type):
     return {udie: sorted(macros) for udie, macros in sorted(result.items())}
 
 
-def discover_port_specs(args, run_log):
+def discover_port_specs(args, run_log, topology=None):
     """Discover physical port specs from rootinfo, applying user overrides.
 
     Parameters
@@ -233,15 +239,20 @@ def discover_port_specs(args, run_log):
     # Try loading rootinfo; fall back to empty discovery on failure
     discovered = {}
     try:
-        root_data = json.loads(
-            Path(DEFAULT_ROOTINFO).expanduser().read_text(encoding="utf-8", errors="ignore"))
+        if topology is not None:
+            root_data = getattr(topology, "_root_data", None)
+        else:
+            root_data = json.loads(
+                Path(DEFAULT_ROOTINFO).expanduser().read_text(encoding="utf-8", errors="ignore"))
+        if root_data is None:
+            raise ValueError("rootinfo unavailable")
         addr_entries = RootInfoTopology.rank_port_entries(root_data, cfg["net_layer"])
         discovered = _parse_rootinfo_ports(addr_entries, machine_type)
     except (OSError, ValueError):
         pass  # rootinfo unavailable — rely on user input
 
-    has_udie = _has_explicit_udie()
-    has_macros = _has_explicit_macros()
+    has_udie = _has_explicit_udie(args)
+    has_macros = _has_explicit_macros(args)
     user_udie = int(getattr(args, "udie", 0) or 0)
     user_macros_text = str(getattr(args, "macros", "") or "").strip()
 
@@ -329,7 +340,7 @@ def validate_phy_port_args(args):
 
 # ── auto NPU discovery and sequential pairing ───────────────────────────────
 
-def auto_discover_pairs(pair_spec=None):
+def auto_discover_pairs(host_device_pairs=None, pair_spec=None):
     """Build base pairs from ``/proc/asdrv_ub/pair_info``.
 
     When *pair_spec* is given (e.g. ``"1-0,2-3"``), use those rank
@@ -344,7 +355,7 @@ def auto_discover_pairs(pair_spec=None):
     from sprinkler.auto.bandwidth.common.pairs import parse_pair_spec
     from sprinkler.config.host_device_pairs import get_host_and_device_pairs
 
-    host_pairs = get_host_and_device_pairs()
+    host_pairs = host_device_pairs if host_device_pairs is not None else get_host_and_device_pairs()
 
     if pair_spec:
         rank_combos = parse_pair_spec(pair_spec)

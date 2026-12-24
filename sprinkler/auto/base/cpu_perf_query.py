@@ -1,15 +1,17 @@
 """Query CPU frequency configuration locally or on remote CPU OS nodes."""
 
-import os
 import re
-import subprocess
 import unicodedata
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 
 from sprinkler.base.log import RunLog
-from sprinkler.connect.connection_runner import create_runner
-from sprinkler.connect.targets import TargetContext
+from sprinkler.cli_adapter import request_from_args
+from sprinkler.execution import (
+    RunResult,
+    execute_commands,
+    register_feature,
+    run_feature,
+)
 
 
 LSHW_CMD = "lshw -c cpu"
@@ -24,14 +26,6 @@ GOVERNOR_CMD = (
     'done; [ "$found" -eq 1 ] || exit 1'
 )
 COMMANDS = (LSHW_CMD, FREQ_CMD, GOVERNOR_CMD)
-
-
-def _local(command):
-    try:
-        result = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=60)
-        return {"rc": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"rc": -1, "stdout": "", "stderr": str(exc)}
 
 
 def _error(result):
@@ -148,15 +142,15 @@ def _parse(node, results):
             "checks": [hardware_check, policy_check, governor_check]}
 
 
-def _remote_node(runner, target):
-    node = str(getattr(target, "name", "") or getattr(target, "host", target))
-    try:
-        batch = runner.run(targets=[target], commands=list(COMMANDS)) or []
-        results = [batch[i] if i < len(batch) else {"rc": -1, "stderr": "无远程执行结果"}
-                   for i in range(len(COMMANDS))]
-        return _parse(node, results)
-    except Exception as exc:
-        return _parse(node, [{"rc": -1, "stderr": str(exc)}] * 3)
+def _rows_from_results(targets, results):
+    rows = []
+    batch_size = len(COMMANDS)
+    for index, target in enumerate(targets):
+        batch = list(results[index * batch_size:(index + 1) * batch_size])
+        batch += [{"rc": -1, "stderr": "无执行结果"}] * (batch_size - len(batch))
+        node = str(getattr(target, "name", "") or getattr(target, "host", target))
+        rows.append(_parse(node, batch[:batch_size]))
+    return rows
 
 
 def _width(text):
@@ -205,24 +199,48 @@ def _table(row, use_color=False):
     return "\n".join(lines)
 
 
+def _request_from_args(args):
+    return request_from_args(args, "cpu_perf_query")
+
+
+def _failure_row(message):
+    return _parse("目标选择", [{"rc": -1, "stderr": message}] * len(COMMANDS))
+
+
+@register_feature("cpu_perf_query", target_type="cpu_os")
+def _run_request(request, run_log=None):
+    try:
+        results = execute_commands(request, COMMANDS, run_log=run_log) or []
+    except Exception as exc:
+        return RunResult(
+            feature=request.feature, ok=False,
+            data={"rows": [_failure_row(str(exc))]}, errors=[str(exc)])
+    rows = _rows_from_results(request.targets, results)
+    passed = sum(row["status"] == "已开启" for row in rows)
+    return RunResult(
+        feature=request.feature,
+        ok=bool(rows) and passed == len(rows),
+        data={"rows": rows, "counts": dict(Counter(row["status"] for row in rows))},
+        targets=list(results),
+    )
+
+
 def execute(args):
     log = RunLog(args, "CPU-perf-query")
-    remote = any(str(getattr(args, key, "") or "").strip()
-                 for key in ("ip", "xlsx", "node", "sp", "ca", "remote_plan"))
-    remote = remote or bool(getattr(args, "pwd", "")) or "," in str(getattr(args, "user", "") or "")
-    remote = remote or bool(os.environ.get("SPRINKLER_REMOTE_PLAN_B64", "").strip())
-    if remote:
-        try:
-            targets = TargetContext(args).get_targets("cpu_os")
-            if not targets:
-                raise ValueError("未选择 CPU OS 节点")
-            runner = create_runner(args, connection_type="ssh_os")
-            with ThreadPoolExecutor(max_workers=min(len(targets), 16)) as pool:
-                rows = list(pool.map(lambda target: _remote_node(runner, target), targets))
-        except Exception as exc:
-            rows = [_parse("目标选择", [{"rc": -1, "stderr": str(exc)}] * 3)]
+    request = None
+    try:
+        request = _request_from_args(args)
+    except Exception as exc:
+        result = RunResult(
+            feature="cpu_perf_query", ok=False,
+            data={"rows": [_failure_row(str(exc))]}, errors=[str(exc)])
     else:
-        rows = [_parse("localhost", [_local(command) for command in COMMANDS])]
+        result = run_feature(request, run_log=log)
+        if not (result.data or {}).get("rows"):
+            message = "; ".join(result.errors) or "执行失败"
+            result.data = {**(result.data or {}), "rows": [_failure_row(message)]}
+    rows = result.data["rows"]
+    remote = request is not None and any(not target.is_local for target in request.targets)
 
     log.info("CPU 高性能调频策略查询（仅检查 governor，不代表完整 BIOS 配置或实际性能）")
     for row in rows:
@@ -238,4 +256,5 @@ def execute(args):
     passed = sum(row["status"] == "已开启" for row in rows)
     log.auto_details("CPU-perf-query", passed, len(rows))
     log.finish_log_dir()
-    return 0 if passed == len(rows) else 1
+    result.log_dir = str(log.path) if log.path is not None else None
+    return 0 if result.ok else 1

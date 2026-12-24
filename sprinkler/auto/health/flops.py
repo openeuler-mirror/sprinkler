@@ -16,17 +16,18 @@
 """
 
 import math
-import os
 import re
 import shlex
-import subprocess
-import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from pathlib import Path
-from types import SimpleNamespace
 
 from sprinkler.base.log import RunLog
 from sprinkler.base.ranges import parse_range
+from sprinkler.cli_adapter import option_passed, request_from_args
+from sprinkler.execution import (
+    RunResult,
+    execute_commands,
+    register_feature,
+    run_feature,
+)
 
 CHECK_ID = "flops"
 
@@ -34,11 +35,13 @@ DRIVER_ENV = "/usr/local/Ascend/driver/bin/setenv.bash"
 DEFAULT_CANN_ENV = "/usr/local/Ascend/ascend-toolkit/latest/set_env.sh"
 TOOLBOX_ENV = "/usr/local/Ascend/toolbox/set_env.sh"
 
-DAVINCI_PATTERN = re.compile(r"davinci(\d+)")
-
 DMI_TYPES = (
     "hif4", "hif8", "hf32", "mxfp4", "fp8",
     "bf16", "int8", "mxfp8", "fp16", "fp32",
+)
+
+FLOPS_OPTION_NAMES = (
+    "dmi_type", "rank", "target", "driver_path", "cann_path", "dmi_path",
 )
 
 DMI_HEADER_RE = re.compile(r"\bDevice\b.*\bDuration\b.*\bPower\b", re.IGNORECASE)
@@ -66,185 +69,6 @@ REMOTE_SKIPPED = "__SPRINKLER_DMI_SKIPPED__"
 REMOTE_BEGIN = "__SPRINKLER_DMI_BEGIN__"
 REMOTE_STDERR = "__SPRINKLER_DMI_STDERR__"
 REMOTE_END = "__SPRINKLER_DMI_END__"
-
-
-def _resolve_dmi_type(args, run_log: RunLog):
-    """校验并返回 DMI 算力类型，未指定时默认 mxfp4。"""
-    value = str(getattr(args, "dmi_type", "") or "mxfp4").strip().lower()
-    if value not in DMI_TYPES:
-        run_log.fail(f"不支持的 DMI 算力类型: {value}（可选: {', '.join(DMI_TYPES)}）")
-        return None
-    return value
-
-
-def _option_passed(*names):
-    """检查命令行是否显式传入某个选项（兼容 ``-x value`` 与 ``-x=value``）。"""
-    for arg in sys.argv[1:]:
-        for name in names:
-            if arg == name or arg.startswith(name + "="):
-                return True
-    return False
-
-
-def _resolve_script_env(args, run_log: RunLog, option_names, attr, default,
-                        label, remote=False):
-    """显式传入路径优先，否则使用默认路径；返回 ``(路径, 是否显式)``。"""
-    if not _option_passed(*option_names):
-        return default, False
-    value = str(getattr(args, attr, "") or "").strip()
-    if remote:
-        if not value:
-            run_log.fail(f"{label} 路径为空")
-            return None, True
-        path = value
-        run_log.info(f"使用 {option_names[0]} 指定的 {label}(远端): {path}")
-        return path, True
-    path = os.path.expanduser(value)
-    if not os.path.isfile(path):
-        run_log.fail(f"{label} 文件不存在: {path}")
-        return None, True
-    run_log.info(f"使用 {option_names[0]} 指定的 {label}: {path}")
-    return path, True
-
-
-def _load_env(args, run_log: RunLog):
-    """在 bash 中 source 环境脚本并返回加载后的环境变量字典。"""
-    driver_env, _ = _resolve_script_env(args, run_log, ("-driver-path", "-driver_path"),
-                                        "driver_path", DRIVER_ENV, "driver setenv")
-    if driver_env is None:
-        return None
-    cann_env, _ = _resolve_script_env(args, run_log, ("-cann-path", "-cann_path"),
-                                      "cann_path", DEFAULT_CANN_ENV, "CANN set_env")
-    if cann_env is None:
-        return None
-    dmi_env, _ = _resolve_script_env(args, run_log, ("-dmi-path", "-dmi_path"),
-                                     "dmi_path", TOOLBOX_ENV, "DMI toolbox set_env")
-    if dmi_env is None:
-        return None
-    if not os.path.isfile(dmi_env):
-        run_log.fail(f"未找到 {dmi_env}，请先安装 ascend-dmi")
-        return None
-    scripts = [driver_env, cann_env, dmi_env]
-    for path in scripts:
-        if not os.path.isfile(path):
-            run_log.info(f"环境脚本不存在，跳过: {path}")
-    scripts = [path for path in scripts if os.path.isfile(path)]
-    if not scripts:
-        run_log.fail("未找到任何 Ascend 环境脚本，无法继续")
-        return None
-    source_cmds = " && ".join(f"source {shlex.quote(path)} >/dev/null" for path in scripts)
-    try:
-        result = subprocess.run(["bash", "-c", f"{source_cmds} && env -0"],
-                                capture_output=True, timeout=30)
-    except FileNotFoundError:
-        run_log.fail("未找到 bash，无法加载环境变量")
-        return None
-    except subprocess.TimeoutExpired:
-        run_log.fail("加载环境变量超时")
-        return None
-    if result.returncode != 0:
-        err = result.stderr.decode("utf-8", errors="replace").strip()
-        run_log.fail(f"加载环境变量失败: {err or 'bash 返回非零'}")
-        return None
-    env = {}
-    for item in result.stdout.split(b"\0"):
-        if b"=" in item:
-            key, value = item.split(b"=", 1)
-            env[key.decode("utf-8", errors="replace")] = value.decode("utf-8", errors="replace")
-    if not env:
-        run_log.fail("环境变量为空，source 脚本可能提前退出")
-        return None
-    return env
-
-
-def _resolve_ascend_dmi(env, run_log: RunLog):
-    """在已加载环境中执行 which ascend-dmi，并校验二进制存在且可执行。"""
-    try:
-        result = subprocess.run(["bash", "-c", "which ascend-dmi"], capture_output=True,
-                                text=True, timeout=10, env=env)
-    except FileNotFoundError:
-        run_log.fail("未找到 bash，无法查询 ascend-dmi，请先安装 ascend-dmi")
-        return None
-    except subprocess.TimeoutExpired:
-        run_log.fail("查询 ascend-dmi 超时，请先安装 ascend-dmi")
-        return None
-    lines = (result.stdout or "").strip().splitlines()
-    binary = lines[0].strip() if lines else ""
-    if result.returncode != 0 or not binary:
-        run_log.fail("未找到 ascend-dmi 可执行文件，请先安装 ascend-dmi")
-        return None
-    if not os.path.isfile(binary):
-        run_log.fail(f"ascend-dmi 文件不存在: {binary}，请先安装 ascend-dmi")
-        return None
-    if not os.access(binary, os.X_OK):
-        run_log.fail(f"ascend-dmi 没有可执行权限: {binary}，请先安装 ascend-dmi")
-        return None
-    run_log.ok(f"ascend-dmi 路径: {binary}")
-    return binary
-
-
-def _detect_card_ids():
-    """从 /dev/davinci<N> 设备节点探测本机 NPU 卡号。"""
-    dev_dir = Path("/dev")
-    if not dev_dir.exists():
-        return []
-    ids = []
-    for path in dev_dir.glob("davinci[0-9]*"):
-        match = DAVINCI_PATTERN.fullmatch(path.name)
-        if match:
-            ids.append(int(match.group(1)))
-    return sorted(ids)
-
-
-def _requested_ranks(args, run_log: RunLog):
-    """解析显式 ``-rank``，未显式指定时返回空列表；格式错误返回 None。"""
-    if not _option_passed("-rank"):
-        return []
-
-    spec = str(getattr(args, "rank", "") or "").strip()
-    try:
-        requested = parse_range(spec)
-    except ValueError as exc:
-        run_log.fail(f"-rank 参数无效: {spec} ({exc})")
-        return None
-    if not requested:
-        run_log.fail("-rank 未指定任何 NPU 编号")
-        return None
-    return requested
-
-
-def _select_card_ids(args, detected, run_log: RunLog):
-    """按显式 ``-rank`` 选择待测卡；未指定时返回全部探测到的卡。"""
-    requested = _requested_ranks(args, run_log)
-    if requested is None:
-        return None
-    if not requested:
-        return detected
-
-    detected_set = set(detected)
-    skipped = [rank for rank in requested if rank not in detected_set]
-    selected = [rank for rank in requested if rank in detected_set]
-    if skipped:
-        run_log.info(f"-rank 中以下卡不在 /dev/davinci* 中，已跳过: {skipped}")
-    if not selected:
-        run_log.fail("-rank 指定的卡均不存在")
-        return None
-    return selected
-
-
-def _run_card(card_id, binary, env, timeout, dmi_type):
-    cmd = [binary, "-f", "-t", dmi_type, "-d", str(card_id), "-q"]
-    try:
-        result = subprocess.run(
-            cmd, capture_output=True, text=True, env=env, timeout=timeout
-        )
-        return card_id, result.returncode, result.stdout, result.stderr, None
-    except FileNotFoundError:
-        return card_id, -1, "", "", "ascend-dmi 命令未找到，请先安装 ascend-dmi"
-    except subprocess.TimeoutExpired:
-        return card_id, -1, "", "", f"执行超时(>{timeout}s)"
-    except Exception as exc:
-        return card_id, -1, "", "", f"执行异常: {exc}"
 
 
 def _parse_dmi_output(text):
@@ -299,25 +123,6 @@ def _value_as_float(value):
         return None
 
 
-def _resolve_compute_target(args, run_log: RunLog):
-    """解析显式 ``-target`` 作为算力告警阈值，返回 ``(是否指定, 阈值)``。"""
-    if not _option_passed("-target"):
-        return False, None
-
-    value = getattr(args, "target", None)
-    try:
-        target = float(value)
-    except (TypeError, ValueError):
-        run_log.fail(f"-target 参数无效: {value}")
-        return True, None
-    if not math.isfinite(target) or target <= 0:
-        run_log.fail("-target 必须是大于 0 的有限数")
-        return True, None
-
-    run_log.info(f"算力告警阈值(-target): {target}")
-    return True, target
-
-
 def _row_level(row, compute_target=None):
     """功耗命中 6553.5，或算力严格低于 -target 时，该行用 WARN 级别打印。"""
     power = _value_as_float(row.get("power"))
@@ -349,37 +154,6 @@ def _format_dmi_table(rows, compute_label="Compute", compute_target=None):
                    for row, cells in zip(rows, values))
     entries.append(("INFO", border))
     return entries
-
-
-def _is_remote(args):
-    remote = any(str(getattr(args, key, "") or "").strip()
-                 for key in ("ip", "xlsx", "node", "sp", "ca", "remote_plan"))
-    remote = remote or bool(getattr(args, "pwd", "")) or "," in str(getattr(args, "user", "") or "")
-    return remote or bool(os.environ.get("SPRINKLER_REMOTE_PLAN_B64", "").strip())
-
-
-def _consume_card_result(run_log: RunLog, card_id, returncode, stdout, stderr,
-                         error, node_label=None):
-    """处理单卡执行结果：失败/解析失败打日志，返回 ``(rows, 算力列, 是否成功)``。"""
-    prefix = f"[{node_label}] " if node_label else ""
-    detail_prefix = f"[{node_label}]" if node_label else ""
-    if returncode != 0 or error:
-        detail = error
-        if not detail:
-            output_lines = stderr.strip().splitlines() or stdout.strip().splitlines()
-            detail = output_lines[-1] if output_lines else "无输出"
-        run_log.fail(f"{prefix}NPU Card {card_id} 执行失败 (rc={returncode}): {detail}")
-        if stdout.strip():
-            run_log.detail(f"{detail_prefix}[card {card_id}] stdout:\n{stdout.rstrip()}")
-        if stderr.strip():
-            run_log.detail(f"{detail_prefix}[card {card_id}] stderr:\n{stderr.rstrip()}")
-        return [], "", False
-    parsed, reason, label_text = _parse_dmi_output(stdout)
-    if not parsed:
-        run_log.fail(f"{prefix}NPU Card {card_id} 执行成功但未解析到有效结果: {reason}")
-        run_log.detail(f"{detail_prefix}[card {card_id}] stdout:\n{stdout.rstrip()}")
-        return [], "", False
-    return parsed, label_text, True
 
 
 def _build_remote_script(driver_env, driver_explicit, cann_env, cann_explicit,
@@ -506,63 +280,140 @@ def _parse_remote_payload(text):
     return payload
 
 
-def _run_remote(args, run_log: RunLog, dmi_type, compute_target) -> int:
-    from sprinkler.connect.connection_runner import create_runner
-    from sprinkler.connect.targets import TargetContext
+def _validate_dmi_type_option(value):
+    value = str(value or "mxfp4").strip().lower()
+    if value not in DMI_TYPES:
+        raise ValueError(f"不支持的 DMI 算力类型: {value}（可选: {', '.join(DMI_TYPES)}）")
+    return value
 
+
+def _parse_rank_option(value):
+    if value is None:
+        return []
+    spec = str(value or "").strip()
     try:
-        targets = TargetContext(args).get_targets("cpu_os")
-    except Exception as exc:
-        run_log.fail(f"目标解析失败: {exc}")
-        return 1
-    if not targets:
-        run_log.fail("未选择 CPU OS 节点")
-        return 1
+        ranks = parse_range(spec)
+    except ValueError as exc:
+        raise ValueError(f"-rank 参数无效: {spec} ({exc})") from exc
+    if not ranks:
+        raise ValueError("-rank 未指定任何 NPU 编号")
+    return ranks
 
-    driver_env, driver_explicit = _resolve_script_env(
-        args, run_log, ("-driver-path", "-driver_path"),
-        "driver_path", DRIVER_ENV, "driver setenv", remote=True)
-    if driver_env is None:
-        return 1
-    cann_env, cann_explicit = _resolve_script_env(
-        args, run_log, ("-cann-path", "-cann_path"),
-        "cann_path", DEFAULT_CANN_ENV, "CANN set_env", remote=True)
-    if cann_env is None:
-        return 1
-    dmi_env, dmi_explicit = _resolve_script_env(
-        args, run_log, ("-dmi-path", "-dmi_path"),
-        "dmi_path", TOOLBOX_ENV, "DMI toolbox set_env", remote=True)
-    if dmi_env is None:
-        return 1
 
-    requested_ranks = _requested_ranks(args, run_log)
-    if requested_ranks is None:
-        return 1
+def _parse_threshold_option(value):
+    try:
+        threshold = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"-target 参数无效: {value}") from exc
+    if not math.isfinite(threshold) or threshold <= 0:
+        raise ValueError("-target 必须是大于 0 的有限数")
+    return threshold
+
+
+def _script_path_option(options, key, default, label):
+    if key not in options:
+        return default, False
+    value = str(options.get(key) or "").strip()
+    if not value:
+        raise ValueError(f"{label} 路径为空")
+    return value, True
+
+
+def _card_result(card_id, returncode, stdout, stderr, error):
+    """Return (rows, compute_label, ok, messages) without writing logs."""
+    messages = []
+    if returncode != 0 or error:
+        detail = error
+        if not detail:
+            output_lines = stderr.strip().splitlines() or stdout.strip().splitlines()
+            detail = output_lines[-1] if output_lines else "无输出"
+        messages.append({"level": "FAIL",
+                         "text": f"NPU Card {card_id} 执行失败 (rc={returncode}): {detail}"})
+        if stdout.strip():
+            messages.append({"level": "DETAIL",
+                             "text": f"[card {card_id}] stdout:\n{stdout.rstrip()}"})
+        if stderr.strip():
+            messages.append({"level": "DETAIL",
+                             "text": f"[card {card_id}] stderr:\n{stderr.rstrip()}"})
+        return [], "", False, messages
+    parsed, reason, label_text = _parse_dmi_output(stdout)
+    if not parsed:
+        messages.append({
+            "level": "FAIL",
+            "text": f"NPU Card {card_id} 执行成功但未解析到有效结果: {reason}",
+        })
+        messages.append({"level": "DETAIL",
+                         "text": f"[card {card_id}] stdout:\n{stdout.rstrip()}"})
+        return [], "", False, messages
+    return parsed, label_text, True, messages
+
+
+def _request_options_from_args(args):
+    options = {"dmi_type": getattr(args, "dmi_type", "") or "mxfp4"}
+    if option_passed("-rank"):
+        options["rank"] = getattr(args, "rank", "")
+    if option_passed("-target"):
+        options["target"] = getattr(args, "target", None)
+    for names, attr in (
+            (("-driver-path", "-driver_path"), "driver_path"),
+            (("-cann-path", "-cann_path"), "cann_path"),
+            (("-dmi-path", "-dmi_path"), "dmi_path")):
+        if option_passed(*names):
+            options[attr] = getattr(args, attr, "")
+    return options
+
+
+def _request_from_args(args):
+    return request_from_args(
+        args, "flops", options=_request_options_from_args(args))
+
+
+@register_feature("flops", target_type="cpu_os", option_names=FLOPS_OPTION_NAMES,
+                  default_timeout=DMI_TIMEOUT + 60)
+def _run_flops_request(request, run_log=None):
+    options = request.options
+    try:
+        dmi_type = _validate_dmi_type_option(options.get("dmi_type"))
+        requested_ranks = _parse_rank_option(options.get("rank"))
+        compute_target = (
+            _parse_threshold_option(options["target"]) if "target" in options else None)
+        driver_env, driver_explicit = _script_path_option(
+            options, "driver_path", DRIVER_ENV, "driver setenv")
+        cann_env, cann_explicit = _script_path_option(
+            options, "cann_path", DEFAULT_CANN_ENV, "CANN set_env")
+        dmi_env, dmi_explicit = _script_path_option(
+            options, "dmi_path", TOOLBOX_ENV, "DMI toolbox set_env")
+    except ValueError as exc:
+        return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
 
     script = _build_remote_script(
         driver_env, driver_explicit, cann_env, cann_explicit,
         dmi_env, dmi_explicit, dmi_type, requested_ranks, DMI_TIMEOUT)
     command = "bash -c " + shlex.quote(script)
-
-    runner_args = SimpleNamespace(**{**vars(args), "timeout": DMI_TIMEOUT + 60})
-    runner = create_runner(args=runner_args, connection_type="ssh_os")
     try:
-        results = runner.run(targets, [command])
+        results = execute_commands(request, [command], run_log=run_log) or []
     except Exception as exc:
-        run_log.fail(f"远程执行失败: {exc}")
-        return 1
-    if len(results) != len(targets):
-        run_log.fail(f"远程结果数量异常: 期望 {len(targets)}，实际 {len(results)}")
-        return 1
+        return RunResult(feature=request.feature, ok=False,
+                         errors=[f"FLOPS 执行失败: {exc}"])
+    if len(results) != len(request.targets):
+        return RunResult(
+            feature=request.feature, ok=False,
+            errors=[f"执行结果数量异常: 期望 {len(request.targets)}，实际 {len(results)}"])
 
     all_rows = []
-    node_tables = []
+    nodes = []
     passed = 0
     total = 0
     failed = False
-
-    for target, result in zip(targets, results):
+    for target, result in zip(request.targets, results):
         label = str(getattr(target, "name", "") or getattr(target, "host", "target"))
+        messages = []
+        node = {
+            "node": label, "ok": False, "messages": messages,
+            "notes": [], "cards": [], "selected": [], "skipped": [],
+            "compute_label": "", "rows": [],
+        }
+        nodes.append(node)
         try:
             rc = int(result.get("rc", 255))
         except (TypeError, ValueError):
@@ -574,47 +425,70 @@ def _run_remote(args, run_log: RunLog, dmi_type, compute_target) -> int:
             payload = _parse_remote_payload(stdout)
             detail = payload["error"]
             if detail:
-                run_log.fail(f"[{label}] {detail}")
+                messages.append({"level": "FAIL", "text": f"[{label}] {detail}"})
             else:
                 output_lines = stderr.strip().splitlines() or stdout.strip().splitlines()
                 detail = output_lines[-1] if output_lines else str(result.get("error_type") or "无输出")
-                run_log.fail(f"[{label}] 远程执行失败: {detail}")
+                messages.append({"level": "FAIL", "text": f"[{label}] 执行失败: {detail}"})
             if stderr.strip():
-                run_log.detail(f"[{label}] stderr:\n{stderr.rstrip()}")
+                messages.append({"level": "DETAIL",
+                                 "text": f"[{label}] stderr:\n{stderr.rstrip()}"})
             failed = True
             continue
 
         payload = _parse_remote_payload(stdout)
+        node["notes"] = list(payload["notes"])
+        node["cards"] = list(payload["cards"])
+        node["selected"] = list(payload["selected"])
+        node["skipped"] = list(payload["skipped"])
         for note in payload["notes"]:
-            run_log.info(f"[{label}] {note}")
+            messages.append({"level": "INFO", "text": f"[{label}] {note}"})
         if payload["error"]:
-            run_log.fail(f"[{label}] {payload['error']}")
+            messages.append({"level": "FAIL", "text": f"[{label}] {payload['error']}"})
             failed = True
             continue
 
         cards = payload["cards"]
         if cards:
-            run_log.info(f"[{label}] 检测到 {len(cards)} 张卡: {cards}")
+            messages.append({
+                "level": "INFO",
+                "text": f"[{label}] 检测到 {len(cards)} 张卡: {cards}",
+            })
         if payload["skipped"]:
-            run_log.info(f"[{label}] -rank 中以下卡不在 /dev/davinci* 中，已跳过: {payload['skipped']}")
+            messages.append({
+                "level": "INFO",
+                "text": f"[{label}] -rank 中以下卡不在 /dev/davinci* 中，已跳过: {payload['skipped']}",
+            })
         selected = payload["selected"]
         if selected and selected != cards:
-            run_log.info(f"[{label}] -rank 选中 {len(selected)} 张卡: {selected}")
-
+            messages.append({
+                "level": "INFO",
+                "text": f"[{label}] -rank 选中 {len(selected)} 张卡: {selected}",
+            })
         if not cards and not payload["outcomes"]:
-            run_log.fail(f"[{label}] 未获取到有效远程输出")
+            messages.append({
+                "level": "FAIL",
+                "text": f"[{label}] 未获取到有效执行输出",
+            })
             failed = True
             continue
 
         node_rows = []
         node_label = ""
+        node_failed = False
         for card_id, card_rc, card_out, card_err in payload["outcomes"]:
             total += 1
             error = f"执行超时(>{DMI_TIMEOUT}s)" if card_rc == 124 else None
-            parsed, label_text, ok = _consume_card_result(
-                run_log, card_id, card_rc, card_out, card_err, error, node_label=label)
+            parsed, label_text, ok, card_messages = _card_result(
+                card_id, card_rc, card_out, card_err, error)
+            for message in card_messages:
+                messages.append({
+                    "level": message["level"],
+                    "text": f"[{label}] {message['text']}",
+                })
             if not ok:
                 failed = True
+                node_failed = True
                 continue
             if label_text and not node_label:
                 node_label = label_text
@@ -625,88 +499,74 @@ def _run_remote(args, run_log: RunLog, dmi_type, compute_target) -> int:
             passed += 1
 
         node_rows.sort(key=lambda row: row["device"])
+        node["compute_label"] = node_label
+        node["rows"] = node_rows
+        node["ok"] = not node_failed
         if node_rows:
-            node_tables.append((label, node_label, node_rows))
             all_rows.extend(node_rows)
 
-    for label, node_label, node_rows in node_tables:
-        run_log.info(f"节点：{label}")
-        for level, line in _format_dmi_table(node_rows, node_label, compute_target):
-            run_log.log(level, line)
+    return RunResult(
+        feature=request.feature,
+        ok=(not failed) and total > 0 and passed == total,
+        data={"rows": all_rows, "nodes": nodes, "compute_target": compute_target,
+              "passed": passed, "total": total},
+        targets=list(results),
+        errors=[message["text"] for node in nodes for message in node["messages"]
+                if message["level"] == "FAIL"],
+    )
 
-    run_log.write_results(all_rows)
-    run_log.finish_log_dir()
-    ok = (not failed) and total > 0 and passed == total
-    return 0 if ok else 1
 
-
-def _run_local(args, run_log: RunLog, dmi_type, compute_target) -> int:
-    env = _load_env(args, run_log)
-    if env is None:
-        return 1
-    run_log.ok("环境变量加载完成")
-
-    binary = _resolve_ascend_dmi(env, run_log)
-    if binary is None:
-        return 1
-
-    detected = _detect_card_ids()
-    if not detected:
-        run_log.fail("未在 /dev/davinci* 检测到可用 NPU 卡")
-        return 1
-    run_log.info(f"检测到 {len(detected)} 张卡: {detected}")
-
-    card_ids = _select_card_ids(args, detected, run_log)
-    if card_ids is None:
-        return 1
-    if card_ids != detected:
-        run_log.info(f"-rank 选中 {len(card_ids)} 张卡: {card_ids}")
-
-    outcomes = []
-    with ThreadPoolExecutor(max_workers=len(card_ids)) as executor:
-        futures = [
-            executor.submit(_run_card, card_id, binary, env, DMI_TIMEOUT, dmi_type)
-            for card_id in card_ids
-        ]
-        for future in as_completed(futures):
-            outcomes.append(future.result())
-    outcomes.sort(key=lambda item: item[0])
-
-    rows = []
-    compute_label = ""
-    passed = 0
-    for card_id, returncode, stdout, stderr, error in outcomes:
-        parsed, label_text, ok = _consume_card_result(
-            run_log, card_id, returncode, stdout, stderr, error)
-        if not ok:
-            continue
-        if label_text and not compute_label:
-            compute_label = label_text
-        rows.extend(parsed)
-        passed += 1
-
-    rows.sort(key=lambda row: row["device"])
-    if rows:
-        for level, line in _format_dmi_table(rows, compute_label, compute_target):
-            run_log.log(level, line)
-
-    run_log.write_results(rows)
-    run_log.finish_log_dir()
-    return 0 if passed == len(card_ids) else 1
+def _emit_flops_messages(run_log, messages):
+    for message in messages:
+        level = message.get("level", "INFO")
+        text = message.get("text", "")
+        if level == "FAIL":
+            run_log.fail(text)
+        elif level == "DETAIL":
+            run_log.detail(text)
+        elif level == "WARN":
+            run_log.warn(text)
+        else:
+            run_log.info(text)
 
 
 def flops_check(args) -> int:
     run_log = RunLog(args, CHECK_ID)
-
-    dmi_type = _resolve_dmi_type(args, run_log)
-    if dmi_type is None:
+    try:
+        request = _request_from_args(args)
+    except Exception as exc:
+        run_log.fail(str(exc))
+        run_log.finish_log_dir()
         return 1
+
+    options = request.options
+    dmi_type = str(options.get("dmi_type") or "mxfp4").strip().lower()
     run_log.info(f"开始 FLOPS 检测 (ascend-dmi -f -t {dmi_type})")
+    if "target" in options:
+        try:
+            run_log.info(f"算力告警阈值(-target): {_parse_threshold_option(options['target'])}")
+        except ValueError as exc:
+            run_log.fail(str(exc))
+            run_log.finish_log_dir()
+            return 1
 
-    use_target, compute_target = _resolve_compute_target(args, run_log)
-    if use_target and compute_target is None:
+    result = run_feature(request, run_log=run_log)
+    data = result.data or {}
+    nodes = data.get("nodes") or []
+    if not nodes:
+        if result.errors:
+            run_log.fail("; ".join(result.errors))
+        run_log.finish_log_dir()
         return 1
 
-    if _is_remote(args):
-        return _run_remote(args, run_log, dmi_type, compute_target)
-    return _run_local(args, run_log, dmi_type, compute_target)
+    for node in nodes:
+        _emit_flops_messages(run_log, node.get("messages") or [])
+        if node.get("rows"):
+            run_log.info(f"节点：{node['node']}")
+            for level, line in _format_dmi_table(
+                    node["rows"], node.get("compute_label", ""),
+                    data.get("compute_target")):
+                run_log.log(level, line)
+    run_log.write_results(data.get("rows") or [])
+    run_log.finish_log_dir()
+    return 0 if result.ok else 1

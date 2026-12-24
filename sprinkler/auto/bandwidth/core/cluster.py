@@ -28,6 +28,8 @@ def cluster_mode(args):
     if text == DEFAULT_MODE_TEXT:
         return "xd2d"
     modes = mode_list(text)
+    if modes == ["uboe-xboard"]:
+        raise ValueError("-cluster-bw -mode uboe-xboard 暂不支持，后续实现")
     if modes not in (["xd2d"], ["ubg"]):
         raise ValueError("-cluster-bw -mode must be xd2d or ubg")
     return modes[0]

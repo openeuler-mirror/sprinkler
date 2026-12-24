@@ -157,7 +157,8 @@ def _ensure_os_nopass(targets, run_log):
         if not host or is_local_host(host):
             continue
         password = str(getattr(target, "password", "") or "")
-        cred = nopass.NodeCred(host=host, user=user, password=password)
+        cred = nopass.NodeCred(host=host, user=user, password=password,
+                               port=int(getattr(target, "port", 22) or 22))
         if _passwordless_ssh_ok(cred):
             run_log.info(f"OS 免密 OK: {host} ({user})")
             continue

@@ -1,13 +1,13 @@
 """URMA traffic orchestration for bandwidth measurement."""
 
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 from sprinkler.auto.bandwidth.urma.results import traffic_pair_result, fail_pair, empty_process_result, machine_pair, has_link_distinction, display_link, args_link_mode, DEFAULT_SAMPLE_TAIL, DEFAULT_START_STAGGER_SECONDS, DEFAULT_LISTENER_READY_SECONDS
 from sprinkler.auto.bandwidth.urma.commands import UrmaCommandBuilder
 from sprinkler.auto.bandwidth.urma.executor import UrmaProcessSession, UrmaStreamLog, UrmaCommandExecutor
 from sprinkler.auto.bandwidth.urma.show_resolver import UrmaShowResolver
 from sprinkler.auto.bandwidth.common import pair_target, compact_target_text, pair_side_text, grouped
+from sprinkler.concurrency import run_parallel
 from sprinkler.utils.utils import positive_int_or_default
 
 #: 并发启动/停止 worker 上限；128 条流时避免一次拉起 128 个线程放大清理竞态。
@@ -258,8 +258,7 @@ class UrmaTrafficRunner:
                 if self.run_log is not None:
                     self.run_log.log("WARN", f"concurrent step failed: {exc}")
 
-        with ThreadPoolExecutor(max_workers=min(len(items), MAX_CONCURRENT_WORKERS)) as pool:
-            list(pool.map(guarded, items))
+        run_parallel(items, guarded, workers=MAX_CONCURRENT_WORKERS, label="urma")
 
     def collect_session(self, session, results):
         try:

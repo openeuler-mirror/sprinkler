@@ -1,6 +1,5 @@
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from sprinkler.base.log import RunLog
 from sprinkler.base.ranges import parse_range
@@ -9,6 +8,7 @@ from sprinkler.connect.base import ResultProcessor
 from sprinkler.connect.connection_runner import normalize_commands
 from sprinkler.connect.smn import SmnRunSession, get_slot, parse_index
 from sprinkler.connect.targets import ConnectionTarget, TargetContext
+from sprinkler.concurrency import run_parallel
 from sprinkler.utils.password_prompt import prompt_password
 
 CHECK_ID = "npu_sol"
@@ -410,26 +410,25 @@ class NpuSolSmnRunner:
         self.run_log.info(f"indexes={indexes} host={host} sol_ports={ports} "
                           f"commands={commands} workers={len(indexes)}")
 
-        results = []
-        with ThreadPoolExecutor(max_workers=len(indexes)) as pool:
-            future_map = {
-                pool.submit(self.run_single, idx, ports, commands, host, user, password): idx
-                for idx in indexes
-            }
-            for future in as_completed(future_map):
-                try:
-                    results.extend(future.result())
-                except Exception as exc:
-                    idx = future_map[future]
-                    target = ConnectionTarget(
-                        name=f"NPU{idx}:SMN", host=host, port=22,
-                        user=user, password=password,
-                        meta={"kind": "npu_bmc_smn", "node": idx, "source": "cli"},
-                    )
-                    results.append(self.processor.make(
-                        target, "npu_sol_smn", False, 255, "exception", "", str(exc),
-                        0.0, SMN_CHECK_ID,
-                    ))
+        def run_one(idx):
+            try:
+                return self.run_single(idx, ports, commands, host, user, password)
+            except Exception as exc:
+                target = ConnectionTarget(
+                    name=f"NPU{idx}:SMN", host=host, port=22,
+                    user=user, password=password,
+                    meta={"kind": "npu_bmc_smn", "node": idx, "source": "cli"},
+                )
+                return [self.processor.make(
+                    target, "npu_sol_smn", False, 255, "exception", "", str(exc),
+                    0.0, SMN_CHECK_ID,
+                )]
+
+        results = [
+            row for batch in run_parallel(
+                indexes, run_one, workers=len(indexes), label="npu-sol")
+            for row in batch
+        ]
 
         results.sort(key=lambda r: (r.get("target", ""), r.get("npu_index", 0)))
         self.run_log.info("")

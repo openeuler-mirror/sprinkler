@@ -112,8 +112,8 @@ def auto_exec():
         sync_time(args)
     if args.npu_ip:
         args.mode = "h2d"
-        from sprinkler.auto.bandwidth.planning.eid_pairs import get_eid_pairs
-        get_eid_pairs(args)
+        from sprinkler.auto.bandwidth.planning.eid_pairs import npu_ip_execute
+        npu_ip_execute(args)
     if args.cluster_mpi:
         cluster_mpi(args)
     if (args.sfu_check or args.npu_check or args.cpu_check
@@ -124,14 +124,14 @@ def auto_exec():
         from sprinkler.auto.runtime.general import ssh_check
         ssh_check.execute(args)
     if args.pairs:
-        from sprinkler.auto.bandwidth.planning.eid_pairs import get_eid_pairs
-        get_eid_pairs(args)
+        from sprinkler.auto.bandwidth.planning.eid_pairs import pairs_execute
+        pairs_execute(args)
     if args.ping_check:
         from sprinkler.auto.bandwidth.planning.ping_check import ping_check_execute
-        ping_check_execute(args)
+        rc = ping_check_execute(args) or rc
     if getattr(args, "pn_check", False):
-        from sprinkler.checker.serdes import pn_check_execute
-        pn_check_execute(args)
+        from sprinkler.checker.serdes.pn import pn_check_request_execute
+        pn_check_request_execute(args)
     if getattr(args, "bios_inspect", False):
         from sprinkler.checker.bios import bios_inspect_execute
         rc = bios_inspect_execute(args) or rc
@@ -148,14 +148,14 @@ def auto_exec():
         from sprinkler.auto.bandwidth.core.cluster import cluster_bw_execute
         cluster_bw_execute(args)
     if args.no_pass:
-        from sprinkler.auto.base.no_pass import no_pass_check
-        no_pass_check(args)
+        from sprinkler.auto.base.no_pass import no_pass_request_execute
+        no_pass_request_execute(args)
     if getattr(args, "prbs", False):
         from sprinkler.auto.prbs import prbs_exec
         rc = prbs_exec(args) or rc
     if args.cluster_nopass:
-        from sprinkler.auto.base.cluster_nopass import cluster_nopass
-        rc = cluster_nopass(args) or rc
+        from sprinkler.auto.base.cluster_nopass import cluster_nopass_request_execute
+        rc = cluster_nopass_request_execute(args) or rc
 
     # bmc相关检查
     if args.check_version:
@@ -212,4 +212,3 @@ def pod_manager_check(args):
     """PoDManager纳管条件检查"""
     from sprinkler.auto.podm.manager.podmanager_check import pod_manager_check as pod_check
     return pod_check(args)
-

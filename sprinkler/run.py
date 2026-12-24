@@ -20,7 +20,7 @@ def main(args=None):
     network_exec()
     hixl_exec()
     if (args.cpu_perf_query or args.npu_bin_check or args.cluster_nopass
-            or args.npu_set_device or args.flops):
+            or args.npu_set_device or args.ping_check or args.flops):
         return auto_rc
 
 

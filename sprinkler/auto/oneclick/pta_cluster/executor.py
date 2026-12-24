@@ -9,7 +9,6 @@ import signal
 import subprocess
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Optional
 
@@ -17,6 +16,7 @@ from sprinkler.base.log import RunLog
 from sprinkler.connect.connection_runner import create_runner
 from sprinkler.connect.ssh.os import SSHOSConnector
 from sprinkler.connect.targets import ConnectionTarget
+from sprinkler.concurrency import run_parallel
 from sprinkler.logging import Colors, output_auto_details
 
 from ..pta_common import (
@@ -195,18 +195,15 @@ class PtaClusterExecutor:
         remote_nodes = [n for n in self.nodes if not n.is_local]
         if not remote_nodes:
             return
-        with ThreadPoolExecutor(max_workers=len(remote_nodes)) as pool:
-            futures = {}
-            for node in remote_nodes:
-                future = pool.submit(self._start_remote_worker, node, script_path, master_addr, nnodes, env_path)
-                futures[future] = node
 
-            for future in as_completed(futures):
-                node = futures[future]
-                try:
-                    future.result()
-                except Exception as exc:
-                    self.log.fail(f"启动远程节点 {node.target.name} 失败: {exc}")
+        def start_one(node):
+            try:
+                self._start_remote_worker(node, script_path, master_addr, nnodes, env_path)
+            except Exception as exc:
+                self.log.fail(f"启动远程节点 {node.target.name} 失败: {exc}")
+
+        run_parallel(
+            remote_nodes, start_one, workers=len(remote_nodes), label="pta-workers")
 
     def _start_remote_worker(
         self,

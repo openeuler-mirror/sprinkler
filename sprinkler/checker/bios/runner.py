@@ -2,7 +2,6 @@
 
 import getpass
 import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
 from typing import List, Optional
 
@@ -15,6 +14,7 @@ from sprinkler.checker.bios.inspector import (
 )
 from sprinkler.checker.bios.whitelist import load_whitelist
 from sprinkler.connect.targets import NodeIpSpec, TargetContext
+from sprinkler.concurrency import run_parallel
 from sprinkler.utils.utils import positive_int_or_default
 
 CHECK_ID = "bios_inspect"
@@ -191,14 +191,12 @@ def bios_inspect_execute(args) -> int:
         getattr(args, "parallel", DEFAULT_PARALLEL), DEFAULT_PARALLEL, "-parallel")
     workers = min(parallel, len(targets))
 
-    results: List[dict] = []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {
-            pool.submit(_inspect_target, target, whitelist, system_id, timeout): target
-            for target in targets
-        }
-        for future in as_completed(futures):
-            results.append(future.result())
+    results: List[dict] = run_parallel(
+        targets,
+        lambda target: _inspect_target(target, whitelist, system_id, timeout),
+        workers=workers,
+        label="bios-inspect",
+    )
 
     ordered = sorted(results, key=lambda item: item["node"])
     run_log.info(TABLE_HEADER)

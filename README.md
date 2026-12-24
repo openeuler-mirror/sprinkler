@@ -172,6 +172,12 @@ sprinkler -collect-logs -log-type cpu_os,npu_os,plog
 | 集群网卡查询 | [doc/zh/general/集群网卡查询.md](doc/zh/general/集群网卡查询.md) |
 | NPU 命令集执行 | [doc/zh/general/NPU命令集执行.md](doc/zh/general/NPU命令集执行.md) |
 | 系统时间同步 | [doc/zh/general/系统时间同步.md](doc/zh/general/系统时间同步.md) |
+| MCP 服务 | [doc/zh/general/MCP服务配置指南.md](doc/zh/general/MCP服务配置指南.md) |
+
+## MCP 服务
+
+sprinkler 提供 MCP stdio 服务，可将已迁移到统一执行链路的功能暴露为 MCP 工具。
+接入 DSH 的配置步骤见 [MCP 服务配置指南](doc/zh/general/MCP服务配置指南.md)。
 
 ## 项目结构
 

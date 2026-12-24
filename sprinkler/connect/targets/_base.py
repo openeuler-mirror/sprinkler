@@ -7,6 +7,9 @@ from types import MappingProxyType
 from typing import Any, ClassVar
 
 
+LOCAL_TARGET_SOURCE = "local_host"
+
+
 @dataclass(frozen=True)
 class ConnectionTarget:
     META_KEYS: ClassVar[set[str]] = {"kind", "sp", "ca", "node", "rank", "cabinet_name", "raw_name", "source",
@@ -60,6 +63,10 @@ class ConnectionTarget:
 
     def label(self):
         return self.name or self.host or "target"
+
+    @property
+    def is_local(self) -> bool:
+        return (self.meta or {}).get("source") == LOCAL_TARGET_SOURCE
 
     def to_dict(self):
         return {

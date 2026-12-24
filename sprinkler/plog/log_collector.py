@@ -348,9 +348,8 @@ class LogCollector:
         First run may prompt for POD_NPU_USER / POD_NPU_PASSWORD exactly like
         the shell's config_require_keys.
 
-        Runs at most once per collect(): no_pass.run() starts with
-        _cleanup_old_keys() (deletes ~/.ssh/config and the keypair), so
-        re-running it would destroy the working configuration.
+        The shared node workflow replaces ~/.ssh/config and the keypair, so
+        run it at most once per collect().
         """
         if self._nopass_done:
             return

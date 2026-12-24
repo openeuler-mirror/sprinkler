@@ -1,5 +1,10 @@
 # URMA 打流（单机）
 
+> 注意：当前 MCP 整改分支中，不带 `-ip/-node/-sp/-ca/-xlsx` 或 MCP `targets`
+> 时就是本机单机打流；带远端 targets 时是控制机模式，每台 target 各自执行自己的
+> 单机打流（每台单独返回结果）。`xd2d`/`ubg` 的单机跨板用法保留；`uboe-xboard`
+> 请改用 `-cluster-bw`，当前暂不支持。
+>
 > **<span style="font-size:20px;">sprinkler -urma-bandwidth -mode all -rank 0-7</span>**
 >
 > **<span style="font-size:20px;">sprinkler -urma-bandwidth -mode d2d -rank 0-7 -d2d-mode alltoall</span>**（指定场景与组对方式）
@@ -143,12 +148,25 @@ sprinkler -urma-cmd -mode xd2d -pair 1-2 -macros 1-8 -machine-type a5_server
 # 打印当前参数会规划出的 EID 对，不执行打流
 sprinkler -pairs -mode d2d -rank 0-7
 
-# 只做 ping 预检，不拉起 urma_perftest
+# 只做 ping 预检，不拉起 urma_perftest（本机执行）
 sprinkler -ping-check -mode d2d -rank 0-7
+
+# 指定远端 CPU OS target，由每台目标各自在本机做 ping 预检
+sprinkler -ping-check -mode h2d,d2h,d2d -ip 10.0.0.1 -rank 0-7
 
 # 只打印 server/client 命令，不执行
 sprinkler -urma-cmd -mode d2d -rank 0-7
 ```
+
+`-ping-check` 不指定 `-ip` / `-node` / `-sp` / `-ca` / `-xlsx`（或 MCP `targets`）
+时在本机执行；指定后每台目标 CPU OS 各自做本机检查，`-rank` 选择该目标上的 NPU rank。
+`-mode` 支持 `h2d`、`d2h`、`d2d`、`xd2d`、`ubg`、`all` 及合法组合。不指定 `-mode` 时：
+只有一个 rank 测 `h2d,d2h`，多个 rank 测 `h2d,d2h,d2d`。目标上不存在的 rank 会直接以
+参数错误失败。
+
+目标机不需要安装 sprinkler：控制机通过 SSH 在目标 CPU OS 上读取
+rootinfo 和 host/device EID；`d2h` / `d2d` 再由该 CPU OS SSH 到 NPU OS
+执行 ping。
 
 ## 参数说明
 
@@ -226,7 +244,7 @@ sprinkler -urma-cmd -mode d2d -rank 0-7
 | 参数 | 说明 |
 | --- | --- |
 | `-pairs` | 打印规划出的 EID 对（D2D 按全互联展开并去重） |
-| `-ping-check` | 只执行 ping 预检，不拉起打流进程 |
+| `-ping-check` | 只执行 ping 预检，不拉起打流进程（默认本机，也可指定远端 CPU OS target） |
 | `-urma-cmd` | 只打印 server/client 命令，不执行 |
 
 ## 执行结果样例

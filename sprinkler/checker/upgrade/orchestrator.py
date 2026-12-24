@@ -1,6 +1,6 @@
 """升级编排引擎 —— 按工作流定义对多目标并行执行多步骤升级。
 
-复用 ThreadPoolExecutor 的并行框架（与 ConnectionRunner 同模式），
+复用统一并发 helper 的并行框架（与 ConnectionRunner 同模式），
 但将"命令批量执行"升级为"多步骤编排"：每个目标独立执行完整升级流程，
 步骤间有状态传递（内存中）。
 
@@ -9,12 +9,12 @@
 - UpgradeOrchestrator：多步（上传→触发→轮询→验证），有状态（内存中）
 """
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Optional
 
 from sprinkler.base.log import RunLog
 from sprinkler.checker.upgrade.channels.base import UpgradeResult
 from sprinkler.checker.upgrade.channels.selector import select_channel, supports_fallback
+from sprinkler.concurrency import run_parallel
 
 
 class UpgradeOrchestrator:
@@ -22,7 +22,7 @@ class UpgradeOrchestrator:
 
     职责：
     1. 按通道选择器选择升级通道
-    2. 并行执行升级（ThreadPoolExecutor）
+    2. 并行执行升级（统一并发 helper）
     3. Redfish 失败时自动降级到 SSH CLI（如支持）
     4. 汇总执行结果并输出到 RunLog
 
@@ -75,26 +75,25 @@ class UpgradeOrchestrator:
 
     def _run_parallel(self, targets, packages, scenario, strategy, timeout):
         """全并行执行（initial/daily 场景）。"""
-        results = []
         max_workers = min(self.parallel, len(targets)) if targets else 1
 
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futures = []
-            for target in targets:
-                for component, firmware_path in packages.items():
-                    future = pool.submit(
-                        self._upgrade_one, target, component,
-                        firmware_path, scenario, strategy, timeout,
-                    )
-                    futures.append(future)
+        tasks = [
+            (target, component, firmware_path)
+            for target in targets
+            for component, firmware_path in packages.items()
+        ]
 
-            for future in as_completed(futures):
-                try:
-                    result = future.result()
-                except Exception as exc:
-                    result = UpgradeResult(ok=False, error=str(exc), channel="error")
-                results.append(result)
-                self._log_result(result)
+        def upgrade_one(task):
+            target, component, firmware_path = task
+            try:
+                return self._upgrade_one(
+                    target, component, firmware_path, scenario, strategy, timeout)
+            except Exception as exc:
+                return UpgradeResult(ok=False, error=str(exc), channel="error")
+
+        results = run_parallel(tasks, upgrade_one, workers=max_workers, label="upgrade")
+        for result in results:
+            self._log_result(result)
         return results
 
     def _run_batched(self, targets, packages, scenario, strategy, timeout):
@@ -121,23 +120,25 @@ class UpgradeOrchestrator:
             batch_targets = [b["_target"] for b in batch]
             max_workers = min(self.parallel, len(batch_targets)) if batch_targets else 1
 
-            with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                futures = []
-                for target in batch_targets:
-                    for component, firmware_path in packages.items():
-                        future = pool.submit(
-                            self._upgrade_one, target, component,
-                            firmware_path, scenario, strategy, timeout,
-                        )
-                        futures.append(future)
+            tasks = [
+                (target, component, firmware_path)
+                for target in batch_targets
+                for component, firmware_path in packages.items()
+            ]
 
-                for future in as_completed(futures):
-                    try:
-                        result = future.result()
-                    except Exception as exc:
-                        result = UpgradeResult(ok=False, error=str(exc), channel="error")
-                    results.append(result)
-                    self._log_result(result)
+            def upgrade_one(task):
+                target, component, firmware_path = task
+                try:
+                    return self._upgrade_one(
+                        target, component, firmware_path, scenario, strategy, timeout)
+                except Exception as exc:
+                    return UpgradeResult(ok=False, error=str(exc), channel="error")
+
+            batch_results = run_parallel(
+                tasks, upgrade_one, workers=max_workers, label="upgrade")
+            for result in batch_results:
+                self._log_result(result)
+            results.extend(batch_results)
         return results
 
     def _upgrade_one(self, target, component: str, firmware_path: str,

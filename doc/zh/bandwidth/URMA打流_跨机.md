@@ -1,5 +1,11 @@
 # URMA 打流（跨机）
 
+> 注意：当前 MCP 整改分支已将 `-urma-bandwidth` 改为默认单机语义；带 `-ip` 等
+> 目标参数时表示控制机向每台 target 下发各自的单机打流，不再把本机当 server、
+> 对端当 client。跨机打流请使用 `-cluster-bw`；`-mode uboe-xboard` 在
+> `-urma-bandwidth` 下已下线，`-cluster-bw -mode uboe-xboard` 当前先提示暂不支持。
+> 下文关于 `-urma-bandwidth -mode xd2d/ubg ... -ip` 的跨机示例属于旧语义。
+>
 > **<span style="font-size:20px;">sprinkler -urma-bandwidth -mode xd2d -ip 10.0.0.2</span>**
 >
 > **<span style="font-size:20px;">sprinkler -cluster-bw 0-7 -mode xd2d -ip 10.0.0.2</span>**（集群入口）

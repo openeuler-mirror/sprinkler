@@ -45,6 +45,8 @@ class RunLog:
         self.log("PASS", message)
     def fail(self, message: str):
         self.log("FAIL", message)
+    def warn(self, message: str):
+        self.log("WARN", message)
 
     def detail(self, message: str):
         """Persist to run.log without printing to the console."""

@@ -2,7 +2,9 @@
 
 > **<span style="font-size:20px;">sprinkler -execute-npu /path/to/cmds.txt</span>**
 >
-> **<span style="font-size:20px;">sprinkler -execute-npu</span>**（不指定路径时交互输入）
+> **<span style="font-size:20px;">sprinkler -execute-npu -file /path/to/cmds.txt</span>**（等价的 -file 写法）
+>
+> **<span style="font-size:20px;">sprinkler -execute-npu -rank 4-7 -file /path/to/cmds.txt</span>**（只执行指定 NPU）
 
 在可达的 NPU OS 上并行执行命令集文件中的命令，按 NPU 汇总每条命令的执行结果并落盘完整日志。
 
@@ -23,28 +25,35 @@ ls /dev/davinci*
 df -h
 ```
 
-### 2. 交互输入命令集路径
+### 2. `-file` 方式与限定 rank
 
 ```bash
-sprinkler -execute-npu
+sprinkler -execute-npu -file /path/to/cmds.txt
+sprinkler -execute-npu -rank 4-7 -file /path/to/cmds.txt
 ```
 
-不带路径时会在终端交互询问命令集路径（输入 `q` 取消）；非交互环境下必须通过参数指定文件。
+`-file <path>` 和 `-execute-npu <path>` 都能指定命令集文件。两者都没给时会直接报错退出（不再交互询问，
+避免自动化环境卡住）。`-rank` 只探测指定的 NPU；不传时仍按原有逻辑探测 npu0..npu7 及设备对中的实际 dev_id。
 
 ### 3. 调整单条命令超时
 
 ```bash
+sprinkler -execute-npu -timeout 60 /path/to/cmds.txt
 SPRINKLER_EXECUTE_NPU_TIMEOUT=60 sprinkler -execute-npu /path/to/cmds.txt
 ```
 
-默认单条命令超时为 30 秒。
+单条命令超时优先使用 `-timeout`（MCP 的 `timeout`）；未指定时使用
+`SPRINKLER_EXECUTE_NPU_TIMEOUT`，默认 30 秒。
 
 ## 参数说明
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `-execute-npu` | — | 触发 NPU 命令集执行；可跟命令集文件路径，不带路径时交互输入 |
-| `SPRINKLER_EXECUTE_NPU_TIMEOUT` | `30` | 单条命令超时时间（秒），通过环境变量设置 |
+| `-execute-npu` | — | 触发 NPU 命令集执行；可跟命令集文件路径 |
+| `-file` | — | 命令集文件路径（与 `-execute-npu <path>` 等价） |
+| `-rank` | — | 只探测/执行这些 NPU；不传时保持原有全量探测逻辑 |
+| `-timeout` | `30` | 单条命令超时时间（秒）；优先于环境变量 |
+| `SPRINKLER_EXECUTE_NPU_TIMEOUT` | `30` | 未指定 `-timeout` 时的单条命令超时时间（秒） |
 
 ## 执行结果样例
 
@@ -76,7 +85,7 @@ SPRINKLER_EXECUTE_NPU_TIMEOUT=60 sprinkler -execute-npu /path/to/cmds.txt
 
 1. 读取命令集文件，过滤空行与 `#` 注释行；文件不存在、为空或只有注释时直接报错退出。
 2. 使用 `ssh -o BatchMode=yes` 探测 `npu0..npu7` 及设备对中实际 dev_id 的免密可达性；全部不可达时提示先执行 `sprinkler -no-pass`，部分不可达时仅在可达 NPU 上执行。
-3. 每台 NPU 内按命令行顺序串行执行 `bash -lc '<命令>'`，NPU 之间并行执行；单条命令超时按 `SPRINKLER_EXECUTE_NPU_TIMEOUT` 控制，超时记为失败。
+3. 每台 NPU 内按命令行顺序串行执行 `bash -lc '<命令>'`，NPU 之间并行执行；单条命令超时按 `-timeout` / `SPRINKLER_EXECUTE_NPU_TIMEOUT` 控制，超时记为失败。
 4. 按 NPU 汇总每条命令的退出码、耗时与输出，全部命令成功判定通过，存在失败或超时判定失败。
 5. 完整输出落盘到 `sprinkler_logs/execute_npu/<时间戳>/`，包含每台 NPU 一份 `<npuN>.log` 和总览 `summary.txt`。
 

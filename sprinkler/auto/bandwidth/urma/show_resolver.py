@@ -3,7 +3,7 @@
 import re
 
 from sprinkler.auto.bandwidth.common.route_conf import RouteConf
-from sprinkler.auto.bandwidth.common import is_xboard_pair, role_eid, role_execute_eid
+from sprinkler.auto.bandwidth.common import execution_host, is_xboard_pair, role_eid, role_execute_eid
 from sprinkler.connect.npu_access import is_local_cpu_host
 
 
@@ -91,8 +91,6 @@ class UrmaShowResolver:
     def side(self, pair, role):
         target = str(pair.get(f"{role}_target") or "")
         rank = pair.get(f"{role}_rank")
-        if target.startswith("CPU"):
-            return {"kind": "local", "label": target, "host": "local", "rank": rank}
         cpu_host = str(pair.get(f"{role}_cpu_host") or "").strip()
         if is_xboard_pair(pair) and cpu_host:
             execute_eid = role_execute_eid(pair, role)
@@ -101,6 +99,17 @@ class UrmaShowResolver:
             error = "" if execute_eid else f"{target} execute_eid missing"
             return {"kind": kind, "label": target, "host": host, "rank": rank,
                     "execute_eid": execute_eid, "error": error}
+        remote_host = execution_host(pair)
+        if not is_local_cpu_host(remote_host):
+            if target.startswith("CPU"):
+                return {"kind": "ssh", "label": target, "host": remote_host,
+                        "rank": rank, "execute_eid": "", "error": ""}
+            execute_eid = role_execute_eid(pair, role)
+            error = "" if execute_eid else f"{target} execute_eid missing"
+            return {"kind": "ssh", "label": target, "host": remote_host,
+                    "rank": rank, "execute_eid": execute_eid, "error": error}
+        if target.startswith("CPU"):
+            return {"kind": "local", "label": target, "host": "local", "rank": rank}
         host = role_execute_eid(pair, role)
         error = "" if host else f"{target} execute_eid missing"
         return {"kind": "local", "label": target, "host": host, "rank": rank,

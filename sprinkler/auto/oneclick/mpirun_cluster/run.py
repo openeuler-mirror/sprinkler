@@ -51,7 +51,7 @@ def mpirun_cluster_check(args) -> int:
         return 1
     
     log.info("收集集群网卡配置...")
-    interface_names = get_interfaces_from_nodes(args, log)
+    interface_names = get_interfaces_from_nodes(args, log, targets=hosts)
     if interface_names:
         log.info(f"网卡列表: {','.join(interface_names)}")
     else:
@@ -116,4 +116,3 @@ def mpirun_cluster_check(args) -> int:
     else:
         log.fail("MPI测试失败")
         return 1
-

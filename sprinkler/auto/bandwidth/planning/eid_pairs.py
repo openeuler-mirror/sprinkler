@@ -644,7 +644,9 @@ def _run_eid_pairs_by_target(request, run_log, options):
     ranks = unique_ints(all_ranks)
     if run_log is not None:
         _emit_eid_pairs_results(run_log, ranks, all_pairs)
-    errors.extend(preview_line(pair) for pair in all_pairs if not pair.get("ok", True))
+    runnable_pairs, _ = partition_executable_pairs(all_pairs)
+    errors.extend(preview_line(pair) for pair in runnable_pairs
+                  if not pair.get("ok", True))
     ok = bool(target_results) and all(item["ok"] for item in target_results)
     return RunResult(
         feature=request.feature, ok=ok,

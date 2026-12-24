@@ -186,6 +186,30 @@ class UrmaMigrationTest(unittest.TestCase):
                          ["10.0.0.1", "10.0.0.2"])
         self.assertEqual(len(result.data["pairs"]), 2)
 
+    def test_pairs_error_summary_ignores_skipped_no_topo_pairs(self):
+        skipped = {"kind": "intra_d2d", "link": "no_topo_mapping", "ok": False,
+                   "reason": "no_topo_mapping", "client_rank": 0, "server_rank": 1}
+        for real_ok in (True, False):
+            with self.subTest(real_ok=real_ok):
+                real = {"kind": "intra_d2d", "link": "U0", "ok": real_ok,
+                        "reason": "ready" if real_ok else "bad",
+                        "client_rank": 0, "server_rank": 1}
+                request = RunRequest(
+                    feature="pairs", targets=(local_target("cpu_os"),),
+                    options={"mode": "d2d", "rank": "0"}, parallel=1)
+                with patch.object(eid_pairs_module, "collect_target_snapshot",
+                                  return_value=object()), \
+                        patch.object(eid_pairs_module.EidPairPlanContext, "plan",
+                                     return_value=(None, [0, 1], [skipped, real])):
+                    result = run_feature(request)
+                self.assertEqual(result.ok, real_ok)
+                if real_ok:
+                    self.assertEqual(result.errors, [])
+                else:
+                    self.assertEqual(len(result.errors), 1)
+                    self.assertNotIn("no_topo_mapping", result.errors[0])
+                    self.assertIn("reason=bad", result.errors[0])
+
     def test_uboe_xboard_rejected_for_bandwidth_cmd_and_pairs(self):
         target = ConnectionTarget(name="node-a", host="10.0.0.1", meta={"kind": "cpu_os"})
         for feature in ("urma_bandwidth", "urma_cmd", "pairs"):

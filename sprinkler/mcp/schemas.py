@@ -12,7 +12,7 @@ FEATURE_DESCRIPTIONS = {
     "stop_firewall": "检查 firewalld/iptables 状态；stop=true 时会实际停止/禁用防火墙。",
     "check_version": "查询 CPU/NPU/SFU/RoCE BMC 的版本信息；仅支持远端 BMC targets。",
     "ssh_check": "按 targets[].kind 选择 SSH/Telnet/BMC 连接器，查询目标连通性；仅支持远端 targets。",
-    "ping_check": "规划 URMA EID pairs 并执行 H2D/D2H/D2D ping 连通性检查；每台远端 CPU OS 各自做本机检查。",
+    "ping_check": "规划 URMA EID pairs 并执行各模式的 ping 连通性检查（h2d/d2h/d2d/xd2d/ubg/all 等）；默认本机执行，远端 target CPU OS 各自做本机检查。",
     "npu_ip": "规划并输出各 NPU 的 EID/IP 信息（mode 固定 h2d）；不执行 ping。",
     "pairs": "按选项规划并输出 URMA EID pairs；只规划，不执行 ping 或打流。",
     "execute_npu": "读取命令集文件，并通过 ssh 在目标 CPU OS 的 NPU OS 上按行执行其中的 shell 命令；会实际执行命令，有副作用。",
@@ -21,6 +21,16 @@ FEATURE_DESCRIPTIONS = {
     "no_pass": "配置 CPU OS 到其 NPU OS 的 root SSH 免密；会重建 CPU OS 的 ~/.ssh key/config，密码保存在控制机本地。",
     "urma_bandwidth": "在各 target CPU OS 上执行真实的 URMA 带宽/时延打流（每台各自单机，不互连）；可能自动配置大页。",
     "urma_cmd": "生成各 target CPU OS 本机的 URMA 命令计划；只生成命令，不实际打流。",
+}
+
+FEATURE_GROUPS = {
+    "基础巡检": (
+        "cpu_perf_query", "npu_bin_check", "flops", "npu_resource_check",
+        "npu_resource_kill", "device_online", "cluster_eth", "config_hugepage",
+        "stop_firewall", "check_version", "ssh_check",
+    ),
+    "连通与打流": ("ping_check", "npu_ip", "pairs", "urma_bandwidth", "urma_cmd"),
+    "执行与免密": ("execute_npu", "pn_check", "cluster_nopass", "no_pass"),
 }
 
 OPTION_SCHEMAS = {

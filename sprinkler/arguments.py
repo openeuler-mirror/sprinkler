@@ -147,7 +147,8 @@ class ArgumentGroups:
                            help="bandwidth test scenario")
         group.add_argument("-d2d-main", type=int, default=None, help="main NPU rank for D2D")
         group.add_argument("-ping-check", dest="ping_check", action="store_true",
-                           help="run remote ping checks on -ip/-node/-sp/-ca/-xlsx targets; "
+                           help="run ping checks from URMA EID pairs (local by default; "
+                                "with -ip/-node/-sp/-ca/-xlsx each target checks itself); "
                                 "-rank selects NPU ranks; without -mode: single rank uses h2d/d2h, "
                                 "multiple ranks use h2d/d2h/d2d")
         group.add_argument("-urma-cmd", dest="urma_cmd", action="store_true", help="print URMA server/client commands")

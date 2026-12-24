@@ -3,20 +3,25 @@
 本文说明如何把 sprinkler 的 MCP 服务接入 DeepSeek Harness（DSH），以及在 DSH 中调用 sprinkler 工具。
 
 > 当前 MCP 服务只暴露已经迁移到 `RunRequest` 执行链路、且允许 MCP 暴露的 20 个功能，见第 7 节。
-> 尚未迁移的功能不会出现在 `tools/list` 中。
-> `*_connect` 通用连接工具保留给 CLI 使用，不从 MCP 暴露。
+> 按功能分成 `基础巡检`、`连通与打流`、`执行与免密` 3 个中文 MCP 服务器，每个服务器只暴露
+> 自己分组内的工具；不传 `--group` 时仍暴露全部 20 个工具。尚未迁移的功能不会出现在
+> `tools/list` 中。`*_connect` 通用连接工具保留给 CLI 使用，不从 MCP 暴露。
 
 ## 1. 实现组成
 
 | 文件 | 作用 |
 | --- | --- |
-| `sprinkler/mcp_server.py` | MCP stdio 服务，处理 `initialize`、`ping`、`tools/list`、`tools/call` |
-| `sprinkler/mcp_adapter.py` | MCP 参数转 `RunRequest`，生成工具定义，返回 JSON 结果 |
+| `sprinkler/mcp/server.py` | MCP stdio 服务，处理 `initialize`、`ping`、`tools/list`、`tools/call`；`--group` 选择中文分组 |
+| `sprinkler/mcp/adapter.py` | MCP 参数转 `RunRequest`，生成工具定义，返回 JSON 结果 |
+| `sprinkler/mcp/schemas.py` | 工具中文描述、options schema 与 `FEATURE_GROUPS` 分组定义 |
 | `sprinkler/execution.py` | CLI 和 MCP 共用的 `RunRequest`、`RunResult`、`run_feature()` 和功能注册表 |
 | `setup.py` | 安装后生成 `sprinkler-mcp` 命令入口 |
 
 服务通过 stdio 运行，不监听端口，不需要 HTTP 地址。DSH 作为 MCP 客户端启动这个进程，然后按
 `mcp__<serverName>__<toolName>` 的名字调用工具。
+安装后也可以直接运行 `sprinkler-mcp [--group <中文分组>]`，它等价于
+`python -m sprinkler.mcp.server [--group <中文分组>]`；单独的入口让 MCP 的 JSON-RPC stdin/stdout
+不与 `sprinkler` CLI 的日志输出混用。
 
 ## 2. 准备 Python 环境
 
@@ -26,7 +31,7 @@
 cd /ABS/PATH/TO/sprinkler
 python3 -m venv .venv
 .venv/bin/python -m pip install -e .
-.venv/bin/python -c "import sprinkler.mcp_server"
+.venv/bin/python -c "import sprinkler.mcp.server"
 ```
 
 `setup.py` 的 `install_requires` 已包含 `paramiko` 和 `telnetlib3`，正常执行
@@ -38,14 +43,14 @@ python3 -m venv .venv
 - 必须使用**绝对路径**的解释器，例如 `/ABS/PATH/TO/sprinkler/.venv/bin/python`；
   DSH 的 `command` 不会展开 `~` 或 `$PWD`。
 - 也可以使用已安装项目依赖的 conda 环境或系统 Python，只要它能
-  `import sprinkler.mcp_server`。
+  `import sprinkler.mcp.server`。
 
 ## 3. 修改 DSH profile
 
 DSH 的 Web/Desktop profile 已经通过 `@deepseek-ai/dsh-web-app` bundle 挂载了一个公共
 `mcp-manager` 行（`@deepseek-ai/dsh-mcp-manager`）。不需要新增 manager，也不需要修改
-`package.json` 或 `cordis.yml`，只需要在 profile 的 `cordis.patch.yml` 中给它添加一个
-`servers.sprinkler` 配置。
+`package.json` 或 `cordis.yml`，只需要在 profile 的 `cordis.patch.yml` 中给它添加 3 个
+中文服务器配置。每个服务器用 `--group` 选择自己那一组工具：
 
 先确认 profile 目录：
 
@@ -62,10 +67,26 @@ printf '%s\n' "$DSH_PROFILE" "$DSH_PROFILE_DIR"
 - id: mcp-manager
   config:
     servers:
-      sprinkler:
+      基础巡检:
         transport: stdio
         command: /ABS/PATH/TO/sprinkler/.venv/bin/python
-        args: ["-m", "sprinkler.mcp_server"]
+        args: ["-m", "sprinkler.mcp.server", "--group", "基础巡检"]
+        cwd: /ABS/PATH/TO/sprinkler
+        enabled: true
+        startupTimeoutMs: 30000
+        toolCallTimeoutMs: 900000
+      连通与打流:
+        transport: stdio
+        command: /ABS/PATH/TO/sprinkler/.venv/bin/python
+        args: ["-m", "sprinkler.mcp.server", "--group", "连通与打流"]
+        cwd: /ABS/PATH/TO/sprinkler
+        enabled: true
+        startupTimeoutMs: 30000
+        toolCallTimeoutMs: 900000
+      执行与免密:
+        transport: stdio
+        command: /ABS/PATH/TO/sprinkler/.venv/bin/python
+        args: ["-m", "sprinkler.mcp.server", "--group", "执行与免密"]
         cwd: /ABS/PATH/TO/sprinkler
         enabled: true
         startupTimeoutMs: 30000
@@ -77,12 +98,13 @@ printf '%s\n' "$DSH_PROFILE" "$DSH_PROFILE_DIR"
 | 字段 | 说明 |
 | --- | --- |
 | `id: mcp-manager` | DSH 内置的公共 MCP 管理器行的 id，不是 sprinkler 的组件名 |
-| `servers.sprinkler` | 该 MCP server 的唯一名字，即 `serverName`；最终工具名为 `mcp__sprinkler__<tool>` |
+| `servers.<中文服务器名>` | 该 MCP server 的唯一名字，即 `serverName`；最终工具名为 `mcp__<中文服务器名>__<tool>`，例如 `mcp__基础巡检__flops` |
 | `transport: stdio` | 通过标准输入/输出通信，不监听端口 |
-| `command` / `args` | 启动 `python -m sprinkler.mcp_server`；`command` 必须是绝对路径 |
+| `command` / `args` | 启动 `python -m sprinkler.mcp.server --group <中文分组>`；`command` 必须是绝对路径 |
 | `cwd` | 服务的工作目录，指向 sprinkler 仓库根目录 |
 | `startupTimeoutMs` | 连接和初次 `tools/list` 的超时 |
 | `toolCallTimeoutMs` | 单次工具调用超时；DSH 默认 60000，测试/带宽类功能通常需要更大 |
+| `toolLoading: on-demand` | 可选；工具不直接进上下文，模型先用 `mcp__<中文服务器名>__load_tools` 按需加载该组能力 |
 
 注意事项：
 
@@ -93,6 +115,8 @@ printf '%s\n' "$DSH_PROFILE" "$DSH_PROFILE_DIR"
 3. 保存后如果没有自动生效，重启 DSH 或新开一个会话。工具列表在会话请求时刷新。
 4. 如果 DSH 中本来就配置了其他 MCP server，优先使用 DSH Settings 的增量编辑，避免
    覆盖整个 `servers` map。
+5. 只想暴露全部 20 个工具时，可以只配一个 `servers.sprinkler`，`args` 不带 `--group`，
+   即 `["-m", "sprinkler.mcp.server"]`。
 
 ## 4. 验证 MCP 服务
 
@@ -101,39 +125,44 @@ printf '%s\n' "$DSH_PROFILE" "$DSH_PROFILE_DIR"
 ```bash
 cd /ABS/PATH/TO/sprinkler
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
-  | .venv/bin/python -m sprinkler.mcp_server
+  | .venv/bin/python -m sprinkler.mcp.server
+
+# 只验证某个中文分组
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
+  | .venv/bin/python -m sprinkler.mcp.server --group 基础巡检
 ```
 
-应看到一行 JSON 结果，包含 `cpu_perf_query`、`npu_bin_check`、`flops` 等原始工具名。
+不传 `--group` 时，应看到一行 JSON 结果，包含 20 个原始工具名；传 `--group` 时只返回该组
+工具。`initialize` 返回的 `serverInfo.name` 也使用中文分组名（未分组时为 `sprinkler`）。
 
 接入 DSH 后，在新会话中确认工具列表出现：
 
 ```text
-mcp__sprinkler__cpu_perf_query
-mcp__sprinkler__npu_bin_check
-mcp__sprinkler__flops
-mcp__sprinkler__npu_resource_check
-mcp__sprinkler__npu_resource_kill
-mcp__sprinkler__device_online
-mcp__sprinkler__cluster_eth
-mcp__sprinkler__config_hugepage
-mcp__sprinkler__stop_firewall
-mcp__sprinkler__check_version
-mcp__sprinkler__ssh_check
-mcp__sprinkler__ping_check
-mcp__sprinkler__npu_ip
-mcp__sprinkler__pairs
-mcp__sprinkler__execute_npu
-mcp__sprinkler__pn_check
-mcp__sprinkler__no_pass
-mcp__sprinkler__cluster_nopass
-mcp__sprinkler__urma_bandwidth
-mcp__sprinkler__urma_cmd
+mcp__基础巡检__cpu_perf_query
+mcp__基础巡检__npu_bin_check
+mcp__基础巡检__flops
+mcp__基础巡检__npu_resource_check
+mcp__基础巡检__npu_resource_kill
+mcp__基础巡检__device_online
+mcp__基础巡检__cluster_eth
+mcp__基础巡检__config_hugepage
+mcp__基础巡检__stop_firewall
+mcp__基础巡检__check_version
+mcp__基础巡检__ssh_check
+mcp__连通与打流__ping_check
+mcp__连通与打流__npu_ip
+mcp__连通与打流__pairs
+mcp__连通与打流__urma_bandwidth
+mcp__连通与打流__urma_cmd
+mcp__执行与免密__execute_npu
+mcp__执行与免密__pn_check
+mcp__执行与免密__cluster_nopass
+mcp__执行与免密__no_pass
 ```
 
-注意：直接给 `sprinkler.mcp_server` 发 JSON-RPC 时，`tools/call` 的 `params.name` 是
+注意：直接给 `sprinkler.mcp.server` 发 JSON-RPC 时，`tools/call` 的 `params.name` 是
 原始名（例如 `flops`）；在 DSH 中看到的工具名多了前缀，例如
-`mcp__sprinkler__flops`。DSH 会自动去掉前缀再发给 MCP server。
+`mcp__基础巡检__flops`。DSH 会自动去掉前缀再发给 MCP server。
 
 ## 5. 工具参数结构
 
@@ -161,7 +190,7 @@ mcp__sprinkler__urma_cmd
 - `parallel` 默认 8；`timeout` 默认 60 秒（部分功能有自己的默认值，以 `tools/list`
   返回的 schema 的 `default` 为准）；`connect_timeout` 默认 4 秒。
 
-直接给 MCP server 发调用示例（DSH 中的 `params.name` 要加 `mcp__sprinkler__` 前缀）：
+直接给 MCP server 发调用示例（DSH 中的 `params.name` 要加 `mcp__<中文服务器名>__` 前缀）：
 
 ```json
 {
@@ -207,11 +236,20 @@ mcp__sprinkler__urma_cmd
 - `config_hugepage` 需要写 `/proc/sys/vm/nr_hugepages` 的权限；写失败会尝试
   `sudo -n`，不会等待交互密码。
 
-## 7. 当前暴露的 20 个功能及 options
+## 7. 当前暴露的 20 个功能及 options（按 MCP 服务器分组）
 
 `tools/list` 中的每个工具现在都有针对该功能的中文 `description`；
 `options` 下的字段也带 `type`/`enum`/`default` 和说明，`targets` 字段有
 host/port/user/password/name/kind 的语义说明。Agent 可以直接按返回的 schema 构造调用。
+
+服务器分组由 `sprinkler/mcp/schemas.py` 的 `FEATURE_GROUPS` 定义；
+`python -m sprinkler.mcp.server --group <中文分组>` 只暴露该组工具：
+
+- `基础巡检`（11 个）：`cpu_perf_query`、`npu_bin_check`、`flops`、`npu_resource_check`、
+  `npu_resource_kill`、`device_online`、`cluster_eth`、`config_hugepage`、`stop_firewall`、
+  `check_version`、`ssh_check`
+- `连通与打流`（5 个）：`ping_check`、`npu_ip`、`pairs`、`urma_bandwidth`、`urma_cmd`
+- `执行与免密`（4 个）：`execute_npu`、`pn_check`、`cluster_nopass`、`no_pass`
 
 | 功能 | options |
 | --- | --- |
@@ -226,7 +264,7 @@ host/port/user/password/name/kind 的语义说明。Agent 可以直接按返回�
 | `stop_firewall` | `stop`：布尔值，`true` 表示检查后执行关闭命令 |
 | `check_version` | 无；对 `-ip`/xlsx 中的 CPU/NPU/SFU/RoCE BMC 目标执行版本查询，仅支持远端 BMC |
 | `ssh_check` | 无；按每个 target 的 `kind` 选择 SSH/Telnet/BMC 连接器做连通性验证，仅支持远端 |
-| `ping_check` | `rank`、`mode`（可省略）、`same_plane`、`pair_spec`、`xboard_pair_spec`、`link_mode`、`d2d_mode`、`d2d_main`、`server_rank`、`remote_plan`；`targets` 缺省表示本地，远端目标必须是 CPU OS |
+| `ping_check` | `rank`、`mode`（可省略，支持与 URMA 规划一致的各种模式）、`same_plane`、`pair_spec`、`xboard_pair_spec`、`link_mode`、`d2d_mode`、`d2d_main`、`server_rank`、`remote_plan`；`targets` 缺省表示本地，远端目标必须是 CPU OS |
 | `npu_ip` | 同 `pairs` 的规划 options；固定使用 h2d 模式，可用本地或远端 CPU OS 目标 |
 | `pairs` | `mode`、`rank`、`pair_spec`、`xboard_pair_spec`、`link_mode`、`same_plane`、`d2d_mode`、`d2d_main`、`server_rank`、`remote_plan` |
 | `execute_npu` | `command_file`：命令集路径；`rank`：NPU rank 范围（如 `"4-7"`）。缺省 `command_file` 时会直接失败，不再交互询问。当前仅支持本地 CPU OS 目标 |
@@ -241,7 +279,7 @@ host/port/user/password/name/kind 的语义说明。Agent 可以直接按返回�
 各自用自己的 inventory 做本机单机规划/执行，不再把控制机当 server、对端当 client。
 `-mode uboe-xboard` 已从这些 URMA 工具移除，提示使用 `-cluster-bw`（当前暂不支持）。
 
-未迁移的功能目前没有 MCP 工具；不要通过修改 `mcp_adapter.py` 之外的方式伪造入口。
+未迁移的功能目前没有 MCP 工具；不要通过修改 `sprinkler/mcp/adapter.py` 之外的方式伪造入口。
 后续每迁移一个功能，要先注册到 `sprinkler/execution.py` 的 `_FEATURE_MODULES`，再确认
 `tools/list` 出现对应名称。
 
@@ -249,9 +287,9 @@ host/port/user/password/name/kind 的语义说明。Agent 可以直接按返回�
 
 | 现象 | 排查 |
 | --- | --- |
-| `ModuleNotFoundError: telnetlib3/paramiko` | 用运行 MCP 的那个绝对 Python 执行 `pip install -e .`；确认 `python -c "import sprinkler.mcp_server"` |
-| DSH 里没有 `mcp__sprinkler__*` 工具 | 检查 profile 的 `cordis.patch.yml`、绝对路径、`cwd`；直接跑第 4 节的 JSON-RPC；查看 DSH 日志；重启或新开会话 |
-| 有工具但工具调用报错 | 确认 `params.name` 用的是原始名（直接 JSON-RPC）或带 `mcp__sprinkler__` 前缀（DSH）；检查 targets/options 字段 |
+| `ModuleNotFoundError: telnetlib3/paramiko` | 用运行 MCP 的那个绝对 Python 执行 `pip install -e .`；确认 `python -c "import sprinkler.mcp.server"` |
+| DSH 里没有 `mcp__<中文服务器名>__*` 工具 | 检查 profile 的 `cordis.patch.yml`、`--group`、绝对路径、`cwd`；直接跑第 4 节的 JSON-RPC；查看 DSH 日志；重启或新开会话 |
+| 有工具但工具调用报错 | 确认 `params.name` 用的是原始名（直接 JSON-RPC）或带 `mcp__<中文服务器名>__` 前缀（DSH）；检查 targets/options 字段 |
 | 工具在 60 秒左右超时 | 在调用参数里传 `timeout`，并增大 profile 的 `toolCallTimeoutMs` |
 | 配置后其他 MCP server 消失 | `servers` map 被覆盖了；把所有已有 server 一起写回，或改用 DSH Settings 增量编辑 |
 | 本机模式连接失败 | 省略 `targets` 才是本地；本地模式不要传 user/password。传了远端参数但 IP 不可用会按 SSH 处理 |
@@ -261,8 +299,9 @@ host/port/user/password/name/kind 的语义说明。Agent 可以直接按返回�
 1. 确认 `$DSH_PROFILE_DIR` 和其中的 `cordis.patch.yml`；不要改 `cordis.yml`。
 2. 确认该 profile 已有 `id: mcp-manager` 的 bundle 行（来自
    `@deepseek-ai/dsh-web-app`），不要在 patch 中写错成别的 id。
-3. 确认 `command` 指向的解释器能 `import sprinkler.mcp_server`，路径为绝对路径。
-4. 只在 `mcp-manager.config.servers` 下增加/更新 `sprinkler`，保留同 map 下其它 server。
+3. 确认 `command` 指向的解释器能 `import sprinkler.mcp.server`，路径为绝对路径。
+4. 只在 `mcp-manager.config.servers` 下增加/更新 `基础巡检`、`连通与打流`、`执行与免密`
+   这 3 个中文服务器，保留同 map 下其它 server。
 5. 不要复制或打印用户密码；不在非交互场景触发 CLI 的 `input()`/`getpass`。
-6. 修改后验证 `tools/list` 有 20 个原始工具名，或在 DSH 新会话确认 20 个
-   `mcp__sprinkler__*` 名称。
+6. 修改后验证每个 `--group` 的 `tools/list` 只返回本组工具（合计 20 个），或在 DSH 新会话
+   确认 `mcp__基础巡检__*`、`mcp__连通与打流__*`、`mcp__执行与免密__*` 名称。

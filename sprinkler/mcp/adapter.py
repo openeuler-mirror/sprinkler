@@ -15,7 +15,7 @@ from sprinkler.execution import (
     list_features,
     run_feature,
 )
-from sprinkler.mcp_schemas import FEATURE_DESCRIPTIONS, OPTION_SCHEMAS
+from sprinkler.mcp.schemas import FEATURE_DESCRIPTIONS, OPTION_SCHEMAS
 from sprinkler.utils.password_prompt import noninteractive
 
 _TOP_LEVEL_FIELDS = {"targets", "options", "parallel", "timeout", "connect_timeout"}
@@ -137,10 +137,13 @@ def call_feature_tool(feature: str, arguments: Any = None) -> dict:
         return RunResult(feature=str(feature), ok=False, errors=[str(exc)]).to_dict()
 
 
-def tool_definitions() -> list[dict]:
+def tool_definitions(features=None) -> list[dict]:
     """Minimal MCP tools/list entries generated from the feature registry."""
+    allowed = None if features is None else set(features)
     definitions = []
     for spec in list_features():
+        if allowed is not None and spec.name not in allowed:
+            continue
         option_names = list(spec.option_names)
         local_hint = (
             "省略 targets 或传 [] 表示本地执行。" if spec.supports_local

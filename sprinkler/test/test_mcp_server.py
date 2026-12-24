@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from sprinkler.mcp_server import SprinklerMCP, serve_stdio
+from sprinkler.mcp.server import SprinklerMCP, serve_stdio
 
 
 class McpServerTest(unittest.TestCase):
@@ -26,7 +26,7 @@ class McpServerTest(unittest.TestCase):
     def test_tools_call_uses_shared_adapter(self):
         payload = {"feature": "cpu_perf_query", "ok": True, "data": {},
                    "targets": [], "errors": [], "log_dir": None}
-        with patch("sprinkler.mcp_server.call_feature_tool", return_value=payload) as call:
+        with patch("sprinkler.mcp.server.call_feature_tool", return_value=payload) as call:
             response = self.server.handle({
                 "jsonrpc": "2.0", "id": 3, "method": "tools/call",
                 "params": {"name": "cpu_perf_query", "arguments": {"parallel": 2}},
@@ -44,6 +44,22 @@ class McpServerTest(unittest.TestCase):
         serve_stdio(incoming, outgoing)
         self.assertEqual(json.loads(outgoing.getvalue()),
                          {"jsonrpc": "2.0", "id": 1, "result": {}})
+
+    def test_group_filters_tools_and_uses_chinese_server_name(self):
+        server = SprinklerMCP("执行与免密")
+        initialize = server.handle({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {},
+        })
+        self.assertEqual(initialize["result"]["serverInfo"]["name"], "执行与免密")
+        names = {tool["name"] for tool in
+                 server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+                 ["result"]["tools"]}
+        self.assertEqual(names, {"execute_npu", "pn_check", "cluster_nopass", "no_pass"})
+        response = server.handle({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "flops", "arguments": {}},
+        })
+        self.assertEqual(response["error"]["code"], -32602)
 
 
 if __name__ == "__main__":

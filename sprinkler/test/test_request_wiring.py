@@ -18,7 +18,7 @@ from sprinkler.auto.base import no_pass as no_pass_module
 from sprinkler.checker.serdes import pn as pn_module
 from sprinkler.connect.targets import ConnectionTarget, local_target
 from sprinkler.execution import RunRequest, RunResult, run_feature
-from sprinkler.mcp_adapter import call_feature_tool, request_from_tool_arguments
+from sprinkler.mcp.adapter import call_feature_tool, request_from_tool_arguments
 from sprinkler.network import execute_npu as execute_npu_module
 from sprinkler.test.test_remote_ping_check import make_host_pairs, make_topology
 
@@ -72,7 +72,7 @@ class ClusterNoPassRequestTest(unittest.TestCase):
             seen.append(is_noninteractive())
             return RunResult(feature=request.feature, ok=True)
 
-        with patch("sprinkler.mcp_adapter.run_feature", side_effect=fake_run_feature):
+        with patch("sprinkler.mcp.adapter.run_feature", side_effect=fake_run_feature):
             payload = call_feature_tool("cpu_perf_query", {})
         self.assertTrue(payload["ok"])
         self.assertEqual(seen, [True])

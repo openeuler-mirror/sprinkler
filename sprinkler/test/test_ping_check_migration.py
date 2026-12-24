@@ -22,6 +22,15 @@ class PingCheckRequestTest(unittest.TestCase):
         self.assertEqual(request.options["mode"], "h2d")
         self.assertEqual(request.options["d2d_mode"], "alltoall")
 
+    def test_cli_without_ip_uses_local_target_and_accepts_d2d(self):
+        argv = ["sprinkler", "-ping-check", "-mode", "d2d", "-rank", "0-1"]
+        args = get_args_parser().parse_args(argv[1:])
+        with patch("sys.argv", argv), patch.dict(os.environ, {}, clear=True):
+            request = _request_from_args(args)
+        self.assertTrue(all(target.is_local for target in request.targets))
+        self.assertEqual(request.options["mode"], "d2d")
+        self.assertEqual(request.options["rank"], "0-1")
+
     def test_handler_plans_and_runs_through_request(self):
         target = ConnectionTarget(
             name="192.0.2.1", host="192.0.2.1", meta={"kind": "cpu_os"})

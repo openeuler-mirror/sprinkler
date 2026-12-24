@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
 import sys
 
-from sprinkler.mcp_adapter import call_feature_tool, tool_definitions
+from sprinkler.mcp.adapter import call_feature_tool, tool_definitions
+from sprinkler.mcp.schemas import FEATURE_GROUPS
 
 SERVER_NAME = "sprinkler"
 SERVER_VERSION = "1.0"
@@ -23,6 +25,12 @@ def _error(message_id, code, message):
 
 
 class SprinklerMCP:
+    def __init__(self, group=None):
+        if group is not None and group not in FEATURE_GROUPS:
+            raise ValueError(f"unknown MCP group: {group}")
+        self.group = group
+        self.feature_names = frozenset(FEATURE_GROUPS[group]) if group else None
+
     def handle(self, message):
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
             return _error(message.get("id") if isinstance(message, dict) else None,
@@ -39,16 +47,18 @@ class SprinklerMCP:
             return _result(message_id, {
                 "protocolVersion": protocol,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                "serverInfo": {"name": self.group or SERVER_NAME, "version": SERVER_VERSION},
             })
         if method == "ping":
             return _result(message_id, {})
         if method == "tools/list":
-            return _result(message_id, {"tools": tool_definitions()})
+            return _result(message_id, {"tools": tool_definitions(self.feature_names)})
         if method == "tools/call":
             params = message.get("params") or {}
             if not isinstance(params, dict) or not isinstance(params.get("name"), str):
                 return _error(message_id, -32602, "tools/call requires a string name")
+            if self.feature_names is not None and params["name"] not in self.feature_names:
+                return _error(message_id, -32602, f"unknown tool: {params['name']}")
             with contextlib.redirect_stdout(sys.stderr):
                 payload = call_feature_tool(params["name"], params.get("arguments"))
             text = json.dumps(payload, ensure_ascii=False)
@@ -67,10 +77,10 @@ def _write(outstream, message):
     outstream.flush()
 
 
-def serve_stdio(instream=None, outstream=None):
+def serve_stdio(instream=None, outstream=None, group=None):
     instream = instream if instream is not None else sys.stdin
     outstream = outstream if outstream is not None else sys.stdout
-    server = SprinklerMCP()
+    server = SprinklerMCP(group)
     for raw in instream:
         line = raw.decode("utf-8") if isinstance(raw, bytes) else raw
         line = line.strip()
@@ -90,8 +100,12 @@ def serve_stdio(instream=None, outstream=None):
             _write(outstream, response)
 
 
-def main():
-    serve_stdio()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Sprinkler MCP stdio server")
+    parser.add_argument("--group", choices=tuple(FEATURE_GROUPS),
+                        help="只暴露该中文分组下的工具；不传则暴露全部工具")
+    args = parser.parse_args(argv)
+    serve_stdio(group=args.group)
     return 0
 
 

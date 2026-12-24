@@ -15,23 +15,15 @@ from sprinkler.base.ranges import parse_range
 from sprinkler.concurrency import run_parallel
 from sprinkler.execution import RunResult, create_request_runner, register_feature
 
-_PING_MODES = ("h2d", "d2h", "d2d")
-
 
 def resolve_ping_modes(mode, ranks):
-    """Resolve effective modes; None/empty means the user omitted -mode."""
+    """Resolve effective modes; None/empty keeps the rank-count default."""
     if not ranks:
         raise ValueError("rank cannot be empty")
     text = str(mode or "").strip()
     if not text:
         return ["h2d", "d2h"] if len(ranks) == 1 else ["h2d", "d2h", "d2d"]
-    modes = mode_list(text)
-    unsupported = [item for item in modes if item not in _PING_MODES]
-    if unsupported:
-        raise ValueError("ping-check only supports h2d/d2h/d2d: " + ",".join(unsupported))
-    if len(ranks) == 1 and any(item not in {"h2d", "d2h"} for item in modes):
-        raise ValueError("single-rank ping-check only supports h2d or d2h")
-    return modes
+    return mode_list(text)
 
 
 def _host_pairs_by_rank(topology, host_device_pairs):

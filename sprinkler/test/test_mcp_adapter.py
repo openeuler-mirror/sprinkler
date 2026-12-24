@@ -4,8 +4,8 @@ from unittest.mock import patch
 
 from sprinkler.arguments import get_args_parser
 from sprinkler.cli_adapter import request_from_args
-from sprinkler.mcp_adapter import call_feature_tool, request_from_tool_arguments, tool_definitions
-from sprinkler.mcp_schemas import FEATURE_DESCRIPTIONS
+from sprinkler.mcp.adapter import call_feature_tool, request_from_tool_arguments, tool_definitions
+from sprinkler.mcp.schemas import FEATURE_DESCRIPTIONS, FEATURE_GROUPS
 
 
 class McpAdapterTest(unittest.TestCase):
@@ -46,7 +46,7 @@ class McpAdapterTest(unittest.TestCase):
                     "targets": [{"host": "192.0.2.1"}], "options": options})
 
     def test_invalid_option_never_reaches_feature_handler(self):
-        with patch("sprinkler.mcp_adapter.run_feature") as run:
+        with patch("sprinkler.mcp.adapter.run_feature") as run:
             result = call_feature_tool("stop_firewall", {
                 "targets": [{"host": "192.0.2.1"}], "options": {"stop": "false"}})
         self.assertFalse(result["ok"])
@@ -71,6 +71,15 @@ class McpAdapterTest(unittest.TestCase):
         self.assertEqual(set(FEATURE_DESCRIPTIONS), names)
         self.assertNotIn("check_board_id", FEATURE_DESCRIPTIONS)
         self.assertNotIn("npu-bin-check", FEATURE_DESCRIPTIONS)
+
+    def test_feature_groups_partition_registered_features(self):
+        names = [name for group in FEATURE_GROUPS.values() for name in group]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(set(names), set(FEATURE_DESCRIPTIONS))
+
+    def test_tool_definitions_can_filter_a_group(self):
+        names = {item["name"] for item in tool_definitions(FEATURE_GROUPS["执行与免密"])}
+        self.assertEqual(names, {"execute_npu", "pn_check", "cluster_nopass", "no_pass"})
 
     def test_tool_definitions_expose_feature_schema(self):
         definitions = {item["name"]: item for item in tool_definitions()}

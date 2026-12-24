@@ -52,7 +52,7 @@ sprinkler -urma-bandwidth -mode all -rank 0-7
 | [Ping 预检](doc/zh/bandwidth/Ping预检.md) | -ping-check | ✅ | ✅ | ✅ |
 | [SVM 打流（单机）](doc/zh/bandwidth/SVM打流_单机.md) | -svm-bandwidth | ✅ | — | — |
 | [SVM 打流（多机）](doc/zh/bandwidth/SVM打流_多机.md) | -svm-bandwidth | — | ✅ | — |
-| [PTA 算子测试（单机）](doc/zh/check/PTA算子测试_单机.md) | -pta-test | ✅ | — | — |
+| [PTA 算子测试（单机）](doc/zh/check/PTA算子测试_单机.md) | -pta-test | ✅ | ✅ | ✅ |
 | [PN 极性检查](doc/zh/check/PN极性检查.md) | -pn-check | ✅ | ✅ | ✅ |
 | [BIOS 高性能配置检查](doc/zh/check/BIOS高性能配置检查.md) | -bios-inspect | — | ✅ | — |
 | [交换机检查](doc/zh/check/交换机检查.md) | -L1-check / -L2-check | — | ✅ | — |

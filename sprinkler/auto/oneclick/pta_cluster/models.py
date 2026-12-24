@@ -16,6 +16,8 @@ class PtaClusterConfig:
     nproc_per_node: Optional[int] = None
     script_path: Optional[str] = None
     rank_list: Optional[str] = None
+    cann_path: Optional[str] = None
+    conda_env: Optional[str] = None
 
 @dataclass
 class PtaNodeInfo:

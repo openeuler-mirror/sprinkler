@@ -119,7 +119,7 @@ class UnifiedExecutionTest(unittest.TestCase):
             "npu_resource_kill", "device_online", "cluster_eth", "config_hugepage",
             "stop_firewall", "check_version", "ssh_check", "ping_check", "npu_ip",
             "pairs", "execute_npu", "pn_check", "cluster_nopass", "no_pass",
-            "urma_bandwidth", "urma_cmd",
+            "urma_bandwidth", "urma_cmd", "pta_test",
         }
         self.assertEqual(expected, set(execution._FEATURE_MODULES))
 

@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from sprinkler.mcp.server import SprinklerMCP, serve_stdio
+from sprinkler.mcp.server import SprinklerMCP, _write, serve_stdio
 
 
 class McpServerTest(unittest.TestCase):
@@ -44,6 +44,21 @@ class McpServerTest(unittest.TestCase):
         serve_stdio(incoming, outgoing)
         self.assertEqual(json.loads(outgoing.getvalue()),
                          {"jsonrpc": "2.0", "id": 1, "result": {}})
+
+    def test_write_falls_back_to_utf8_buffer_on_encoding_error(self):
+        class StrictStream(io.StringIO):
+            def __init__(self):
+                super().__init__()
+                self.buffer = io.BytesIO()
+
+            def write(self, text):
+                text.encode("gbk")
+                return super().write(text)
+
+        stream = StrictStream()
+        _write(stream, {"text": "✓ 中文"})
+        self.assertEqual(json.loads(stream.buffer.getvalue().decode("utf-8")),
+                         {"text": "✓ 中文"})
 
     def test_group_filters_tools_and_uses_chinese_server_name(self):
         server = SprinklerMCP("执行与免密")

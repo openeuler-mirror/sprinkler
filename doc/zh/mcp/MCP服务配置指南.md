@@ -21,9 +21,9 @@ python3 -m venv .venv
 `pip install -e .` 若报 `Cannot update time stamp of directory 'sprinkler.egg-info'`，删掉
 `sprinkler.egg-info` 后重试。
 
-## DeepSeek Harness（DSH）
+## 1 DeepSeek Harness（DSH）
 
-### 1. 配置 DSH
+### 1.1 配置 DSH
 
 查看 DSH profile 目录：
 
@@ -73,18 +73,18 @@ Windows 为 `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`），在 `mcp
   `id: mcp-manager` 条目时，把上面的服务器合并进它的 `config.servers`。
 - `toolCallTimeoutMs` 设为 900000，给耗时长的算力/打流测试留足时间（DSH 默认 60000）。
 
-### 2. 验证
+### 1.2 验证
 
 新开一个 DSH 会话，工具列表里出现 `mcp__sprinkler-basic__flops`、
 `mcp__sprinkler-network__ping_check`、`mcp__sprinkler-exec__execute_npu` 即接入成功。
 没有出现时，先重启 DSH 再试，并确认 `command`、`cwd` 是绝对路径、该解释器能导入
 `sprinkler.mcp.server`。
 
-## Claude Code
+## 2 Claude Code
 
 配置写在用户级 `~/.claude.json` 的根级 `mcpServers`（`--scope user`），对所有项目生效。
 
-### 1. 添加 MCP 服务器
+### 2.1 添加 MCP 服务器
 
 ```bash
 claude mcp add-json sprinkler-basic '{"type":"stdio","command":"/ABS/PATH/TO/sprinkler/.venv/bin/python","args":["-m","sprinkler.mcp.server","--group","基础巡检"],"env":{"PYTHONIOENCODING":"utf-8","PYTHONUTF8":"1"}}' --scope user
@@ -130,7 +130,7 @@ claude mcp add-json sprinkler-exec '{"type":"stdio","command":"/ABS/PATH/TO/spri
   `D:/Code/sprinkler/.venv/Scripts/python.exe`；JSON 里反斜杠只写两层，不能写成
   `D:\\\\Code\\\\sprinkler\\\\...`，否则启动失败。
 
-### 2. 验证
+### 2.2 验证
 
 ```bash
 claude mcp list
@@ -147,11 +147,11 @@ sprinkler-exec: ... --group 执行与免密 - √ Connected
 重启 Claude Code，新会话 `/mcp` 里三个服务器为 connected，工具列表出现
 `mcp__sprinkler-basic__*`（11 个）、`mcp__sprinkler-network__*`（5 个）、`mcp__sprinkler-exec__*`（4 个）即接入成功。
 
-## CodeAgent
+## 3 CodeAgent
 
 配置写在用户级 `~/.cac.json` 的根级 `mcpServers`（`--scope user`），对所有项目生效。
 
-### 1. 写入配置
+### 3.1 写入配置
 
 ```bash
 codeagent mcp add-json sprinkler-basic \
@@ -169,7 +169,7 @@ codeagent mcp add-json sprinkler-exec \
 
 Windows 下 `command` 换成 `D:\Code\sprinkler\.venv\Scripts\python.exe`。
 
-### 2. 验证连通
+### 3.2 验证连通
 
 ```bash
 codeagent mcp list
@@ -183,7 +183,7 @@ sprinkler-network: ... --group 连通与打流 - ✓ Connected
 sprinkler-exec: ... --group 执行与免密 - ✓ Connected
 ```
 
-### 3. 重启验收
+### 3.3 重启验收
 
 重启 CodeAgent。新会话工具列表中出现以下工具即接入成功：
 

@@ -26,7 +26,10 @@ def repo_root_path():
     return package_path().parent
 
 def default_config_dir():
-    return repo_root_path().parent / "sprinkler_config"
+    """默认配置目录：root 用户为 /root/.sprinkler，其他用户为 ~/.sprinkler。"""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return Path("/root/.sprinkler")
+    return Path.home() / ".sprinkler"
 
 def default_log_root():
     return repo_root_path() / "sprinkler_logs"

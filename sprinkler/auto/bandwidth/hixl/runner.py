@@ -32,7 +32,7 @@ def _resolve_hixl_path(hixl_path_override: str | None = None) -> str:
 
     Priority:
       1. ``-hixl-path`` CLI override
-      2. ``HIXL_PATH`` from ``sprinkler_config/config.conf``
+      2. ``HIXL_PATH`` from ``~/.sprinkler/config.conf``
       3. Interactive prompt (with clone / build instructions)
 
     Raises:

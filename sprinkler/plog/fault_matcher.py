@@ -5,7 +5,7 @@
     sprinkler -fault-match -log-dir <目录> [-fault-library <路径>] [-output-format table|json|csv]
 
 故障模式库不上代码仓，默认与 superpod table 同目录：
-    <sprinkler_config>/plog_fault_library.csv（见 utils.utils.default_config_dir）
+    <~/.sprinkler>/plog_fault_library.csv（见 utils.utils.default_config_dir）
 
 处理流程：
     1. _load_fault_library()  一次性加载并规范化故障模式库（驻留内存复用）
@@ -84,7 +84,7 @@ class FaultMatcher(object):
         """读取 CSV 并规范化：模式编号去空白，关键日志经 _split_keywords 规范化拆分，剔除无效行。"""
         if not os.path.isfile(self.library_path):
             raise FileNotFoundError(
-                "故障模式库文件未找到: {}（请将 plog_fault_library.csv 放到 sprinkler_config 目录，"
+                "故障模式库文件未找到: {}（请将 plog_fault_library.csv 放到 ~/.sprinkler 目录，"
                 "或通过 -fault-library 指定路径）".format(self.library_path))
         try:
             df = pd.read_csv(self.library_path, dtype=str, encoding="utf-8-sig")

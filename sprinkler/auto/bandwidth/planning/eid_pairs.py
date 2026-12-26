@@ -562,7 +562,7 @@ def plan_eid_pairs(args, run_log=None):
 
 PAIR_REQUEST_OPTIONS = (
     "mode", "rank", "same_plane", "pair_spec", "xboard_pair_spec",
-    "link_mode", "d2d_mode", "d2d_main", "server_rank", "remote_plan",
+    "udie", "d2d_mode", "d2d_main", "server_rank", "remote_plan",
 )
 
 

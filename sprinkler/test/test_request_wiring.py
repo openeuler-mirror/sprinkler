@@ -5,12 +5,14 @@ import os
 import re
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from sprinkler.arguments import get_args_parser
+from sprinkler.arguments import get_args_parser, parse_args
+from sprinkler.auto.bandwidth.common import args_link_mode, udie_link_mode
+from sprinkler.auto.bandwidth.core.runner import UrmaBandwidthRequest, _urma_settings
 from sprinkler.auto.bandwidth.planning import remote_ping_check
 from sprinkler.auto.bandwidth.topology.inventory import ClusterInventoryBuilder
 from sprinkler.auto.base import cluster_nopass as cluster_nopass_module
@@ -96,7 +98,7 @@ class RemotePingOptionsTest(unittest.TestCase):
     def test_request_settings_keep_every_pair_option(self):
         options = {
             "mode": "d2d", "rank": "4-5", "same_plane": True, "pair_spec": "4-5",
-            "xboard_pair_spec": "4-5", "link_mode": "u1", "d2d_mode": "alltoall",
+            "xboard_pair_spec": "4-5", "udie": 1, "d2d_mode": "alltoall",
             "d2d_main": 4, "server_rank": "4", "remote_plan": "/tmp/plan.json",
         }
         request = RunRequest(feature="ping_check", targets=(self.target,),
@@ -250,6 +252,59 @@ class NoPassAskpassCleanupTest(unittest.TestCase):
             self.assertTrue(reporter.results_file.exists())
             self.assertIn("开始配置: 2 对",
                           reporter.results_file.read_text(encoding="utf-8"))
+
+
+class UdUnificationTest(unittest.TestCase):
+    def test_udie_maps_to_link_mode(self):
+        self.assertEqual(udie_link_mode(None), "all")
+        self.assertEqual(udie_link_mode(0), "u0")
+        self.assertEqual(udie_link_mode(1), "u1")
+        self.assertEqual(args_link_mode(SimpleNamespace(mode="xd2d")), "all")
+        self.assertEqual(args_link_mode(SimpleNamespace(mode="xd2d", udie=0)), "u0")
+        self.assertEqual(args_link_mode(SimpleNamespace(mode="ubg")), "ubg")
+        with self.assertRaisesRegex(ValueError, "-udie"):
+            args_link_mode(SimpleNamespace(mode="ubg", udie=1))
+
+    def test_removed_link_mode_prints_udie_hint(self):
+        error_output = io.StringIO()
+        with redirect_stderr(error_output):
+            with self.assertRaises(SystemExit) as ctx:
+                parse_args(["-link-mode", "u1"])
+        self.assertEqual(ctx.exception.code, 2)
+        message = error_output.getvalue()
+        self.assertIn("-link-mode 已移除", message)
+        self.assertIn("-udie 1", message)
+
+    def test_mcp_rejects_link_mode_with_hint_and_accepts_udie(self):
+        with self.assertRaisesRegex(ValueError, "options.udie"):
+            request_from_tool_arguments("ping_check", {"options": {"link_mode": "u1"}})
+        request = request_from_tool_arguments(
+            "ping_check", {"options": {"udie": 1, "mode": "xd2d"}})
+        self.assertEqual(request.options["udie"], 1)
+
+
+class SinglePortModeAutoTest(unittest.TestCase):
+    def test_machine_type_auto_selects_mode(self):
+        for machine_type, expected in (("a5_server", "xd2d"), ("a6_server", "d2d")):
+            args = SimpleNamespace(mode="all", machine_type=machine_type,
+                                   urma_bandwidth=None, rank=None, _mode_explicit=False)
+            UrmaBandwidthRequest(args).apply()
+            self.assertEqual(args.mode, expected)
+            self.assertEqual(args.bandwidth_modes, [expected])
+            request = RunRequest(
+                feature="urma_bandwidth", targets=(local_target("cpu_os"),),
+                options={"machine_type": machine_type})
+            settings = _urma_settings(request)
+            self.assertEqual(settings.mode, expected)
+            self.assertFalse(settings._mode_explicit)
+
+    def test_explicit_mode_is_preserved(self):
+        request = RunRequest(
+            feature="urma_bandwidth", targets=(local_target("cpu_os"),),
+            options={"machine_type": "a5_server", "mode": "all"})
+        settings = _urma_settings(request)
+        self.assertEqual(settings.mode, "all")
+        self.assertTrue(settings._mode_explicit)
 
 
 if __name__ == "__main__":

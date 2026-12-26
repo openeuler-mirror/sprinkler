@@ -321,10 +321,10 @@ class RedfishPortTest(unittest.TestCase):
         self.assertIn("port_explicit", target.meta or {})
         self.assertEqual(_target_creds(target)[3], 8443)
 
-    def test_node_mode_without_port_uses_443(self):
+    def test_ip_mode_without_port_uses_443(self):
         target = ConnectionTarget(name="n", host="10.0.0.1", port=22,
                                   user="Administrator", password="pwd",
-                                  meta={"port_explicit": False, "source": "cli_node_ip"})
+                                  meta={"port_explicit": False, "source": "cli_ip"})
         self.assertEqual(_target_creds(target)[3], 443)
 
 

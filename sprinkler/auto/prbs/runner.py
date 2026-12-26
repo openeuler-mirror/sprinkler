@@ -327,7 +327,7 @@ def prbs_exec(args) -> int:
     print(f"PRBS 目标 NPU rank: {','.join(str(rank) for rank in ranks)}")
     print("serdestool.bin: NPU 缺失时交互输入 CPU OS 路径（自动写入 SERDES_TOOL_PATH）")
     acquire_rounds = rounds + 1
-    print(f"NPU 参数: udie={getattr(args, 'udie', 0)} "
+    print(f"NPU 参数: udie={getattr(args, 'udie', 0) or 0} "
           f"macros={','.join(str(macro) for macro in macros)} lanes={DEFAULT_LANES} "
           f"有效采样={rounds} 轮 + 首轮预热丢弃（共 {acquire_rounds} 轮）")
     if limit is not None:

@@ -77,7 +77,7 @@ class ArgumentGroups:
         group.add_argument("-log-dir", "-log_dir", dest="log_dir", type=str, default=None,
                            help="Log directory to scan for -fault-match (required, recursive .log/.txt)")
         group.add_argument("-fault-library", "-fault_library", dest="fault_library", type=str, default=None,
-                           help="Fault pattern library CSV (default: sprinkler_config/plog_fault_library.csv, "
+                           help="Fault pattern library CSV (default: ~/.sprinkler/plog_fault_library.csv, "
                                 "same directory as superpod table; not tracked in repo)")
         group.add_argument("-output-format", "-output_format", dest="output_format", type=str,
                            choices=["table", "json", "csv"], default="table",
@@ -107,11 +107,6 @@ class ArgumentGroups:
                            help="compute type passed to 'ascend-dmi -t' for --flops; one of: "
                                 "hif4, hif8, hf32, mxfp4, fp8, bf16, int8, mxfp8, fp16, fp32 "
                                 "(default: mxfp4)")
-        group.add_argument("-driver-path", "-driver_path", dest="driver_path", type=str,
-                           metavar="FILE",
-                           default="/usr/local/Ascend/driver/bin/setenv.bash",
-                           help="driver setenv.bash used by -flops (default: "
-                                "/usr/local/Ascend/driver/bin/setenv.bash)")
         group.add_argument("-dmi-path", "-dmi_path", dest="dmi_path", type=str,
                            metavar="FILE",
                            default="/usr/local/Ascend/toolbox/set_env.sh",
@@ -156,7 +151,6 @@ class ArgumentGroups:
                            help="pair expansion mode; alltoall = full mesh for local cards, cross-machine clients "
                                 "and cluster server pairs (add -single to drop -B)")
         group.add_argument("-same-plane", dest="same_plane", action="store_true", help="use same-plane rank mapping")
-        group.add_argument("-link-mode", default="all", help="xboard chip selector: all, both, u0, or u1")
         group.add_argument("-urma-mode", default="write_bw",
                            help="urma_perftest traffic mode: write_bw, read_bw, write_lat, read_lat, "
                                 "send_bw, send_lat")
@@ -298,8 +292,10 @@ class ArgumentGroups:
         group = parser.add_argument_group(title='SerDes PN Check')
         group.add_argument("-pn-check", "-pn_check", dest="pn_check", action="store_true",
                            help="Query SerDes PN polarity on local NPUs and print the port/direction matrix")
-        group.add_argument("-udie", dest="udie", type=int, choices=[0, 1], default=0,
-                           help="NPU udie index (0/1); passed to serdestool as -i (default: 0)")
+        group.add_argument("-udie", dest="udie", type=int, choices=[0, 1], default=None,
+                           help="NPU die index (0/1): URMA bandwidth/planning selects U0/U1 "
+                                "(default: both); single-port auto-discovered when omitted; "
+                                "PN check/PRBS default 0")
         group.add_argument("-port-mode", "-port_mode", dest="port_mode",
                            choices=["x2", "x4"], default="x2",
                            help="Port width: x2 = 20 ports x 2 lanes, x4 = 10 ports x 4 lanes "
@@ -315,8 +311,8 @@ class ArgumentGroups:
                            help="Read-only BIOS high-performance inspection on CPU BMC via Redfish. "
                                 "Items come from sprinkler/config/bios_whitelist.json "
                                 "(filter via -bios-whitelist). "
-                                "Targets: -ip or -node (Redfish port defaults to 443; IP:port for custom) "
-                                "or -sp/-ca/-node (creds from xlsx). "
+                                "Targets: -ip (Redfish port defaults to 443; IP:port for custom) "
+                                "or -sp/-ca/-node/-xlsx (creds from xlsx). "
                                 "Example: sprinkler -bios-inspect -ip 10.0.0.1 -user Administrator -pwd xxx")
         group.add_argument("-bios-whitelist", "-bios_whitelist", dest="bios_whitelist", default=None,
                            metavar="KEYS",
@@ -417,7 +413,8 @@ class ArgumentGroups:
                            help="NPU SOL ports to enter, e.g. 3 or 3,5 "
                                 "(default 3,5,7,9,11,13,15,17)")
         group.add_argument('-node', type=str, default=None,
-                           help="Node spec: {s0:[c1:0-7]} or IP;user;pwd (e.g. 10.0.0.1,10.0.0.2;root;pwd)")
+                           help="Node spec: {s0:[c1:0-7]} (xlsx selector) or node range with -sp/-ca/-xlsx; "
+                                "for direct IP targets use -ip/-user/-pwd")
         group.add_argument('-rank', type=str, default='0-7', help="NPU rank range, for example 0-7")
         group.add_argument('-sp', type=str, default='', help="Superpod number (0-f)")
         group.add_argument('-ca', type=str, default='',
@@ -669,6 +666,11 @@ def get_args_parser() -> ArgumentParser:
 def parse_args(args):
     global arguments
     parser = get_args_parser()
+    tokens = sys.argv[1:] if args is None else args
+    for token in tokens:
+        if str(token).split("=", 1)[0] in ("-link-mode", "-link_mode"):
+            parser.error("-link-mode 已移除并统一为 -udie：0 对应 U0，1 对应 U1，"
+                         "不传表示 U0、U1 都测（如 -link-mode u1 改为 -udie 1）")
 
     def add_argcomplete_to_bashrc():
         target_line = 'eval "$(register-python-argcomplete sprinkler)"'

@@ -60,6 +60,11 @@ def make_svm_args(**overrides):
         svm_path="/usr/local/bin/st_svm",
         cann_path="/etc/set_env.sh",
         node="",          # empty -> not cross-board
+        ip="",
+        sp="",
+        ca="",
+        user="root",
+        pwd="",
         xlsx=None,
         log_root=tempfile.mkdtemp(prefix="svm-test-"),
         check_id="svm_test",
@@ -410,7 +415,7 @@ class SvmRemoteMeshTest(SvmBandwidthStdoutTest):
 
     def _run(self, tctx, os_conn, process, args=None, local="10.0.0.1"):
         os_conn.command_timeout = 30
-        args = args or make_svm_args(node="10.0.0.2;root;pwd",
+        args = args or make_svm_args(ip="10.0.0.2", pwd="pwd",
                                      svm_path="/s/svm", cann_path="/s/cann",
                                      device_num=2)
         with self.patch_isfile({args.svm_path, args.cann_path}), \
@@ -495,7 +500,7 @@ class SvmRemoteMeshTest(SvmBandwidthStdoutTest):
         process.stdout = (server_ready_lines(2, failed={0})
                           + ["test_success.\n"])
         process.wait.return_value = 0
-        args = make_svm_args(node="10.0.0.2;root;pwd", svm_path="/s/svm",
+        args = make_svm_args(ip="10.0.0.2", pwd="pwd", svm_path="/s/svm",
                              cann_path="/s/cann", device_num=2,
                              port="6000", cycles="5")
         self._run(tctx, os_conn, process, args=args)
@@ -530,7 +535,7 @@ class SvmRemoteMeshTest(SvmBandwidthStdoutTest):
         process = mock.MagicMock()
         process.stdout = server_ready_lines(8) + ["test_success.\n"]
         process.wait.return_value = 0
-        args = make_svm_args(node="10.0.0.2;root;pwd", svm_path="/s/svm",
+        args = make_svm_args(ip="10.0.0.2", pwd="pwd", svm_path="/s/svm",
                              cann_path="/s/cann", device_num=8, rank="4-7")
         self._run(tctx, os_conn, process, args=args)
 
@@ -556,7 +561,7 @@ class SvmRemoteMeshTest(SvmBandwidthStdoutTest):
         process = mock.MagicMock()
         process.stdout = server_ready_lines(2) + ["test_success.\n"]
         process.wait.return_value = 0
-        args = make_svm_args(node="10.0.0.2;root;pwd", svm_path="/s/svm",
+        args = make_svm_args(ip="10.0.0.2", pwd="pwd", svm_path="/s/svm",
                              cann_path="/s/cann", device_num=2,
                              port="6000", cycles="5", ipc_size="2048")
         args, popen = self._run(tctx, os_conn, process, args=args)
@@ -580,7 +585,7 @@ class SvmRemoteMeshTest(SvmBandwidthStdoutTest):
         process = mock.MagicMock()
         process.stdout = server_ready_lines(3) + ["test_success.\n"]
         process.wait.return_value = 0
-        args = make_svm_args(node="10.0.0.2;root;pwd", svm_path="/s/svm",
+        args = make_svm_args(ip="10.0.0.2", pwd="pwd", svm_path="/s/svm",
                              cann_path="/s/cann", pair_spec="0-1,1-0",
                              device_num=3)
         self._run(tctx, os_conn, process, args=args)
@@ -606,7 +611,7 @@ class SvmRemoteMeshTest(SvmBandwidthStdoutTest):
         process = mock.MagicMock()
         process.stdout = server_ready_lines(2) + ["test_success.\n"]
         process.wait.return_value = 0
-        args = make_svm_args(node="10.0.0.2;root;pwd", svm_path="/s/svm",
+        args = make_svm_args(ip="10.0.0.2", pwd="pwd", svm_path="/s/svm",
                              cann_path="/s/cann", device_num=2)
         self._run(tctx, os_conn, process, args=args)
 
@@ -634,7 +639,7 @@ class SvmRemoteMeshTest(SvmBandwidthStdoutTest):
         process = mock.MagicMock()
         process.stdout = server_ready_lines(2) + ["test_success.\n"]
         process.wait.return_value = 0
-        args = make_svm_args(node="10.0.0.2;root;pwd", svm_path="/s/svm",
+        args = make_svm_args(ip="10.0.0.2", pwd="pwd", svm_path="/s/svm",
                              cann_path="/s/cann", pair_spec="0-0",
                              device_num=2)
         self._run(tctx, os_conn, process, args=args)
@@ -666,7 +671,7 @@ class SvmRemoteMeshTest(SvmBandwidthStdoutTest):
         process = mock.MagicMock()
         process.stdout = server_ready_lines(4) + ["server St pass\n", "test_success.\n"]
         process.wait.return_value = 0
-        args = make_svm_args(node="10.0.0.2;root;pwd", svm_path="/s/svm",
+        args = make_svm_args(ip="10.0.0.2", pwd="pwd", svm_path="/s/svm",
                              cann_path="/s/cann", device_num=4)
         self._run(tctx, os_conn, process, args=args)
 
@@ -704,7 +709,7 @@ class SvmRemoteMeshTest(SvmBandwidthStdoutTest):
         process = mock.MagicMock()
         process.stdout = server_ready_lines(2) + ["test_success.\n"]
         process.wait.return_value = 0
-        args = make_svm_args(node="10.0.0.2;root;pwd", svm_path="/s/svm",
+        args = make_svm_args(ip="10.0.0.2", pwd="pwd", svm_path="/s/svm",
                              cann_path="/s/cann", device_num=2, show_output=True)
         self._run(tctx, os_conn, process, args=args)
 
@@ -727,7 +732,7 @@ class SvmRemoteMeshTest(SvmBandwidthStdoutTest):
         process = mock.MagicMock()
         process.stdout = server_ready_lines(2) + ["test_success.\n"]
         process.wait.return_value = 0
-        args = make_svm_args(node="10.0.0.2;root;pwd", svm_path="/s/svm",
+        args = make_svm_args(ip="10.0.0.2", pwd="pwd", svm_path="/s/svm",
                              cann_path="/s/cann", device_num=2, svm_timeout=30)
         self._run(tctx, os_conn, process, args=args)
 
@@ -759,7 +764,7 @@ class SvmRemoteMeshTest(SvmBandwidthStdoutTest):
             def join(self):
                 raise KeyboardInterrupt
 
-        args = make_svm_args(node="10.0.0.1,10.0.0.2;root;pwd",
+        args = make_svm_args(ip="10.0.0.1,10.0.0.2", pwd="pwd",
                              device_num=2, svm_path="/s/svm", cann_path="/s/cann")
         with self.patch_isfile({args.svm_path, args.cann_path}), \
              mock.patch(f"{OS_MESH_MODULE}.TargetContext", return_value=tctx), \
@@ -783,7 +788,7 @@ class SvmMeshNoPassTest(SvmBandwidthStdoutTest):
         return types.SimpleNamespace(host="10.0.0.1", user="root", password="pwd")
 
     def _args(self):
-        return make_svm_args(node="10.0.0.1;root;pwd", device_num=2,
+        return make_svm_args(ip="10.0.0.1", pwd="pwd", device_num=2,
                              svm_path="/s/svm", cann_path="/s/cann")
 
     def _os_conn(self):
@@ -913,7 +918,7 @@ class SvmOsMeshTest(SvmBandwidthStdoutTest):
         return types.SimpleNamespace(host=host, user="root", password="pwd")
 
     def _args(self):
-        return make_svm_args(node="10.0.0.1,10.0.0.2;root;pwd",
+        return make_svm_args(ip="10.0.0.1,10.0.0.2", pwd="pwd",
                              device_num=2,
                              svm_path="/s/svm", cann_path="/s/cann")
 
@@ -961,7 +966,7 @@ class SvmOsMeshTest(SvmBandwidthStdoutTest):
         self.assertEqual(summary["total"]["missing"], 0)
 
     def test_single_target_uses_local_as_source(self):
-        """-node 只给一个 OS 时，本机自动作为源 OS（server），对端跑 client。"""
+        """-ip 只给一个 OS 时，本机自动作为源 OS（server），对端跑 client。"""
         tctx = mock.MagicMock()
         tctx.get_targets.return_value = [self._target("10.0.0.2")]
         card_groups = build_card_groups(2, None)
@@ -973,7 +978,7 @@ class SvmOsMeshTest(SvmBandwidthStdoutTest):
         os_conn.run_command.return_value = {
             "ok": True, "stdout": mesh_dest_stdout(card_groups),
             "stderr": "", "returncode": 0}
-        args = make_svm_args(node="10.0.0.2;root;pwd",
+        args = make_svm_args(ip="10.0.0.2", pwd="pwd",
                              device_num=2, svm_path="/s/svm", cann_path="/s/cann")
         with self.patch_isfile({args.svm_path, args.cann_path}), \
              mock.patch(f"{OS_MESH_MODULE}.TargetContext", return_value=tctx), \
@@ -1088,7 +1093,7 @@ class SvmOsMeshTest(SvmBandwidthStdoutTest):
 
         os_conn = mock.MagicMock()
         os_conn.connect_client.return_value = mock.MagicMock()
-        args = make_svm_args(node="10.0.0.1,10.0.0.2,10.0.0.3;root;pwd",
+        args = make_svm_args(ip="10.0.0.1,10.0.0.2,10.0.0.3", pwd="pwd",
                              device_num=2, svm_path="/s/svm", cann_path="/s/cann")
         with self.patch_isfile({args.svm_path, args.cann_path}), \
              mock.patch(f"{OS_MESH_MODULE}.TargetContext", return_value=tctx), \

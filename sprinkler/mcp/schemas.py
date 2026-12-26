@@ -52,9 +52,8 @@ OPTION_SCHEMAS = {
     },
     "target": {
         "type": "number",
-        "description": "阈值：flops 用作算力告警阈值；URMA 物理口模式用作带宽阈值。",
+        "description": "阈值：flops 用作算力告警阈值；URMA 单端口模式用作带宽阈值。",
     },
-    "driver_path": {"type": "string", "description": "Ascend Driver setenv 脚本路径。"},
     "cann_path": {"type": "string", "description": "CANN set_env.sh 路径。"},
     "dmi_path": {"type": "string", "description": "DMI toolbox set_env.sh 路径。"},
     "expected_count": {"type": "integer", "minimum": 0, "description": "期望在线的 NPU 设备数量。"},
@@ -77,11 +76,6 @@ OPTION_SCHEMAS = {
         "type": "string",
         "description": "自定义跨板/跨机 D2D pair，如 \"0-1,2-3\"。",
     },
-    "link_mode": {
-        "type": "string",
-        "description": "xboard 链路选择：all/both 表示全部，u0/l0 表示 U0，u1/l1 表示 U1。",
-        "enum": ["all", "both", "u0", "u1", "l0", "l1"],
-    },
     "d2d_mode": {
         "type": "string",
         "description": "D2D pair 扩展方式；many-to-one 使用 d2d_main 指定中心 rank。",
@@ -91,7 +85,7 @@ OPTION_SCHEMAS = {
     "server_rank": {"type": "string", "description": "xboard/UBOE 模式下 server 端 rank 范围。"},
     "remote_plan": {"type": "string", "description": "本地 remote_plan JSON 文件路径（通常留空）。"},
     "command_file": {"type": "string", "description": "execute_npu 命令集文件路径（本地模式为本机路径，远端模式为控制机上的路径）；非交互调用时应提供。"},
-    "udie": {"type": "integer", "description": "NPU 的 UDIE 编号。", "enum": [0, 1]},
+    "udie": {"type": "integer", "description": "NPU die 编号 0/1：URMA 打流/规划选择 U0/U1（省略时两者都测）；单端口模式省略时自动发现；PN 检查默认 0。", "enum": [0, 1]},
     "port_mode": {"type": "string", "description": "SerDes 端口宽度。", "enum": ["x2", "x4"]},
     "pn_ports": {"type": "string", "description": "SerDes 端口范围，如 \"0-3,5\" 或 \"all\"。"},
     "all_p2p": {"type": "boolean", "description": "同时配置目标节点之间的两两互信。"},
@@ -116,7 +110,7 @@ OPTION_SCHEMAS = {
     "bond_ip_map": {"type": "string", "description": "UBOE bond-ip 覆盖映射，如 \"0=10.10.25.2,1=10.10.32.2\"。"},
     "uboe_port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "UBOE perftest 端口；默认 62600。"},
     "uboe_opts": {"type": "string", "description": "UBOE urma_perftest 选项；省略使用默认值。"},
-    "machine_type": {"type": "string", "description": "物理口打流机型。", "enum": ["a5_server", "a6_server"]},
-    "macros": {"type": "string", "description": "物理口模式的 macro 范围，如 \"0-7\"。"},
+    "machine_type": {"type": "string", "description": "单端口打流机型。", "enum": ["a5_server", "a6_server"]},
+    "macros": {"type": "string", "description": "单端口模式的 macro 范围，如 \"0-7\"。"},
     "local": {"type": "string", "description": "兼容旧流程的本地选择参数；MCP 通常省略并用 targets 表示。"},
 }

@@ -14,18 +14,17 @@ from sprinkler.connect.targets._context import (
     has_remote_target_selection,
     local_target,
 )
-from sprinkler.connect.targets._ip_spec import NodeIpSpec
-from sprinkler.connect.targets._selector import TargetSelector
+from sprinkler.connect.targets._selector import TargetSelector, validate_node_spec
 
 __all__ = [
     "CabinetRef",
     "ConnectionTarget",
     "LOCAL_TARGET_SOURCE",
-    "NodeIpSpec",
     "NodeRef",
     "TargetBuilder",
     "TargetContext",
     "TargetSelector",
     "has_remote_target_selection",
     "local_target",
+    "validate_node_spec",
 ]

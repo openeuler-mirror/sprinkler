@@ -19,7 +19,7 @@ def _is_multi_machine(args):
     """多机打流判定: 指定了任意目标选择参数（-node/-xlsx/-sp/-ca/-ip）即走多机。
 
     结构化 -node/未显式 -xlsx 时由 TargetContext/TargetSelector 读取默认目录
-    sprinkler_config/superpod_<sp>.xlsx。多机目标统一按 OS mesh 调度：目标是
+    ~/.sprinkler/superpod_<sp>.xlsx。多机目标统一按 OS mesh 调度：目标是
     远端 OS（不含本机），本机始终作为源 OS 插入最前面参与打流。
     """
     return has_target_selector(args)

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from sprinkler.base.log import RunLog
 from sprinkler.base.ranges import parse_range
 from sprinkler.auto.bandwidth.topology.inventory import ClusterPairBuilder, remote_inventory_parts
-from sprinkler.auto.bandwidth.common import mode_list, xboard_link_mode, DEFAULT_MODE_TEXT, int_value, pair_result, xboard_pair_result, is_xboard_pair, has_link_distinction, has_target_selector, xboard_mapping_mode, selected_xboard_pairs, validate_xboard_pairs, tag_results, alltoall_enabled
+from sprinkler.auto.bandwidth.common import mode_list, xboard_link_mode, udie_link_mode, DEFAULT_MODE_TEXT, int_value, pair_result, xboard_pair_result, is_xboard_pair, has_link_distinction, has_target_selector, xboard_mapping_mode, selected_xboard_pairs, validate_xboard_pairs, tag_results, alltoall_enabled
 from sprinkler.auto.bandwidth.report import BandwidthReport
 from sprinkler.auto.bandwidth.planning.eid_pairs import plan_eid_pairs
 from sprinkler.auto.bandwidth.planning.ping_check import PingCheckRunner, PingPrecheck
@@ -17,7 +17,7 @@ CHECK_ID = "cluster_bw"
 
 def cluster_bw_validate(args):
     try:
-        xboard_link_mode(cluster_mode(args), getattr(args, "link_mode", "all"))
+        xboard_link_mode(cluster_mode(args), udie_link_mode(getattr(args, "udie", None)))
         cluster_bw_parts(args)
         return ""
     except ValueError as exc:
@@ -84,7 +84,7 @@ class ClusterBandwidthPlanner:
         self.args.mode = self.mode
         self.mapping_mode = xboard_mapping_mode(same_plane=self.same_plane, all2all=self.all2all)
         self.selection = {"ranks": set(self.ranks),
-                          "link_mode": xboard_link_mode(self.mode, getattr(self.args, "link_mode", "all")),
+                          "link_mode": xboard_link_mode(self.mode, udie_link_mode(getattr(self.args, "udie", None))),
                           "same_plane": self.same_plane, "all2all": self.all2all}
         target_context = TargetContext(self.args)
         self.remote_plan = target_context.remote_plan

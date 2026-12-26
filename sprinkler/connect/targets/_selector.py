@@ -7,8 +7,16 @@ from pathlib import Path
 
 from sprinkler.base.ranges import parse_hex_range, parse_range
 from sprinkler.connect.targets._base import CabinetRef
-from sprinkler.connect.targets._ip_spec import NodeIpSpec
 from sprinkler.utils.utils import default_config_dir
+
+
+def validate_node_spec(node):
+    """Reject the removed ``-node`` IP format with a clear hint."""
+    node_text = str(node or "").strip()
+    if node_text and (";" in node_text or "." in node_text):
+        raise ValueError(
+            "-node 仅支持结构化选择器（如 {s0:[c1:0-7]}）或节点编号范围；"
+            "直接指定 IP 请使用 -ip/-user/-pwd")
 
 
 class TargetSelector:
@@ -20,8 +28,8 @@ class TargetSelector:
         self.node = getattr(args, "node", None)
         self.xlsx = getattr(args, "xlsx", None)
         self.user = getattr(args, "user", "root")
-        node_text = str(self.node or "").strip()
-        self.structured_nodes = {} if NodeIpSpec.is_ip_spec(node_text) else self._parse_structured_nodes(self.node)
+        validate_node_spec(self.node)
+        self.structured_nodes = self._parse_structured_nodes(self.node)
         self.nodes_by_cabinet = {}
 
     def superpod_files(self):

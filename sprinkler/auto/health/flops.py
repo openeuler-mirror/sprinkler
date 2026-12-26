@@ -6,8 +6,7 @@
   节点执行，按目标输入顺序输出每个节点的结果。
 
 流程：
-1. source 三个 Ascend 环境脚本（可经 ``-driver-path`` / ``-cann-path`` / ``-dmi-path``
-   覆盖），校验 ``ascend-dmi``；
+1. source Ascend 环境脚本（可经 ``-cann-path`` / ``-dmi-path`` 覆盖），校验 ``ascend-dmi``；
 2. 通过 /dev/davinci* 探测 NPU 卡，并按显式 ``-rank`` 选择待测卡
    （未指定时使用全部卡，与 device_online 一致）；
 3. 并发执行 ``ascend-dmi -f -t <type> -d <cardID> -q``（``-dmi-type`` 可配，
@@ -31,7 +30,6 @@ from sprinkler.execution import (
 
 CHECK_ID = "flops"
 
-DRIVER_ENV = "/usr/local/Ascend/driver/bin/setenv.bash"
 DEFAULT_CANN_ENV = "/usr/local/Ascend/ascend-toolkit/latest/set_env.sh"
 TOOLBOX_ENV = "/usr/local/Ascend/toolbox/set_env.sh"
 
@@ -41,7 +39,7 @@ DMI_TYPES = (
 )
 
 FLOPS_OPTION_NAMES = (
-    "dmi_type", "rank", "target", "driver_path", "cann_path", "dmi_path",
+    "dmi_type", "rank", "target", "cann_path", "dmi_path",
 )
 
 DMI_HEADER_RE = re.compile(r"\bDevice\b.*\bDuration\b.*\bPower\b", re.IGNORECASE)
@@ -156,11 +154,9 @@ def _format_dmi_table(rows, compute_label="Compute", compute_target=None):
     return entries
 
 
-def _build_remote_script(driver_env, driver_explicit, cann_env, cann_explicit,
+def _build_remote_script(cann_env, cann_explicit,
                          dmi_env, dmi_explicit, dmi_type, requested_ranks, card_timeout):
     lines = [
-        f"DRIVER_ENV={shlex.quote(driver_env)}",
-        f"DRIVER_REQUIRED={1 if driver_explicit else 0}",
         f"CANN_ENV={shlex.quote(cann_env)}",
         f"CANN_REQUIRED={1 if cann_explicit else 0}",
         f"DMI_ENV={shlex.quote(dmi_env)}",
@@ -179,7 +175,6 @@ apply_env() {
   elif [ "$2" = "1" ]; then die "$3 文件不存在: $1"
   else echo "__SPRINKLER_DMI_NOTE__ 环境脚本不存在，跳过: $1"; fi
 }
-apply_env "$DRIVER_ENV" "$DRIVER_REQUIRED" "driver setenv"
 apply_env "$CANN_ENV" "$CANN_REQUIRED" "CANN set_env"
 apply_env "$DMI_ENV" "1" "DMI toolbox set_env"
 BIN=$(which ascend-dmi 2>/dev/null) || true
@@ -355,7 +350,6 @@ def _request_options_from_args(args):
     if option_passed("-target"):
         options["target"] = getattr(args, "target", None)
     for names, attr in (
-            (("-driver-path", "-driver_path"), "driver_path"),
             (("-cann-path", "-cann_path"), "cann_path"),
             (("-dmi-path", "-dmi_path"), "dmi_path")):
         if option_passed(*names):
@@ -377,8 +371,6 @@ def _run_flops_request(request, run_log=None):
         requested_ranks = _parse_rank_option(options.get("rank"))
         compute_target = (
             _parse_threshold_option(options["target"]) if "target" in options else None)
-        driver_env, driver_explicit = _script_path_option(
-            options, "driver_path", DRIVER_ENV, "driver setenv")
         cann_env, cann_explicit = _script_path_option(
             options, "cann_path", DEFAULT_CANN_ENV, "CANN set_env")
         dmi_env, dmi_explicit = _script_path_option(
@@ -387,8 +379,8 @@ def _run_flops_request(request, run_log=None):
         return RunResult(feature=request.feature, ok=False, errors=[str(exc)])
 
     script = _build_remote_script(
-        driver_env, driver_explicit, cann_env, cann_explicit,
-        dmi_env, dmi_explicit, dmi_type, requested_ranks, DMI_TIMEOUT)
+        cann_env, cann_explicit, dmi_env, dmi_explicit,
+        dmi_type, requested_ranks, DMI_TIMEOUT)
     command = "bash -c " + shlex.quote(script)
     try:
         results = execute_commands(request, [command], run_log=run_log) or []

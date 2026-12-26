@@ -111,6 +111,9 @@ def request_from_tool_arguments(feature: str, arguments: Any) -> RunRequest:
     options = arguments.get("options") or {}
     if not isinstance(options, Mapping):
         raise ValueError("options must be an object")
+    if "link_mode" in options and "link_mode" not in spec.option_names:
+        raise ValueError("options.link_mode 已移除并统一为 options.udie："
+                         "0 对应 U0，1 对应 U1，省略表示 U0、U1 都测")
     unknown_options = sorted(set(options) - set(spec.option_names))
     if unknown_options:
         raise ValueError(f"unknown options: {', '.join(unknown_options)}")

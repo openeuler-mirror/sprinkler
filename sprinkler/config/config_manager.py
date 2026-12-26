@@ -253,7 +253,7 @@ class SerdesConfigManager(_BaseConfigManager):
     """SerDes 工具包路径配置管理器。
 
     记录 ``serdestool.bin`` 在 **CPU OS** 上的路径，用于 NPU OS 上缺少该
-    工具时自动上传。配置项写入 ``sprinkler_config/config.conf`` 的
+    工具时自动上传。配置项写入 ``~/.sprinkler/config.conf`` 的
     ``SERDES_TOOL_PATH``；未配置时交互式询问并保存。
     """
 

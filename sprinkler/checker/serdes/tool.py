@@ -8,7 +8,7 @@ OS source path and stream the binary over SSH::
 
 Source path resolution order:
 
-1. ``sprinkler_config/config.conf`` -> ``SERDES_TOOL_PATH``
+1. ``~/.sprinkler/config.conf`` -> ``SERDES_TOOL_PATH``
 2. interactive prompt (the answer is saved back to the config file)
 """
 
@@ -62,7 +62,7 @@ def resolve_source(run_log=None):
     path = SerdesConfigManager().get_serdes_path()
     if not path:
         _log(run_log, "FAIL", "no CPU OS serdestool path configured; "
-                              "set SERDES_TOOL_PATH in sprinkler_config/config.conf")
+                              "set SERDES_TOOL_PATH in ~/.sprinkler/config.conf")
         return ""
     return path
 

@@ -1,59 +1,31 @@
 # PTA 算子测试（单机）
 
-> **<span style="font-size:20px;">sprinkler -pta-test -op-type gpt</span>**
->
-> **<span style="font-size:20px;">sprinkler -pta-test -op-type gpt -rank 0,2,4,5</span>**（指定 NPU 设备）
+> **<span style="font-size:20px;">sprinkler -pta-test</span>**
 
 单机模式下运行 GPT-3 风格模型分布式训练测试，验证 NPU 算力、通信与设备状态。
 
+## 参数
+
+| 参数 | 必填/选填 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| -pta-test | 必填 | — | 触发单机 PTA 测试。 |
+| -op-type | 选填 | alltoall | 测试类型，可选 allreduce / alltoall / gpt。 |
+| -rank | 选填 | 不指定 | NPU 设备列表，如 0-3,6,7；指定后自动推导进程数。 |
+| -nproc-per-node | 选填 | 0（自动） | 每节点进程数，-rank 优先。 |
+| -timeout | 选填 | 60 | 测试超时时间（秒）。 |
+| -master-port | 选填 | 20022 | torchrun master 端口。 |
+
+**参数优先级**：-rank > -nproc-per-node > 自动检测 NPU 数量。
+
 ## 示例
 
-### 1. 使用全部 NPU 设备测试
-
 ```bash
+# 使用全部 NPU 设备运行 GPT 测试
 sprinkler -pta-test -op-type gpt
+
+# 指定设备、超时与端口
+sprinkler -pta-test -op-type gpt -rank 0-3,6,7 -timeout 120 -master-port 29500
 ```
-
-自动检测本机 NPU 设备数量，使用所有设备运行测试。
-
-### 2. 指定 NPU 设备测试
-
-```bash
-# 逗号分隔指定设备ID
-sprinkler -pta-test -op-type gpt -rank 0,2,4,5
-
-# range格式
-sprinkler -pta-test -op-type gpt -rank 0-3
-
-# 混合格式
-sprinkler -pta-test -op-type gpt -rank 0-3,6,7
-```
-
-`-rank` 指定后，`nproc_per_node` 自动按设备数量推导（如 `-rank 0,2,4,5` → `nproc_per_node=4`）。
-
-### 3. 手动指定进程数（不使用 -rank）
-
-```bash
-sprinkler -pta-test -op-type gpt -nproc-per-node 4
-```
-
-### 4. 自定义超时与端口
-
-```bash
-sprinkler -pta-test -op-type gpt -rank 0,2,4,5 -timeout 120 -master-port 29500
-```
-
-## 参数说明
-
-| 参数 | 默认值 | 说明 |
-| --- | --- | --- |
-| `-op-type gpt` | — | 指定测试类型为 GPT |
-| `-rank` | 不指定 | NPU 设备 ID 列表，支持逗号分隔（`0,2,4,5`）和 range 格式（`0-3`） |
-| `-nproc-per-node` | `0`（自动检测） | 每节点进程数，`-rank` 优先级高于此参数 |
-| `-timeout` | `60` | 测试超时时间（秒） |
-| `-master-port` | `20022` | torchrun master 端口 |
-
-**参数优先级**：`-rank` > `-nproc-per-node` > 自动检测 NPU 数量。
 
 ## 执行结果样例
 
@@ -88,28 +60,7 @@ GPT测试结果 (按设备ID排序)
 验证通过
 ```
 
-## 采集与判定
+## 结果与判定
 
-**模型**：GPT-3 风格 Transformer 解码器（16 层，768 维，12 头），使用随机数据进行前向 + 反向传播训练。
-
-**torchrun 分布式启动**：
-
-```bash
-python -m torch.distributed.run \
-  --master_addr=<本机IP> --master_port=20022 \
-  --nnodes=1 --node_rank=0 --nproc_per_node=<设备数> \
-  test_gpt.py [--rank 0,2,4,5]
-```
-
-**设备信息采集**：训练过程中，在总步数的半程执行一次 `npu-smi info -t common -i <deviceId>`，采集以下运行时指标：
-
-```bash
-npu-smi info -t common -i <deviceId>
-# 采集字段：
-#   Aicore Freq(MHZ)          → 核心频率
-#   Aicore curFreq(MHZ)       → 当前频率
-#   Temperature(C)            → 温度
-#   NPU Real-time Power(W)    → 功率
-```
-
-**结果输出**：每个设备上报 `Device: <id>, 总耗时, 传输耗时, 计算耗时, 核心频率, 当前频率, 温度, 功率`，由 executor 汇总后按设备 ID 排序，以表格形式展示。
+- 每个设备输出一行结果（耗时、频率、温度、功率），按设备 ID 排序展示。
+- 日志：sprinkler_logs/pta_test/&lt;时间戳&gt;/run.log。

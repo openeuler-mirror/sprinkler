@@ -303,7 +303,7 @@ def render_matrix(rows, ranks, ports, directions, udie, mode):
 def _request_from_args(args):
     return request_from_args(args, "pn_check", options={
         "rank": getattr(args, "rank", ""),
-        "udie": getattr(args, "udie", 0),
+        "udie": int(getattr(args, "udie", 0) or 0),
         "port_mode": getattr(args, "port_mode", "x2"),
         "pn_ports": getattr(args, "pn_ports", "all"),
     })

@@ -13,7 +13,7 @@ from sprinkler.checker.bios.inspector import (
     build_rows,
 )
 from sprinkler.checker.bios.whitelist import load_whitelist
-from sprinkler.connect.targets import NodeIpSpec, TargetContext
+from sprinkler.connect.targets import TargetContext, validate_node_spec
 from sprinkler.concurrency import run_parallel
 from sprinkler.utils.utils import positive_int_or_default
 
@@ -26,23 +26,21 @@ DEFAULT_REDFISH_PORT = 443
 def validate_target_options(args) -> None:
     """校验 BIOS 巡检的目标/凭据组合。
 
-    使用 ``-sp/-ca/-xlsx`` 或结构化 ``-node`` 时，BMC 账号密码来自配置表格，
-    再传 ``-user/-pwd`` 会被静默忽略，因此这里直接报错。``-ip`` 与
-    ``-node`` 的 IP 规格（``ip;user;pwd``）继续支持逐台/共享凭据。
+    使用 ``-sp/-ca/-xlsx`` 或 ``-node`` 时，BMC 账号密码来自配置表格，
+    再传 ``-user/-pwd`` 会被静默忽略，因此这里直接报错。``-ip`` 继续支持逐台/共享凭据。
     """
     if not getattr(args, "bios_inspect", False):
         return
-    node_text = str(getattr(args, "node", "") or "").strip()
-    structured_node = bool(node_text) and not NodeIpSpec.is_ip_spec(node_text)
+    validate_node_spec(getattr(args, "node", None))
     cluster_source = any(str(getattr(args, name, "") or "").strip()
-                         for name in ("sp", "ca", "xlsx")) or structured_node
+                         for name in ("sp", "ca", "xlsx", "node"))
     if not cluster_source:
         return
     user = str(getattr(args, "user", "root") or "root")
     password = str(getattr(args, "pwd", "") or "")
     if user != "root" or password:
         raise ValueError(
-            "-bios-inspect 使用 -sp/-ca/-xlsx 或结构化 -node 时，"
+            "-bios-inspect 使用 -sp/-ca/-xlsx 或 -node 时，"
             "BMC 账号密码来自配置表格，不能再传 -user/-pwd"
         )
 
@@ -90,7 +88,7 @@ def _target_creds(target):
     except (TypeError, ValueError):
         port = 0
     meta = getattr(target, "meta", {}) or {}
-    # 只有用户在 -ip/-node 里显式写了 IP:port 才沿用该端口；xlsx 里的 22
+    # 只有用户在 -ip 里显式写了 IP:port 才沿用该端口；xlsx 里的 22
     # 是 SSH 默认端口，不能拿来访问 Redfish，未显式指定时统一用 443。
     redfish_port = port if meta.get("port_explicit") and port else DEFAULT_REDFISH_PORT
     return host, user, password, redfish_port

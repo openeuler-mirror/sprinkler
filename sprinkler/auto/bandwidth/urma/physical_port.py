@@ -42,6 +42,13 @@ MACHINE_CONFIGS = {
     },
 }
 
+def default_mode_for_machine(machine_type):
+    """Return the single allowed bandwidth mode for a machine type, or ""."""
+    cfg = MACHINE_CONFIGS.get(machine_type or "")
+    modes = sorted(cfg["allowed_modes"]) if cfg else []
+    return modes[0] if len(modes) == 1 else ""
+
+
 # ── per-physical-port bandwidth threshold ────────────────────────────────────
 
 def phy_port_bw_threshold(args):

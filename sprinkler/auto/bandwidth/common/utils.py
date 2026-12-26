@@ -93,6 +93,18 @@ def mode_list(value):
         raise ValueError("-mode uboe cannot be combined with other modes")
     return unique_modes
 
+def udie_link_mode(udie):
+    """Map -udie (0/1, unset=None) to internal link_mode (u0/u1/all)."""
+    if udie is None or str(udie).strip() == "":
+        return "all"
+    try:
+        value = int(udie)
+    except (TypeError, ValueError):
+        raise ValueError(f"bad -udie {udie!r}: expected 0 or 1")
+    if value not in (0, 1):
+        raise ValueError(f"bad -udie {udie!r}: expected 0 or 1")
+    return "u0" if value == 0 else "u1"
+
 def normalize_link_mode(value):
     text = str(value or "all").strip().lower()
     if text == "both":
@@ -100,7 +112,7 @@ def normalize_link_mode(value):
     text = {"l0": "u0", "l1": "u1"}.get(text, text)
     if text in {"all", "u0", "u1"}:
         return text
-    raise ValueError("-link-mode must be all, both, u0, or u1; use -mode ubg for net_layer=2")
+    raise ValueError("internal link_mode must be all, u0, or u1")
 
 def xboard_link_mode(mode, value="all"):
     modes = mode if isinstance(mode, (list, tuple)) else mode_list(mode)
@@ -108,7 +120,7 @@ def xboard_link_mode(mode, value="all"):
     if list(modes) != ["ubg"]:
         return link_mode
     if link_mode != "all":
-        raise ValueError("-mode ubg does not use -link-mode")
+        raise ValueError("-mode ubg does not support -udie")
     return "ubg"
 
 def args_mode_list(args):
@@ -118,7 +130,8 @@ def is_latency_mode(value):
     return str(value or "").strip().endswith("_lat")
 
 def args_link_mode(args):
-    return xboard_link_mode(args_mode_list(args), getattr(args, "link_mode", "all") if args is not None else "all")
+    udie = getattr(args, "udie", None) if args is not None else None
+    return xboard_link_mode(args_mode_list(args), udie_link_mode(udie))
 
 def link_names(value):
     if str(value or "").strip().lower() == "ubg":

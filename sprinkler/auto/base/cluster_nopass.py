@@ -1,7 +1,6 @@
 """
 集群SSH免密配置模块
-通过 -sp/-ca/-node 解析目标节点IP，直接批量完成SSH免密配置
-支持 -node "IP;user;password" 格式直接读取密码
+通过 -sp/-ca/-node 或 -ip 解析目标节点IP，直接批量完成SSH免密配置
 配置范围：默认仅当前机器 <-> 各目标节点双向免密；加 -all-p2p 时再配置目标节点之间两两互信
 
 运行环境：隔离/可信管理网，Paramiko 不启用 known_hosts 主机校验。
@@ -484,18 +483,6 @@ def _local_ip_towards(host: str) -> str:
         return ""
 
 
-def _password_shell_warning(cred: NodeCred, node_text: str) -> str:
-    """-node 单 IP 场景下，密码含 $ 时可能已被调用方 shell 展开。"""
-    if not node_text or ";" not in node_text:
-        return ""
-    parts = node_text.split(";")
-    if len(parts) < 3 or "," in parts[0]:
-        return ""
-    if "$" in parts[2].strip() and "$" not in cred.password:
-        return "密码可能被shell解释，请使用单引号包裹参数"
-    return ""
-
-
 def _interactive_available() -> bool:
     """判断能否交互式输入密码（与 getpass 的平台行为一致）。"""
     if is_noninteractive():
@@ -555,15 +542,11 @@ def _configure_reverse(remote_key: str, key_err: str, cred: NodeCred,
     return True
 
 
-def _process_ip(cred: NodeCred, local_public_key: str, node_text: str,
+def _process_ip(cred: NodeCred, local_public_key: str,
                 run_log: RunLog) -> NodeResult:
     """配置本机与单个节点的双向免密，返回节点公钥供两两互配使用。"""
     local_ip = _local_ip_towards(cred.host) or "本机"
     route = f"{local_ip} -> {cred.host}"
-    warning = _password_shell_warning(cred, node_text)
-    if warning:
-        run_log.log("FAIL", f"{route} 配置失败 [{warning}]")
-        return NodeResult(False, True, False, "")
 
     client = None
     used_password = False
@@ -730,8 +713,6 @@ def cluster_nopass(args: Any) -> int:
     if not _check_paramiko_installed(run_log):
         return 2
 
-    node_text = str(getattr(args, "node", "") or "").strip()
-
     try:
         nodes = _resolve_targets(args)
     except ValueError as e:
@@ -759,7 +740,7 @@ def cluster_nopass(args: Any) -> int:
 
     node_results = _run_parallel(
         nodes,
-        lambda _idx, node: _process_ip(node, local_public_key, node_text, run_log),
+        lambda _idx, node: _process_ip(node, local_public_key, run_log),
         max_workers)
     remote_keys = [result.remote_key for result in node_results]
     skip_count = sum(1 for r in node_results if r.forward_ok and not r.processed)

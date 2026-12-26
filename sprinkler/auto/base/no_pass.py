@@ -18,7 +18,7 @@ from sprinkler.connect.targets import local_target
 from sprinkler.execution import RunRequest, RunResult, register_feature, run_feature
 from sprinkler.logging import Colors
 from sprinkler.utils.ssh_probe import SSH_PROBE_OPTIONS, probe_many
-from sprinkler.utils.utils import default_log_root, positive_int_or_default
+from sprinkler.utils.utils import default_config_dir, default_log_root, positive_int_or_default
 
 # 免密最终总是配置给 root：非 root 登录只用于 su 到 root 写公钥。
 SSH_TARGET_USER = "root"
@@ -26,10 +26,8 @@ SSH_LOGIN_USER = "HwHiAiUser"
 
 
 def config_file_path() -> Path:
-    """配置路径：root 使用 /root/.sprinkler/config.conf，其他用户使用 ~/.sprinkler/config.conf。"""
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
-        return Path("/root/.sprinkler/config.conf")
-    return Path.home() / ".sprinkler" / "config.conf"
+    """配置路径：默认配置目录下的 config.conf（root 为 /root/.sprinkler，其他用户为 ~/.sprinkler）。"""
+    return default_config_dir() / "config.conf"
 
 
 def npu_aliases() -> List[str]:

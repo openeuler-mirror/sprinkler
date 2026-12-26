@@ -4,7 +4,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from sprinkler.auto.bandwidth.report import BandwidthReport
-from sprinkler.auto.bandwidth.common import mode_list, xboard_link_mode, XBOARD_MODES, UBOE_MODES, UBOE_XBOARD_MODE, INTRA_MODES, unique_ints, tag_results, parse_pair_spec
+from sprinkler.auto.bandwidth.common import mode_list, xboard_link_mode, udie_link_mode, XBOARD_MODES, UBOE_MODES, UBOE_XBOARD_MODE, INTRA_MODES, unique_ints, tag_results, parse_pair_spec
 from sprinkler.auto.bandwidth.planning.eid_pairs import (
     EidPairPlanContext,
     collect_target_snapshot,
@@ -26,18 +26,24 @@ CHECK_ID = "urma_bandwidth"
 
 URMA_REQUEST_DEFAULTS = {
     "mode": "all", "rank": "0-7", "pair_spec": "", "xboard_pair_spec": "",
-    "same_plane": False, "link_mode": "all", "d2d_mode": "many-to-one",
+    "same_plane": False, "d2d_mode": "many-to-one",
     "d2d_main": None, "server_rank": None, "remote_plan": "", "local": "",
     "urma_mode": "write_bw", "urma_opts": None, "duration": 30,
     "port_offset": 0, "port_base": 52000, "numactl_m": "", "single": False,
     "machine_type": None, "macros": "0-7", "bond_ip_map": "",
-    "uboe_port": 62600, "uboe_opts": None, "target": None, "udie": 0,
+    "uboe_port": 62600, "uboe_opts": None, "target": None, "udie": None,
 }
 
 
 def _urma_settings(request):
     values = dict(URMA_REQUEST_DEFAULTS)
     values.update(request.options)
+    values["_mode_explicit"] = "mode" in request.options
+    if values.get("machine_type") and not values["_mode_explicit"]:
+        from sprinkler.auto.bandwidth.urma.physical_port import default_mode_for_machine
+        mode = default_mode_for_machine(values["machine_type"])
+        if mode:
+            values["mode"] = mode
     values["timeout"] = request.timeout
     values["connect_timeout"] = request.connect_timeout
     values["parallel"] = request.parallel
@@ -91,11 +97,25 @@ class UrmaBandwidthRequest:
         self.master_rank = ""
         self.server_rank = str(getattr(args, "server_rank", "") or "").strip()
         self.modes = []
+        self.positional_mode = False
+
+    def _mode_is_explicit(self):
+        explicit = getattr(self.args, "_mode_explicit", None)
+        if explicit is not None:
+            return bool(explicit) or self.positional_mode
+        return self.positional_mode or self.mode_text.strip().lower() not in ("", "all")
 
     def apply(self):
         self.parse_positionals()
+        machine_type = getattr(self.args, "machine_type", None)
+        if machine_type and not self._mode_is_explicit():
+            from sprinkler.auto.bandwidth.urma.physical_port import default_mode_for_machine
+            mode = default_mode_for_machine(machine_type)
+            if mode:
+                self.mode_text = mode
+                setattr(self.args, "mode", mode)
         self.modes = mode_list(self.mode_text)
-        xboard_link_mode(self.modes, getattr(self.args, "link_mode", "all"))
+        xboard_link_mode(self.modes, udie_link_mode(getattr(self.args, "udie", None)))
         arg_rank = str(getattr(self.args, "rank", "") or "").strip()
         # xd2d/ubg 不设默认 rank（跨板模式按拓扑自动发现），
         # 但必须保留用户显式传入的 -rank（如 -rank 0-7 要打7张卡而非全部）。
@@ -130,6 +150,7 @@ class UrmaBandwidthRequest:
         if first_parts and all(part in {"h2d", "d2h", "d2d", "xd2d", "ubg", "uboe", "uboe-xboard", "all"}
                                for part in first_parts):
             self.mode_text = first
+            self.positional_mode = True
             self.rank = self.values[1] if len(self.values) >= 2 else ""
             self.master_rank = self.values[2] if len(self.values) >= 3 else ""
         else:
@@ -434,7 +455,7 @@ def pair_ping_passed(pair, passed_ranks, passed_targets):
 
 URMA_REQUEST_OPTIONS = (
     "urma_bandwidth", "pair_spec", "xboard_pair_spec", "mode", "d2d_main",
-    "d2d_mode", "same_plane", "link_mode", "urma_mode", "urma_opts", "duration",
+    "d2d_mode", "same_plane", "urma_mode", "urma_opts", "duration",
     "port_offset", "port_base", "numactl_m", "server_rank", "bond_ip_map",
     "uboe_port", "uboe_opts", "machine_type", "macros", "single", "rank",
     "remote_plan", "local", "target", "udie",
@@ -451,7 +472,7 @@ def _request_from_args(args, feature):
         if not hasattr(args, name):
             continue
         value = getattr(args, name)
-        if (name in ("rank", "macros", "udie")
+        if (name in ("mode", "rank", "macros", "udie")
                 and value == URMA_REQUEST_DEFAULTS[name]
                 and not option_passed(f"-{name}")):
             continue

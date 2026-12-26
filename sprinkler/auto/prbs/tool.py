@@ -7,7 +7,7 @@ PRBS 步骤 a 要求每张 NPU 的 ``/root/serdestool.bin`` 存在且可执行�
 
 源路径解析：
 
-- 优先读取 ``sprinkler_config/config.conf`` 的 ``SERDES_TOOL_PATH``；
+- 优先读取 ``~/.sprinkler/config.conf`` 的 ``SERDES_TOOL_PATH``；
 - 未配置时交互式询问 CPU OS 上的路径，输入有效文件后自动写回配置；
 - 用户直接回车（不输入）则停止 PRBS 流程。
 """
@@ -75,7 +75,7 @@ def ensure_serdestool(items: List[dict]) -> bool:
         if any("no CPU OS source configured" in str(item.get("error", ""))
                for item in items):
             print(f"{Colors.YELLOW}未提供 CPU OS 上的 serdestool.bin，已停止。"
-                  f"请重新运行并在交互提示中输入路径，或在 sprinkler_config/"
+                  f"请重新运行并在交互提示中输入路径，或在 ~/.sprinkler/"
                   f"config.conf 中配置 SERDES_TOOL_PATH{Colors.RESET}")
         return False
     print(f"{Colors.GREEN}serdestool.bin 检查通过: {len(items)} 张卡均已就绪{Colors.RESET}")

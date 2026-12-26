@@ -12,7 +12,6 @@ from sprinkler.connect.targets._base import (
     ConnectionTarget,
 )
 from sprinkler.connect.targets._builder import TargetBuilder
-from sprinkler.connect.targets._ip_spec import NodeIpSpec
 from sprinkler.connect.targets._selector import TargetSelector
 from sprinkler.utils.utils import env_json_b64
 
@@ -65,10 +64,7 @@ class TargetContext:
         self.remote_plan = self._load_remote_plan(args)
         self.selector = TargetSelector(args)
         self.builder = TargetBuilder(self.selector.user, "")
-        self.node_ip_values = self._node_ip_values(args) if not self.remote_plan else []
         self.direct_values = self._direct_values(args) if not self.remote_plan else []
-        if self.node_ip_values and self.direct_values:
-            raise ValueError("-node IP格式 与 -ip 不能同时使用，请选择其一")
         self._targets_cache = {}
         self._local_targets = None
 
@@ -82,8 +78,6 @@ class TargetContext:
             raise ValueError(f"target type {target_type or '<empty>'} is not supported")
         if self.remote_plan:
             return self._remote_targets((target_type,))
-        if self.node_ip_values:
-            return self._node_ip_targets(target_type)
         if self.direct_values:
             return self._direct_targets(target_type)
         device_type, builder_name = self.TARGET_SPECS[target_type]
@@ -109,10 +103,6 @@ class TargetContext:
                 raise ValueError(f"target type {target_type or '<empty>'} is not supported")
         if self.remote_plan:
             return self._remote_targets(target_types)
-        if self.node_ip_values:
-            if len(target_types) != 1:
-                raise ValueError("-node IP格式仅支持单个 -target-type")
-            return self._node_ip_targets(target_types[0])
         if self.direct_values:
             if len(target_types) != 1:
                 raise ValueError("-ip supports one -target-type per run")
@@ -132,17 +122,7 @@ class TargetContext:
             local = str(getattr(self.args, "local", "") or "").strip()
             if not local:
                 raise ValueError("-local requires a value")
-            if self.node_ip_values:
-                indexes = parse_range(local)
-                if not indexes:
-                    raise ValueError("-local matched no node-ip targets")
-                missing = [i for i in indexes if i < 0 or i >= len(self.node_ip_values)]
-                if missing:
-                    available = f"0-{len(self.node_ip_values) - 1}"
-                    raise ValueError(f"-local index {missing[0]} is outside node-ip target range {available}")
-                targets = self._node_ip_targets("cpu_os")
-                self._local_targets = [targets[i] for i in indexes]
-            elif self.direct_values:
+            if self.direct_values:
                 indexes = parse_range(local)
                 if not indexes:
                     raise ValueError(f"-local contains no valid indexes: {local}")
@@ -180,34 +160,6 @@ class TargetContext:
             for item in self.direct_values
             for rank in ranks
         ]
-
-    def _node_ip_values(self, args):
-        node_text = str(getattr(args, "node", "") or "").strip()
-        if not node_text or not NodeIpSpec.is_ip_spec(node_text):
-            return []
-        ip_text = str(getattr(args, "ip", "") or "").strip()
-        if ip_text:
-            raise ValueError("-node IP格式 与 -ip 不能同时使用，请选择其一")
-        conflicts = [name for name in ("sp", "ca", "xlsx")
-                     if str(getattr(args, name, "") or "").strip()]
-        if conflicts:
-            raise ValueError(f"-node IP格式 与 -{'/-'.join(conflicts)} 不能同时使用")
-        default_user = str(getattr(args, "user", "root") or "root")
-        default_pwd = str(getattr(args, "pwd", "") or "")
-        return NodeIpSpec.parse(node_text, default_user, default_pwd)
-
-    def _node_ip_targets(self, target_type):
-        cache_key = f"node_ip_{target_type}"
-        if cache_key not in self._targets_cache:
-            default_port = self.DIRECT_PORTS.get(target_type, 22)
-            self._targets_cache[cache_key] = [
-                ConnectionTarget(name=entry.host, host=entry.host,
-                    port=entry.port or default_port,
-                    user=entry.user, password=entry.password,
-                    meta={"kind": target_type, "node": idx, "source": "cli_node_ip",
-                          "port_explicit": entry.port is not None})
-                for idx, entry in enumerate(self.node_ip_values)]
-        return list(self._targets_cache[cache_key])
 
     def _direct_targets(self, target_type):
         cache_key = f"direct_{target_type}"

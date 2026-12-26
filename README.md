@@ -32,7 +32,7 @@ sprinkler -urma-bandwidth -mode all -rank 0-7
 
 ### 常用命令
 
-| 特性 | 命令 | 本地 | 远程 | MCP |
+| 特性 | 命令 | 本地 | [远程](doc/zh/general/远程目标选择指南.md) | [MCP](doc/zh/mcp/MCP服务使用示例.md) |
 | --- | --- | --- | --- | --- |
 | [NPU 免密配置](doc/zh/general/NPU免密配置.md) | -no-pass | ✅ | ✅ | ✅ |
 | [OS 间免密配置](doc/zh/general/OS间免密配置.md) | -cluster-nopass | — | ✅ | ✅ |
@@ -68,7 +68,10 @@ sprinkler -urma-bandwidth -mode all -rank 0-7
 ## MCP 服务
 
 sprinkler 提供 MCP stdio 服务，可将已迁移到统一执行链路的功能暴露为 MCP 工具。
-接入 DSH 的配置步骤见 [MCP 服务配置指南](doc/zh/general/MCP服务配置指南.md)。
+
+接入 DSH / Claude / Codeagent 的配置步骤见 [MCP 服务配置指南](doc/zh/general/MCP服务配置指南.md)。
+
+使用指南可参考[MCP 服务使用示例](doc/zh/mcp/MCP服务使用示例.md)
 
 ## 项目结构
 

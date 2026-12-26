@@ -89,40 +89,45 @@ sprinkler -collect-logs -log-type cpu_os,npu_os,plog
 
 ### 常用命令
 
-| 分类 | 命令 | 说明 |
-| --- | --- | --- |
-| 集群配置与连接 | `-no-pass` | 配置 Host → NPU OS SSH 免密 |
-|  | `-cluster-nopass` | 配置控制机与目标 CPU OS 节点间 SSH 免密 |
-|  | `-cluster-eth` | 汇总集群 CPU OS 默认路由网卡，生成 `HCCL_SOCKET_IFNAME` 设置建议 |
-|  | `-npu-ip` / `-npu-bash` | 展示 NPU IP / 配置 NPU root 登录 |
-|  | `-execute-npu` | 在可达 NPU OS 上批量执行命令集 |
-|  | `-sync-time` | 通过代理获取网络时间并同步本机系统时间 |
-|  | `-cmd` / `-file` / `-ssh-check` | 批量执行命令 / 检查连接连通性 |
-| 健康检查 | `-device-online` | 检查 NPU 上线数量与设备号连续性 |
-|  | `-set-device` | 逐卡验证 `torch.npu.set_device` |
-|  | `-npu-bin-check` | 检查节点内各卡 Board ID 一致性 |
-|  | `-cpu-perf-query` | 查询 CPU 高性能调频配置 |
-|  | `-cpu-hugepage` | 配置本机 CPU 大页内存（HugePages） |
-|  | `--flops` / `-flops` | 调用 `ascend-dmi` 进行算力测试 |
-|  | `-npu-check-resource` / `-check-firewall` | 检查 NPU 资源与防火墙状态 |
-| 带宽与通信 | `-urma-bandwidth` | 本机 URMA 带宽/时延测试 |
-|  | `-cluster-bw` | 跨机 URMA 打流测试 |
-|  | `-svm-bandwidth` | SVM P2P 打流（单机/多机） |
-|  | `-hixl-bandwidth` | HIXL 通信基准测试 |
-|  | `-cluster-mpi` | 集群 HCCL / MPI 通信测试 |
-|  | `-pta-test` / `-pta-cluster` | PTA 单机 / 集群测试 |
-| 硬件与链路 | `-pn-check` | SerDes PN 极性检查 |
-|  | `-prbs` | PRBS 链路误码测试 |
-|  | `-bios-inspect` | BIOS 高性能配置巡检 |
-|  | `-L1-check` / `-L2-check` | L1/L2 交换机状态检查 |
-|  | `-npu-check` / `-cpu-check` / `-sfu-check` | 1213/1260 设备运行时检查 |
-| 日志与排障 | `-collect-logs` | 收集 CPU OS / NPU OS / PLOG / BMC 日志 |
-|  | `-plog` / `-error` / `-PA` | PLOG 检索与分析 |
-|  | `-fault-match` | 按故障模式库匹配日志 |
-| 版本与升级 | `-version-query` / `-status-query` | 批量查询版本与设备状态 |
-|  | `-upgrade-run` / `-upgrade-batch` | 固件升级 |
-|  | `-power-control` | 批量控制设备电源 |
-| 配置管理 | `-superpod-conf` / `-sp-info` / `-modify-pwd` | 超节点配置表生成与维护 |
+| 分类 | 命令 | 说明 | 本地 | 远程 | MCP |
+| --- | --- | --- | --- | --- | --- |
+| 集群配置与连接 | `-no-pass` | 配置 Host → NPU OS SSH 免密 | ✅ | ✅ | ✅ |
+| | `-cluster-nopass` | 配置控制机与目标 CPU OS 节点间 SSH 免密 | | ✅ | ✅ |
+| | `-cluster-eth` | 汇总集群 CPU OS 默认路由网卡，生成 `HCCL_SOCKET_IFNAME` 设置建议 | ✅ | ✅ | ✅ |
+| | `-npu-ip` | 展示 NPU IP | ✅ | ✅ | ✅ |
+| | `-npu-bash` | 配置 NPU root 登录 | | ✅ | |
+| | `-execute-npu` | 在可达 NPU OS 上批量执行命令集 | ✅ | ✅ | ✅ |
+| | `-sync-time` | 通过代理获取网络时间并同步本机系统时间 | ✅ | | |
+| | `-cmd` / `-file` | 批量执行命令 | ✅ | | |
+| | `-ssh-check` | 检查连接连通性 | | ✅ | ✅ |
+| 健康检查 | `-device-online` | 检查 NPU 上线数量与设备号连续性 | ✅ | ✅ | ✅ |
+| | `-set-device` | 逐卡验证 `torch.npu.set_device` | ✅ | | |
+| | `-npu-bin-check` | 检查节点内各卡 Board ID 一致性 | ✅ | ✅ | ✅ |
+| | `-cpu-perf-query` | 查询 CPU 高性能调频配置 | ✅ | ✅ | ✅ |
+| | `-cpu-hugepage` | 配置本机 CPU 大页内存（HugePages） | ✅ | ✅ | ✅ |
+| | `--flops` / `-flops` | 调用 `ascend-dmi` 进行算力测试 | ✅ | ✅ | ✅ |
+| | `-npu-check-resource` / `-check-firewall` | 检查 NPU 资源与防火墙状态 | ✅ | ✅ | ✅ |
+| 带宽与通信 | `-urma-bandwidth` | 本机 URMA 带宽/时延测试 | ✅ | ✅ | ✅ |
+| | `-cluster-bw` | 跨机 URMA 打流测试 | | ✅ | |
+| | `-svm-bandwidth` | SVM P2P 打流（单机/多机） | ✅ | ✅ | |
+| | `-hixl-bandwidth` | HIXL 通信基准测试 | ✅ | | |
+| | `-cluster-mpi` | 集群 HCCL / MPI 通信测试 | | ✅ | |
+| | `-pta-test` | PTA 单机测试 | ✅ | | |
+| | `-pta-cluster` | PTA 集群测试 | | ✅ | |
+| 硬件与链路 | `-pn-check` | SerDes PN 极性检查 | ✅ | ✅ | ✅ |
+| | `-prbs` | PRBS 链路误码测试 | ✅ | | |
+| | `-bios-inspect` | BIOS 高性能配置巡检 | | ✅ | |
+| | `-L1-check` / `-L2-check` | L1/L2 交换机状态检查 | | ✅ | |
+| | `-npu-check` / `-cpu-check` / `-sfu-check` | 1213/1260 设备运行时检查 | | ✅ | |
+| 日志与排障 | `-collect-logs` | 收集 CPU OS / NPU OS / PLOG / BMC 日志 | ✅ | | |
+| | `-plog` / `-error` / `-PA` | PLOG 检索与分析 | ✅ | | |
+| | `-fault-match` | 按故障模式库匹配日志 | ✅ | | |
+| 版本与升级 | `-version-query` / `-status-query` | 批量查询版本与设备状态 | | ✅ | |
+| | `-upgrade-run` / `-upgrade-batch` | 固件升级 | | ✅ | |
+| | `-power-control` | 批量控制设备电源 | | ✅ | |
+| 配置管理 | `-superpod-conf` / `-sp-info` / `-modify-pwd` | 超节点配置表生成与维护 | ✅ | | |
+
+> 本地：不传远端目标参数，在本机执行；远程：通过 `-ip` / `-node` / `-sp` / `-ca` / `-xlsx` 等指定远端目标执行；MCP：已注册为 MCP 工具。同一行内多条命令支持情况不同时分行列出。
 
 完整参数通过 `sprinkler -h` 查看，各命令的详细说明见 [文档](#文档)。
 
@@ -177,7 +182,7 @@ sprinkler -collect-logs -log-type cpu_os,npu_os,plog
 ## MCP 服务
 
 sprinkler 提供 MCP stdio 服务，可将已迁移到统一执行链路的功能暴露为 MCP 工具。
-接入 DSH 的配置步骤见 [MCP 服务配置指南](doc/zh/general/MCP服务配置指南.md)。
+接入 DSH / Claude / Codeagent 的配置步骤见 [MCP 服务配置指南](doc/zh/general/MCP服务配置指南.md)。
 
 ## 项目结构
 

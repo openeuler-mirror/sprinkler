@@ -285,6 +285,27 @@ class UrmaMigrationTest(unittest.TestCase):
         self.assertEqual(fatal_output_reason(warning, "ERROR: real failure"),
                          "ERROR: real failure")
 
+    def test_remote_stop_runs_on_cpu_host_without_eid_hop(self):
+        target = ConnectionTarget(name="node-a", host="10.0.0.1", port=2222,
+                                  user="tester", password="secret")
+        request = RunRequest(
+            feature="urma_bandwidth", targets=(target,), options={"mode": "d2d"})
+        executor = UrmaCommandExecutor(
+            SimpleNamespace(mode="d2d", duration=30, timeout=60, _request=request))
+        side = {"kind": "ssh", "host": "10.0.0.1", "label": "NPU0", "rank": 0,
+                "execute_eid": "192.0.2.10"}
+        handle = UrmaRemoteProcessHandle(
+            SimpleNamespace(side=side, executor=executor, pid="12345"))
+        with patch.object(executor.connector, "run_target",
+                          return_value=[{"ok": True}]) as run_target:
+            handle.stop()
+        connection = run_target.call_args.args[0]
+        command = run_target.call_args.args[1][0]
+        self.assertEqual(connection.host, "10.0.0.1")
+        self.assertNotIn("root@192.0.2.10", command)
+        self.assertIn("kill -TERM 12345", command)
+        self.assertIn("pkill -TERM -P 12345", command)
+
 
 if __name__ == "__main__":
     unittest.main()

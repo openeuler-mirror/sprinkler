@@ -205,7 +205,9 @@ class UrmaRemoteProcessHandle:
 
     def stop(self):
         if self.session.pid:
-            self.session.executor.run(self.session.side, self.remote_stop_command())
+            # PID 由 remote_command 在目标 CPU OS 上回显，停止命令必须在同一主机执行，
+            # 不能再经 npu_side_command 包一层 ssh 到 execute_eid。
+            self.session.executor.run(self.session.side, self.remote_stop_command(), raw=True)
 
     def wait(self):
         if self.reader is not None:
@@ -227,8 +229,11 @@ class UrmaRemoteProcessHandle:
     def remote_stop_command(self):
         if not self.session.pid:
             return "sh -lc true"
-        inner = (f"kill -TERM {self.session.pid} 2>/dev/null || true; sleep 1; "
-                 f"kill -KILL {self.session.pid} 2>/dev/null || true")
+        pid = self.session.pid
+        inner = (f"pkill -TERM -P {pid} 2>/dev/null || true; "
+                 f"kill -TERM {pid} 2>/dev/null || true; sleep 1; "
+                 f"pkill -KILL -P {pid} 2>/dev/null || true; "
+                 f"kill -KILL {pid} 2>/dev/null || true")
         return f"sh -lc {shlex.quote(inner)}"
 
 class UrmaProcessSession:
@@ -355,11 +360,11 @@ class UrmaCommandExecutor:
             for target in getattr(request, "targets", ()) or ()
             if not target.is_local and str(target.host).strip()
         }
-    def run(self, side, command, timeout=None):
+    def run(self, side, command, timeout=None, raw=False):
         if side.get("error"):
             return command_result(target=side.get("label") or "npu", host=side.get("host") or "",
                                   cmd=command, ok=False, rc=2, error_type="config", stderr=side.get("error"))
-        actual_command = npu_side_command(side, command)
+        actual_command = command if raw else npu_side_command(side, command)
         if side.get("kind") == "local":
             return self.run_local(side, actual_command, display_command=command, timeout=timeout)
         target = self.connection_target_for_side(side)

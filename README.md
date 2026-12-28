@@ -126,3 +126,7 @@ python -m pytest sprinkler/test/test_svm_bandwidth.py -q
 3. 保持提交信息清晰规范，建议使用中文 conventional commit 风格，例如 feat(bandwidth): 支持 xxx。
 4. 新增或修改功能时，请同步更新 doc/zh/ 下的对应文档与测试用例。
 5. 提交 Pull Request 并说明变更内容、影响范围及验证方式。
+
+> 新增命令或扩展功能时，请参考 [Sprinkler 新功能开发指南](.agents/skills/sprinkler-feature-dev/SKILL.md)，根据执行目标和交互要求确定本地、远程和 MCP 的支持范围，并验证各入口的行为。
+>
+> 新增或修改功能时，请同时参考 [Sprinkler 使用文档开发指南](.agents/skills/sprinkler-doc-guide/SKILL.md)，编写或更新对应的使用文档。

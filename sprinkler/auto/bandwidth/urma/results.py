@@ -15,7 +15,7 @@ LATENCY_HEADER_RE = re.compile(r"\bt_(?:min|avg|median|max)\s*\[us\]", re.IGNORE
 URMA_FATAL_RE = re.compile(r"(unrecognized option|Usage:\s*urma_perftest|ERROR\b|Failed to|No such|Invalid)",
                            re.IGNORECASE)
 URMA_BENIGN_WARNING_RE = re.compile(r"(setlocale:.*cannot change locale|Large message requested and CQ moderation "
-                                    r"enabled|It can lead to inaccurate results)", re.IGNORECASE)
+                                    r"enabled|It can lead to inaccurate results|jfc_depth too SMALL)", re.IGNORECASE)
 URMA_STOP_DIAGNOSTIC_RE = re.compile(r"(run_once_bw_infinite|prepare and run infinite|run test:\s*\d+|"
                                      r"read data during sock_sync_data|sync time error|unimport jetty|poll jfc)",
                                      re.IGNORECASE)

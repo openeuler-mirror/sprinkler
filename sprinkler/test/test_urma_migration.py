@@ -9,6 +9,7 @@ from sprinkler.auto.bandwidth.core import runner as runner_module
 from sprinkler.auto.bandwidth.planning import eid_pairs as eid_pairs_module
 from sprinkler.auto.bandwidth.uboe import planner as uboe_planner
 from sprinkler.auto.bandwidth.urma.executor import UrmaCommandExecutor, UrmaRemoteProcessHandle
+from sprinkler.auto.bandwidth.urma.results import fatal_output_reason
 from sprinkler.auto.bandwidth.urma.show_resolver import UrmaShowResolver
 from sprinkler.connect.targets import ConnectionTarget, local_target
 from sprinkler.execution import RunRequest, run_feature
@@ -277,6 +278,33 @@ class UrmaMigrationTest(unittest.TestCase):
         connection = run_target.call_args.args[0]
         self.assertEqual((connection.host, connection.port, connection.user, connection.password),
                          ("10.0.0.1", 2222, "tester", "secret"))
+
+    def test_jfc_depth_warning_is_not_treated_as_fatal(self):
+        warning = "Warning: jfc_depth too SMALL, which may lead to urma_poll_jfc ERROR."
+        self.assertEqual(fatal_output_reason(warning), "")
+        self.assertEqual(fatal_output_reason(warning, "ERROR: real failure"),
+                         "ERROR: real failure")
+
+    def test_remote_stop_runs_on_cpu_host_without_eid_hop(self):
+        target = ConnectionTarget(name="node-a", host="10.0.0.1", port=2222,
+                                  user="tester", password="secret")
+        request = RunRequest(
+            feature="urma_bandwidth", targets=(target,), options={"mode": "d2d"})
+        executor = UrmaCommandExecutor(
+            SimpleNamespace(mode="d2d", duration=30, timeout=60, _request=request))
+        side = {"kind": "ssh", "host": "10.0.0.1", "label": "NPU0", "rank": 0,
+                "execute_eid": "192.0.2.10"}
+        handle = UrmaRemoteProcessHandle(
+            SimpleNamespace(side=side, executor=executor, pid="12345"))
+        with patch.object(executor.connector, "run_target",
+                          return_value=[{"ok": True}]) as run_target:
+            handle.stop()
+        connection = run_target.call_args.args[0]
+        command = run_target.call_args.args[1][0]
+        self.assertEqual(connection.host, "10.0.0.1")
+        self.assertNotIn("root@192.0.2.10", command)
+        self.assertIn("kill -TERM 12345", command)
+        self.assertIn("pkill -TERM -P 12345", command)
 
 
 if __name__ == "__main__":

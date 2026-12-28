@@ -215,7 +215,7 @@ class PingCheckRunner:
             target = ConnectionTarget(name=base.name or host, host=base.host, port=base.port,
                                       user=base.user, password=base.password, meta=base.meta)
         else:
-            meta = {"kind": "npu_os", "rank": first.get("client_rank"), "subsystem": "npu_os"}
+            meta = {"kind": "cpu_os", "rank": first.get("client_rank"), "subsystem": "npu_os"}
             target = ConnectionTarget(name=str(first.get("client_target") or host), host=host, meta=meta)
         commands = [item["command"] for item in items]
         converted = []

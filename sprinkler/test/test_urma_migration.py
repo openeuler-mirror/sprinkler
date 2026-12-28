@@ -9,6 +9,7 @@ from sprinkler.auto.bandwidth.core import runner as runner_module
 from sprinkler.auto.bandwidth.planning import eid_pairs as eid_pairs_module
 from sprinkler.auto.bandwidth.uboe import planner as uboe_planner
 from sprinkler.auto.bandwidth.urma.executor import UrmaCommandExecutor, UrmaRemoteProcessHandle
+from sprinkler.auto.bandwidth.urma.results import fatal_output_reason
 from sprinkler.auto.bandwidth.urma.show_resolver import UrmaShowResolver
 from sprinkler.connect.targets import ConnectionTarget, local_target
 from sprinkler.execution import RunRequest, run_feature
@@ -277,6 +278,12 @@ class UrmaMigrationTest(unittest.TestCase):
         connection = run_target.call_args.args[0]
         self.assertEqual((connection.host, connection.port, connection.user, connection.password),
                          ("10.0.0.1", 2222, "tester", "secret"))
+
+    def test_jfc_depth_warning_is_not_treated_as_fatal(self):
+        warning = "Warning: jfc_depth too SMALL, which may lead to urma_poll_jfc ERROR."
+        self.assertEqual(fatal_output_reason(warning), "")
+        self.assertEqual(fatal_output_reason(warning, "ERROR: real failure"),
+                         "ERROR: real failure")
 
 
 if __name__ == "__main__":

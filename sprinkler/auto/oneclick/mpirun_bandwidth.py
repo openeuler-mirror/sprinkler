@@ -10,10 +10,10 @@ from sprinkler.base.log import RunLog
 from sprinkler.config.config_manager import MpirunConfigManager
 from sprinkler.connect.targets import ConnectionTarget
 from sprinkler.logging import Colors
+from sprinkler.utils.utils import get_local_ip
 
 from .mpirun_cluster.models import ClusterConfig
 from .mpirun_cluster.executor import ClusterModeExecutor
-from .pta_common import get_local_ip
 
 
 def mpirun_bandwidth_check(args) -> int:

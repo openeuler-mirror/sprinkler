@@ -104,7 +104,7 @@ def auto_exec():
     if args.mpirun_bw:
         mpirun_bandwidth(args)
     if args.pta_test:
-        pta_test(args)
+        rc = pta_test(args) or rc
     if getattr(args, 'pta_cluster', False):
         pta_cluster(args)
 

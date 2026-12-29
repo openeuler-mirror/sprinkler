@@ -5,28 +5,26 @@ PTA集群测试入口
 
 from sprinkler.base.log import RunLog
 from sprinkler.connect.targets import TargetContext
-from sprinkler.logging import Colors, output_auto_details
+from sprinkler.utils.utils import get_local_ips
 
-from ..pta_common import VALID_TEST_TYPES, build_pta_config, get_local_ips
 from .executor import PtaClusterExecutor
 from .models import PtaNodeInfo
+from .pta_common import VALID_TEST_TYPES, build_pta_config, fail_and_finish
 
 
 def pta_cluster_check(args) -> int:
     log = RunLog(args, "pta_cluster")
-    print(f"{Colors.BLUE}日志目录: {log.path}{Colors.RESET}")
+    log.info(f"日志目录: {log.path}")
 
     test_type = getattr(args, "op_type", "alltoall")
     if test_type not in VALID_TEST_TYPES:
         log.fail(f"不支持的测试类型: {test_type} (支持: {', '.join(VALID_TEST_TYPES)})")
-        output_auto_details("FAIL", "pta_cluster", "无效测试类型")
-        return 1
+        return fail_and_finish(log)
 
     nodes = _resolve_nodes(args, log)
     if not nodes:
         log.fail("未找到可用节点, 请检查-sp/-ca/-node参数")
-        output_auto_details("FAIL", "pta_cluster", "无可用节点")
-        return 1
+        return fail_and_finish(log)
 
     config = build_pta_config(args)
     executor = PtaClusterExecutor(config, nodes, log, args)

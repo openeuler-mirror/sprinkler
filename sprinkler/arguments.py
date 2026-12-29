@@ -97,8 +97,9 @@ class ArgumentGroups:
         group.add_argument("-set-device", "-set_device", dest='npu_set_device', action='store_true',
                            help="Check npu set_device")
         group.add_argument("-conda-env", "-conda_env", dest="conda_env", type=str, default=None,
-                           help="conda environment name or path for -set-device; the check re-runs "
-                                "inside that environment (torch/torch_npu installed there)")
+                           help="conda environment name or path for -set-device / -pta-test / "
+                                "-pta-cluster; the check re-runs inside that environment "
+                                "(torch/torch_npu installed there)")
         group.add_argument("--flops", "-flops", dest="flops", action="store_true",
                            help="Run DMI compute check on every local NPU via "
                                 "ascend-dmi -f -t <type> -d <cardID> -q")
@@ -472,7 +473,8 @@ class ArgumentGroups:
                                 "port+i); not a TCP port, >65535 accepted")
         group.add_argument("-cann-path", "-cann_path", type=str, metavar="FILE",
                            default="/usr/local/Ascend/cann/set_env.sh",
-                           help="CANN set_env.sh to source before -set-device / SVM (default: "
+                           help="CANN set_env.sh to source before -set-device / -pta-test / "
+                                "-pta-cluster / SVM (default: "
                                 "/usr/local/Ascend/cann/set_env.sh)")
         group.add_argument("-svm-mode", "-svm_mode", dest="svm_mode",
                            choices=["mode1", "mode2", "mode3"], default="mode2",

@@ -14,10 +14,10 @@ from types import SimpleNamespace
 
 from sprinkler.base.ranges import parse_range
 from sprinkler.logging import log as _console_log
+from sprinkler.utils.env_setup import env_setup_lines, resolve_cann_path
 from sprinkler.utils.utils import package_path
 
 CHECK_ID = "npu_set_device"
-DEFAULT_CANN_PATH = "/usr/local/Ascend/cann/set_env.sh"
 MODULE_NAME = "sprinkler.auto.health.npu_set_device"
 DEFAULT_RANK_SPEC = "0-7"
 DEFAULT_DEVICE_TIMEOUT = 60
@@ -106,32 +106,7 @@ def _ensure_result_log(args):
 
 def _child_script(conda_env, cann_path, python_exe, rank_spec="", timeout=None):
     repo_root = str(package_path().parent)
-    lines = ["set -e"]
-    if conda_env:
-        lines += [
-            'if command -v conda >/dev/null 2>&1; then',
-            '  eval "$(conda shell.bash hook)" >/dev/null 2>&1 || true',
-            'else',
-            '  for f in "$HOME/miniconda3/etc/profile.d/conda.sh" "$HOME/anaconda3/etc/profile.d/conda.sh" '
-            '"/home/pckg/miniconda3/etc/profile.d/conda.sh" "/opt/conda/etc/profile.d/conda.sh"; do',
-            '    if [ -f "$f" ]; then . "$f"; break; fi',
-            '  done',
-            'fi',
-            'command -v conda >/dev/null 2>&1 || '
-            '{ echo "ERROR: 未找到 conda，无法激活 -conda-env" >&2; exit 2; }',
-            f'conda activate {shlex.quote(conda_env)} || '
-            '{ echo "ERROR: conda activate 失败" >&2; exit 2; }',
-            'python_exe=python',
-        ]
-    else:
-        lines.append(f'python_exe={shlex.quote(python_exe)}')
-    if cann_path:
-        # set_env.sh 内非关键命令可能返回非零，不能让 set -e 提前中断
-        lines += [
-            'set +e',
-            f'. {shlex.quote(cann_path)} >/dev/null 2>&1 || true',
-            'set -e',
-        ]
+    lines = env_setup_lines(conda_env, cann_path, python_exe)
     lines.append(f'export PYTHONPATH={shlex.quote(repo_root)}"${{PYTHONPATH:+:$PYTHONPATH}}"')
     cmd = f"-m {MODULE_NAME}"
     if rank_spec:
@@ -257,14 +232,11 @@ def npu_set_device_check(args):
 
 def _run_set_device_check(args):
     conda_env = str(getattr(args, "conda_env", "") or "").strip()
-    cann_path = str(getattr(args, "cann_path", "") or "").strip()
-    if cann_path:
-        cann_path = os.path.expanduser(cann_path)
-        if not os.path.isfile(cann_path):
-            if cann_path != os.path.expanduser(DEFAULT_CANN_PATH):
-                log("FAIL", f"CANN set_env 文件不存在: {cann_path}")
-                return 1
-            cann_path = ""
+    try:
+        cann_path = resolve_cann_path(getattr(args, "cann_path", ""))
+    except ValueError as exc:
+        log("FAIL", str(exc))
+        return 1
 
     timeout = _resolve_timeout(args)
     if timeout <= 0:

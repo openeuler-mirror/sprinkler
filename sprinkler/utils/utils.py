@@ -2,6 +2,7 @@ import argparse
 import base64
 import json
 import os
+import socket
 import sys
 from pathlib import Path
 _RUN_PATH = os.path.dirname(os.path.dirname(__file__))
@@ -33,6 +34,28 @@ def default_config_dir():
 
 def default_log_root():
     return repo_root_path() / "sprinkler_logs"
+
+def get_local_ip() -> str:
+    s = None
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+    except Exception:
+        return ""
+    finally:
+        if s:
+            s.close()
+
+def get_local_ips() -> list[str]:
+    try:
+        hostname = socket.gethostname()
+        return list(set(
+            addr[4][0] for addr in socket.getaddrinfo(hostname, None)
+            if addr[0] == socket.AF_INET and addr[4][0] != "127.0.0.1"
+        ))
+    except Exception:
+        return []
 
 def positive_int_error(value, name="value"):
     text = str(value).strip()

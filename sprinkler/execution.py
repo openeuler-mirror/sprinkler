@@ -101,6 +101,7 @@ _FEATURE_MODULES = {
     "no_pass": "sprinkler.auto.base.no_pass",
     "urma_bandwidth": "sprinkler.auto.bandwidth.core.runner",
     "urma_cmd": "sprinkler.auto.bandwidth.core.command_preview",
+    "pta_test": "sprinkler.auto.oneclick.pta_test",
 }
 
 

@@ -73,7 +73,17 @@ class SprinklerMCP:
 
 
 def _write(outstream, message):
-    outstream.write(json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n")
+    payload = json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n"
+    try:
+        outstream.write(payload)
+    except UnicodeEncodeError:
+        buffer = getattr(outstream, "buffer", None)
+        if buffer is None:
+            raise
+        outstream.flush()
+        buffer.write(payload.encode("utf-8"))
+        buffer.flush()
+        return
     outstream.flush()
 
 
@@ -105,6 +115,13 @@ def main(argv=None):
     parser.add_argument("--group", choices=tuple(FEATURE_GROUPS),
                         help="只暴露该中文分组下的工具；不传则暴露全部工具")
     args = parser.parse_args(argv)
+    for stream in (sys.stdin, sys.stdout):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8")
+            except Exception:
+                pass
     serve_stdio(group=args.group)
     return 0
 

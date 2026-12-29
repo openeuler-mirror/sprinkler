@@ -21,13 +21,14 @@ FEATURE_DESCRIPTIONS = {
     "no_pass": "配置 CPU OS 到其 NPU OS 的 root SSH 免密；会重建 CPU OS 的 ~/.ssh key/config，密码保存在控制机本地。",
     "urma_bandwidth": "在各 target CPU OS 上执行真实的 URMA 带宽/时延打流（每台各自单机，不互连）；可能自动配置大页。",
     "urma_cmd": "生成各 target CPU OS 本机的 URMA 命令计划；只生成命令，不实际打流。",
+    "pta_test": "在目标 CPU OS 的 NPU 上运行单机 PTA 算子测试（allreduce/alltoall/gpt）；会实际占用 NPU 运行 torchrun，耗时较长，建议显式传 timeout。",
 }
 
 FEATURE_GROUPS = {
     "基础巡检": (
         "cpu_perf_query", "npu_bin_check", "flops", "npu_resource_check",
         "npu_resource_kill", "device_online", "cluster_eth", "config_hugepage",
-        "stop_firewall", "check_version", "ssh_check",
+        "stop_firewall", "check_version", "ssh_check", "pta_test",
     ),
     "连通与打流": ("ping_check", "npu_ip", "pairs", "urma_bandwidth", "urma_cmd"),
     "执行与免密": ("execute_npu", "pn_check", "cluster_nopass", "no_pass"),
@@ -48,7 +49,27 @@ OPTION_SCHEMAS = {
     },
     "rank": {
         "type": "string",
-        "description": "NPU rank 范围字符串，例如 \"0-7\"。",
+        "description": "NPU 设备列表或范围，例如 \"0-7\" 或 \"0-3,6,7\"。",
+    },
+    "op_type": {
+        "type": "string",
+        "description": "PTA 测试类型；默认 alltoall。",
+        "enum": ["allreduce", "alltoall", "gpt"],
+    },
+    "nproc_per_node": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "每节点进程数；0 表示自动检测 NPU 数量，指定 rank 时按 rank 数量确定。",
+    },
+    "master_port": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535,
+        "description": "torchrun master 端口；默认 20022。",
+    },
+    "conda_env": {
+        "type": "string",
+        "description": "已安装 torch、torch_npu 的 conda 环境名或路径；省略时使用当前 Python 环境。",
     },
     "target": {
         "type": "number",

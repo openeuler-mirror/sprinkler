@@ -259,10 +259,10 @@ class SerdesConfigManager(_BaseConfigManager):
 
     KEY_SERDES_PATH = "SERDES_TOOL_PATH"
 
-    SERDES_HELP = """
-NPU OS 上未找到 serdestool.bin，需要从 CPU OS 上传一份。
-请输入 CPU OS 上 serdestool.bin 的路径（留空跳过上传）：
-"""
+    SERDES_HELP = (
+        "NPU OS 上未找到 serdestool.bin，需要从 CPU OS 上传一份。\n"
+        "请输入 CPU OS 上 serdestool.bin 的路径（留空跳过上传）："
+    )
 
     def get_serdes_path(self) -> str:
         """返回 CPU OS 上有效的 serdestool.bin 路径；取消时返回空串。"""

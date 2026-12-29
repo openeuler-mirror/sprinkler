@@ -1,8 +1,11 @@
 import os
 import re
+import shlex
 from abc import ABC, abstractmethod
 
 from sprinkler.base.log import RunLog
+
+CHECK_ERROR_MARKER = "__SPRINKLER_CHECK_ERROR__"
 
 
 class CheckItemBase(ABC):
@@ -11,6 +14,7 @@ class CheckItemBase(ABC):
     CHECK_NAME: str = ""
     CONNECTION_TYPE: str | None = None
     TARGET_TYPE: str | None = None
+    ERROR_MARKER: str = CHECK_ERROR_MARKER
 
     _CMD_LINE_RE = re.compile(r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \$\s*(.+)")
     _NEXT_CMD_RE = re.compile(r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \$")
@@ -27,6 +31,13 @@ class CheckItemBase(ABC):
     @abstractmethod
     def get_commands(chip_count: int = 0, slot_id: int = 0, **_kwargs) -> list[str]:
         """返回该检查项需要的命令列表。"""
+
+    @classmethod
+    def get_commands_for_target(cls, target=None, args=None,
+                                chip_count: int = 0, slot_id: int = 0,
+                                **kwargs) -> list[str]:
+        """按目标生成命令；默认忽略 target/args，复用 get_commands。"""
+        return cls.get_commands(chip_count=chip_count, slot_id=slot_id, **kwargs)
 
     @classmethod
     def get_deferred_commands(cls, results: list[dict] | None = None, **_kwargs) -> list[str]:
@@ -78,3 +89,19 @@ class CheckItemBase(ABC):
             if match:
                 return match.group(1).strip()
         return ""
+
+    @classmethod
+    def _error_command(cls, reason):
+        text = " ".join(str(reason or "unknown").split())
+        return f"echo {shlex.quote(f'{cls.ERROR_MARKER} {text}')}"
+
+    def _extract_error_marker(self):
+        marker = getattr(self, "ERROR_MARKER", CHECK_ERROR_MARKER)
+        for line in (self.log_content or "").splitlines():
+            stripped = line.strip()
+            if self._CMD_LINE_RE.match(stripped):
+                continue
+            match = re.search(re.escape(marker) + r"\s*(.*)", stripped)
+            if match:
+                return match.group(1).strip() or "目标执行异常"
+        return None

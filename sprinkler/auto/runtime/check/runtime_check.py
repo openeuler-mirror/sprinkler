@@ -53,9 +53,16 @@ def _print_results(run_log, results: dict, label: str):
             status_str = run_log.formatter.color_level("PASS" if all_pass else "FAIL")
         else:
             status_str = "PASS" if all_pass else "FAIL"
-        run_log.info(f"  {target_label}: {status_str}")
         if not all_pass:
             total_pass = False
+        if len(item_status) == 1:
+            check_name, ok, anomaly_list = next(iter(item_status.values()))
+            item_status_str = run_log.formatter.color_level("PASS" if ok else "FAIL") if run_log else ("PASS" if ok else "FAIL")
+            run_log.info(f"  {target_label} [{check_name}]: {item_status_str}")
+            for anomaly in anomaly_list:
+                run_log.fail(f"      - {anomaly}")
+            continue
+        run_log.info(f"  {target_label}: {status_str}")
         if item_status:
             for name, (check_name, ok, anomaly_list) in item_status.items():
                 item_status_str = run_log.formatter.color_level("PASS" if ok else "FAIL") if run_log else ("PASS" if ok else "FAIL")

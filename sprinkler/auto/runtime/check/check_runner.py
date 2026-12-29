@@ -13,7 +13,7 @@ from sprinkler.auto.runtime.check.items.check_config import CheckConfig
 from sprinkler.auto.runtime.check.items.check_port_status import (
     CheckPortStatus, CheckPort5808, CheckLane5808,
 )
-from sprinkler.auto.runtime.check.items.check_snr import CheckSnr5808
+from sprinkler.auto.runtime.check.items.check_snr import CheckSnr5808, CheckSnrNpu
 from sprinkler.auto.runtime.check.items.check_link_status import CheckLinkStatus
 from sprinkler.auto.runtime.check.items.check_credit_status import CheckCreditStatus, CheckCredit5808
 from sprinkler.auto.runtime.check.items.check_disk import CheckDisk, CheckDisk1213, CheckDiskBMC, CheckDiskNPU1213, CheckDiskNPUBMC, CheckDiskSFUBMC, CheckDiskSFU1260
@@ -48,6 +48,15 @@ _CHECK_ITEM_MAP_BY_ENV: dict[str, dict[str, type[CheckItemBase]]] = {
         "lane": CheckLane5808,
         "snr": CheckSnr5808,
     },
+    "npu1213": {
+        **_CHECK_ITEM_MAP,
+        "snr": CheckSnrNpu,
+    },
+}
+
+# npu_os 目标与 npu_ubm 目标不是同一批主机，不能混在 all 里自动执行。
+_DEFAULT_EXCLUDED_BY_ENV: dict[str, set[str]] = {
+    "npu1213": {"snr"},
 }
 
 ALL_CHECK_ITEM_NAMES: list[str] = list(_CHECK_ITEM_MAP.keys())
@@ -58,13 +67,14 @@ def _item_map_for_env(env_name: str = "") -> dict[str, type[CheckItemBase]]:
 
 
 def all_check_item_names(env_name: str = "") -> list[str]:
-    return list(_item_map_for_env(env_name).keys())
+    excluded = _DEFAULT_EXCLUDED_BY_ENV.get(env_name, set())
+    return [name for name in _item_map_for_env(env_name) if name not in excluded]
 
 
 def parse_check_items(check_item_str: str | None, env_name: str = "") -> list[str]:
     item_map = _item_map_for_env(env_name)
     if check_item_str is None or check_item_str.strip() == "all":
-        return list(item_map)
+        return all_check_item_names(env_name)
     items = [item.strip() for item in check_item_str.split(",") if item.strip()]
     expanded = []
     for item in items:
@@ -212,6 +222,8 @@ class CheckRunner:
     def _resolve_target_for_group(self, target: ConnectionTarget, tgt_type: str) -> ConnectionTarget:
         if tgt_type == self.env.target_type:
             return target
+        if str((target.meta or {}).get("kind") or "") == tgt_type:
+            return target
         node_num = target.meta.get("node", 0) if target.meta else 0
         targets = self._get_targets(tgt_type)
         for t in targets:
@@ -237,8 +249,11 @@ class CheckRunner:
                 item_log_map[item_cls.__name__] = group_log_path
             commands = []
             for item_cls in item_classes:
-                commands.extend(item_cls.get_commands(
-                    chip_count=self.env.chip_count, slot_id=slot_id, credit_after_lines=self.env.credit_after_lines
+                commands.extend(item_cls.get_commands_for_target(
+                    group_target, args=self.args,
+                    chip_count=self.env.chip_count, slot_id=slot_id,
+                    credit_after_lines=self.env.credit_after_lines,
+                    progress=self._progress,
                 ))
             self._add_progress_total(len(commands))
             # 部分检查项（如 5808 credit）需要先解析首轮结果，再生成后续命令。
@@ -281,6 +296,8 @@ class CheckRunner:
     def _resolve_primary_target_type(self) -> str:
         groups = self._group_items_by_connection()
         target_types = set(tgt for (_, tgt) in groups)
+        if "npu_os" in target_types and len(target_types) > 1:
+            raise ValueError("check-item snr 使用的是 NPU OS 目标，需单独指定，不能与其他检查项同时执行")
         if len(target_types) == 1:
             return target_types.pop()
         return self.env.target_type
@@ -291,7 +308,7 @@ class CheckRunner:
         primary_tgt_type = self._resolve_primary_target_type()
         targets = self._get_targets(primary_tgt_type)
         max_workers = self._resolve_parallel(len(targets))
-        use_progress = self.env.name == "5808"
+        use_progress = self.env.name in ("5808", "npu1213")
         prefix = self.run_log.console_prefix if self.run_log is not None else None
         progress = ConsoleProgress(label="检查进度", enabled=use_progress, prefix=prefix)
         self._progress = progress

@@ -8,6 +8,7 @@ from sprinkler.arguments import get_args, parse_args
 from sprinkler.auto.bandwidth.common.route_conf import RouteConf
 from sprinkler.auto.bandwidth.common import DEFAULT_ROOTINFO
 from sprinkler.base.log import RunLog
+from sprinkler.utils.utils import int_value, rootinfo_rank_layout
 
 EID_TEXT_RE = re.compile(r"(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}|(?:0x)?[0-9a-fA-F]{16,}")
 _HOST_DEVICE_PAIRS_ = {}
@@ -69,23 +70,9 @@ def rootinfo_device_ranks(path=DEFAULT_ROOTINFO):
         data = json.loads(Path(path).expanduser().read_text(encoding="utf-8", errors="ignore"))
     except (OSError, ValueError):
         return {device: device for device in range(8)}
-    items = sorted((item for item in data.get("rank_list") or [] if isinstance(item, dict)),
-                   key=lambda item: int(item.get("device_id", 10**9)))
-    layout = []
-    group = 0
-    seen = set()
-    previous = None
-    for index, item in enumerate(items):
-        device_id = int(item.get("device_id", index))
-        local_id = int(item.get("local_id", index))
-        if seen and (local_id in seen or previous is not None and local_id <= previous):
-            group += 1
-            seen = set()
-        layout.append((device_id, group, local_id))
-        seen.add(local_id)
-        previous = local_id
-    width = max((local_id for _device, _group, local_id in layout), default=-1) + 1
-    return {device: group * max(width, 1) + local_id for device, group, local_id in layout}
+    entries = rootinfo_rank_layout(data)
+    return {int_value(item.get("device_id"), index): rank
+            for index, (item, _group, _local_id, rank) in enumerate(entries)}
 
 def _get_static_host_and_device_pairs():
     global _HOST_DEVICE_PAIRS_

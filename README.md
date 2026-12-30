@@ -45,6 +45,7 @@ sprinkler -urma-bandwidth -mode all -rank 0-7
 | [CPU 高性能配置检查](doc/zh/check/CPU高性能配置检查.md) | -cpu-perf-query | ✅ | ✅ | ✅ |
 | [CPU 大页内存配置](doc/zh/check/CPU大页内存配置.md) | -cpu-hugepage | ✅ | ✅ | ✅ |
 | [DMI 算力测试](doc/zh/check/DMI算力测试.md) | -flops | ✅ | ✅ | ✅ |
+| [HCCL rootinfo 生成与校验](doc/zh/bandwidth/HCCL%20rootinfo%20生成与校验.md) | -rootinfo-generate / -rootinfo-check | ✅ | — | — |
 | [URMA 打流（单机）](doc/zh/bandwidth/URMA打流_单机.md) | -urma-bandwidth | ✅ | ✅ | ✅ |
 | [URMA 打流（跨机）](doc/zh/bandwidth/URMA打流_跨机.md) | -cluster-bw | — | ✅ | — |
 | [URMA 打流（UBOE）](doc/zh/bandwidth/URMA打流_UBOE.md) | -urma-bandwidth -mode uboe | ✅ | ✅ | ✅ |

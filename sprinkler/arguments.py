@@ -24,11 +24,6 @@ from sprinkler.utils.utils import argparse_positive_int, validate_svm_device_num
 
 arguments = None
 
-ROOTINFO_COMMANDS = {
-    "-rootinfo-generate": "Generate and replace /etc/hccl_rootinfo.json",
-    "-rootinfo-check": "Compare with /etc/hccl_rootinfo.json (read-only)",
-}
-
 
 class CheckChipAction(argparse.Action):
     def __init__(self, option_strings, dest, **kwargs):
@@ -188,12 +183,6 @@ class ArgumentGroups:
                            help="machine type for per-physical-port bandwidth; "
                                 "ports auto-discovered from rootinfo; "
                                 "-pair/-macros/-udie all optional")
-
-    @staticmethod
-    def add_rootinfo(parser):
-        group = parser.add_argument_group(title='RootInfo Operations')
-        for command, description in ROOTINFO_COMMANDS.items():
-            group.add_argument(command, dest="rootinfo", action="store_const", const=command, help=description)
 
     @staticmethod
     def add_cluster(parser):
@@ -655,7 +644,6 @@ def get_args_parser() -> ArgumentParser:
     ArgumentGroups.add_env_check(parser)
     ArgumentGroups.add_device_ops(parser)
     ArgumentGroups.add_urma(parser)
-    ArgumentGroups.add_rootinfo(parser)
     ArgumentGroups.add_cluster(parser)
     ArgumentGroups.add_pta(parser)
     ArgumentGroups.add_network(parser)
@@ -681,11 +669,6 @@ def parse_args(args):
     global arguments
     parser = get_args_parser()
     tokens = sys.argv[1:] if args is None else args
-    if tokens and tokens[0] in ROOTINFO_COMMANDS:
-        # 只解析入口，避免主解析器把原工具的 -t、-r 当成其他命令的缩写。
-        arguments = parser.parse_args(tokens[:1])
-        arguments.rootinfo_args = tokens[1:]
-        return arguments
     for token in tokens:
         if str(token).split("=", 1)[0] in ("-link-mode", "-link_mode"):
             parser.error("-link-mode 已移除并统一为 -udie：0 对应 U0，1 对应 U1，"
@@ -717,8 +700,6 @@ def parse_args(args):
         print("Tip: Install argcomplete for tab completion: pip install argcomplete", file=sys.stderr)
 
     arguments = parser.parse_args(args)
-    if arguments.rootinfo:
-        parser.error("Use -rootinfo-generate or -rootinfo-check as the first argument")
     return arguments
 
 

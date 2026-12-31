@@ -87,9 +87,6 @@ def auto_exec():
     if args.npu_bin_check:
         from sprinkler.auto.base.check_board_id import execute
         rc = execute(args) or rc
-    if args.rootinfo:
-        from sprinkler.auto.rootinfo.rootinfo import execute
-        rc = execute(args) or rc
     if args.cpu_perf_query:
         from sprinkler.auto.base.cpu_perf_query import execute
         rc = execute(args) or rc
